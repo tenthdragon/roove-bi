@@ -54,7 +54,7 @@ export async function GET(req: NextRequest) {
 }
 
 async function getUserEmail() {
-  const authSupabase = createServerSupabase();
+  const authSupabase = await createServerSupabase();
   const {
     data: { user },
   } = await authSupabase.auth.getUser();

@@ -60,7 +60,7 @@ function sanitizePermissionMatrix(matrix: Record<string, string[]>) {
 }
 
 export async function getAdminBootstrap() {
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const {
     data: { user },
     error: userError,

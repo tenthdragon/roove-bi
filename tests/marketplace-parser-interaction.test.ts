@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import React from 'react';
-import { create,act,type ReactTestInstance } from 'react-test-renderer';
+import { create, act, type ReactTestInstance, type TestRendererOptions } from 'react-test-renderer';
 import * as XLSX from 'xlsx';
 import { contextFixture,book,shopee,tiktok } from './marketplace-parser-fixtures';
 import { parseWorkbook,readMarketplaceFile } from '../lib/marketplace-parser/read';
@@ -12,6 +12,13 @@ const require = createRequire(import.meta.url);
 require.extensions['.css'] = module => { module.exports = {}; };
 (globalThis as unknown as { React: typeof React }).React = React;
 const Tool = require('../components/MarketplaceParserTool').default;
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function mountTool(input: ReturnType<typeof props>, options?: TestRendererOptions) {
+  let rendered: ReturnType<typeof create>;
+  act(() => { rendered = create(React.createElement(Tool, input), options); });
+  return rendered!;
+}
 const content = (node: ReactTestInstance): string => node.children.map(c => typeof c === 'string' ? c : content(c)).join(' ').replace(/\s+/g,' ').trim();
 const buttons = (root: ReactTestInstance,label: string) => root.findAllByType('button').filter(b => content(b).includes(label));
 function props() {
@@ -45,12 +52,12 @@ function interceptDownload() {
 }
 test('upload automatically fills Business/Store/bundle and server-validates the exact preview CSV before download',async () => {
   const p = props(), original = p.prepareDownload; let validated = 0; p.prepareDownload = async (...args) => { validated++; return original(...args); };
-  const intercepted = interceptDownload(), rendered = create(React.createElement(Tool,p));
+  const intercepted = interceptDownload(), rendered = mountTool(p);
   try { await upload(rendered.root); assert.ok(content(rendered.root).includes('Bundle # 101')); assert.ok(content(rendered.root).includes('Roove Main Store - Marketplace')); assert.ok(buttons(rendered.root,'Download CSV')[0].props.disabled); await review(rendered.root); await click(rendered.root,'Download CSV'); assert.equal(validated,1); assert.ok((await intercepted.blob()!.text()).includes('ORDER-TEST-1')); }
-  finally { rendered.unmount(); intercepted.restore(); }
+  finally { act(() => rendered.unmount()); intercepted.restore(); }
 });
 test('non-divisible TikTok price shows both allocations and downloads the same exact CSV after review',async () => {
-  const p=props(), intercepted=interceptDownload(), rendered=create(React.createElement(Tool,p));
+  const p=props(), intercepted=interceptDownload(), rendered=mountTool(p);
   try {
     const account=rendered.root.findAllByType('label').find(l=>content(l).startsWith('Akun marketplace asal'))!.findByType('select');
     await act(async()=>account.props.onChange({target:{value:'tiktok-roove'}}));
@@ -63,27 +70,27 @@ test('non-divisible TikTok price shows both allocations and downloads the same e
     await click(rendered.root,'Detail');assert.match(content(rendered.root),/quantity dan total tetap sama/);
     await review(rendered.root);await click(rendered.root,'Download CSV');
     const csv=await intercepted.blob()!.text();assert.match(csv,/,498333\.33,2,/);assert.match(csv,/,498333\.34,1,/);
-  } finally {rendered.unmount();intercepted.restore();}
+  } finally {act(() => rendered.unmount());intercepted.restore();}
 });
 test('unresolved bundle blocks review and download and has no manual SKU or destination override',async () => {
-  const rendered = create(React.createElement(Tool,props()));
+  const rendered = mountTool(props());
   try { await upload(rendered.root,'MISSING'); assert.ok(rendered.root.findByProps({ 'aria-label': 'Konfirmasi hasil parsing' }).props.disabled); assert.ok(buttons(rendered.root,'Download CSV')[0].props.disabled); await click(rendered.root,'Detail'); const labels = rendered.root.findAllByType('label').map(content); assert.ok(!labels.some(t => /^(SKU Scalev|Business tujuan|Store tujuan|Warehouse tujuan)/.test(t))); assert.ok(content(rendered.root).includes('identifier code')); }
-  finally { rendered.unmount(); }
+  finally { act(() => rendered.unmount()); }
 });
 test('editing global rules invalidates review and blocks export until saved for the team',async () => {
-  const rendered = create(React.createElement(Tool,props()));
+  const rendered = mountTool(props());
   try { await upload(rendered.root); await review(rendered.root); await click(rendered.root,'Aturan parsing'); await act(async () => { rendered.root.findByProps({ 'aria-label': 'Nama akun 1' }).props.onChange({ target: { value: 'Shopee Roove Updated' } }); }); assert.equal(rendered.root.findByProps({ 'aria-label': 'Konfirmasi hasil parsing' }).props.checked,false); assert.ok(buttons(rendered.root,'Download CSV')[0].props.disabled); assert.equal(buttons(rendered.root,'Terapkan untuk sesi ini').length,0); assert.ok(content(rendered.root).includes('belum disimpan')); }
-  finally { rendered.unmount(); }
+  finally { act(() => rendered.unmount()); }
 });
 test('catalog refresh invalidates confirmation, and server refusal cannot produce a CSV',async () => {
   const p = props(); p.prepareDownload = async () => { throw new Error('Katalog berubah. Muat ulang katalog.'); };
-  const intercepted = interceptDownload(), rendered = create(React.createElement(Tool,p));
+  const intercepted = interceptDownload(), rendered = mountTool(p);
   try { await upload(rendered.root); await review(rendered.root); await click(rendered.root,'Muat ulang katalog'); assert.equal(rendered.root.findByProps({ 'aria-label': 'Konfirmasi hasil parsing' }).props.checked,false); await review(rendered.root); await click(rendered.root,'Download CSV'); assert.equal(intercepted.blob(),undefined); assert.equal(rendered.root.findByProps({ 'aria-label': 'Konfirmasi hasil parsing' }).props.checked,false); assert.ok(content(rendered.root).includes('Katalog berubah')); }
-  finally { rendered.unmount(); intercepted.restore(); }
+  finally { act(() => rendered.unmount()); intercepted.restore(); }
 });
 test('add account validates an inline form and preserves existing advanced routing rules on save',async () => {
   let saved: ParserConfig | undefined; const p = props(); p.saveConfig = async (_w,_r,c) => { saved = structuredClone(c); return { workspaceId: p.context.workspaceId,revision: 4 }; };
-  const rendered = create(React.createElement(Tool,p));
+  const rendered = mountTool(p);
   try {
     await click(rendered.root,'Aturan parsing'); await click(rendered.root,'Tambah akun'); await click(rendered.root,'Tambahkan akun'); assert.ok(content(rendered.root).includes('Isi nama akun'));
     const formLabel = (text: string) => rendered.root.findAllByType('label').find(l => content(l).startsWith(text))!;
@@ -93,7 +100,7 @@ test('add account validates an inline form and preserves existing advanced routi
     assert.ok(!/[a-f0-9]{8}-[a-f0-9]{4}-/i.test(content(rendered.root)));
     await click(rendered.root,'Simpan konfigurasi tim'); assert.ok(saved); assert.equal(saved.schemaVersion,3); assert.equal(saved.accounts.at(-1)!.business,'JHN');
     for (const kind of ['groups','products','routes','combinations'] as const) assert.deepEqual(saved[kind],p.context.config[kind]);
-  } finally { rendered.unmount(); }
+  } finally { act(() => rendered.unmount()); }
 });
 test('settings list current bundle mappings per account and Business with exact combination quantities', async () => {
   const p = props();
@@ -107,7 +114,7 @@ test('settings list current bundle mappings per account and Business with exact 
     { ...single, id: 'combo', account: 'archived', accountLabel: 'Akun arsip', caseKey: 'combo', storeId: 99, storeName: 'Store arsip',
       items: [...single.items, {bundleId: 2, sku: 'BONUS', quantity: 3}] },
   ];
-  const rendered = create(React.createElement(Tool, p));
+  const rendered = mountTool(p);
   try {
     await click(rendered.root, 'Aturan parsing');
     const summaries = rendered.root.findAllByType('summary').map(content);
@@ -124,37 +131,37 @@ test('settings list current bundle mappings per account and Business with exact 
     const section = table().parent!.parent!;
     await act(async () => section.findByType('input').props.onChange({target: {value: 'bonus'}}));
     assert.deepEqual(rows(), ['Akun arsip RTI SKU-A × 1 BONUS × 3 Store arsip']);
-  } finally { rendered.unmount(); }
+  } finally { act(() => rendered.unmount()); }
 });
 test('save disables controls until complete and preserves revision conflict feedback',async () => {
   let complete: (result: { workspaceId: string; revision: number }) => void = () => {};
-  const p = props(); p.saveConfig = () => new Promise(resolve => { complete = resolve; }); const rendered = create(React.createElement(Tool,p));
+  const p = props(); p.saveConfig = () => new Promise(resolve => { complete = resolve; }); const rendered = mountTool(p);
   try { await click(rendered.root,'Aturan parsing'); await act(async () => { void buttons(rendered.root,'Simpan konfigurasi tim')[0].props.onClick(); }); assert.equal(rendered.root.findAllByType('fieldset')[0].props.disabled,true); await act(async () => { complete({ workspaceId: p.context.workspaceId,revision: 4 }); }); assert.ok(content(rendered.root).includes('Konfigurasi tim tersimpan')); }
-  finally { rendered.unmount(); }
-  const failed = props(); failed.saveConfig = async () => { throw new Error('Konfigurasi telah diubah pengguna lain.'); }; const second = create(React.createElement(Tool,failed));
-  try { await click(second.root,'Aturan parsing'); await click(second.root,'Simpan konfigurasi tim'); assert.ok(content(second.root).includes('Konfigurasi telah diubah pengguna lain.')); } finally { second.unmount(); }
+  finally { act(() => rendered.unmount()); }
+  const failed = props(); failed.saveConfig = async () => { throw new Error('Konfigurasi telah diubah pengguna lain.'); }; const second = mountTool(failed);
+  try { await click(second.root,'Aturan parsing'); await click(second.root,'Simpan konfigurasi tim'); assert.ok(content(second.root).includes('Konfigurasi telah diubah pengguna lain.')); } finally { act(() => second.unmount()); }
 });
 test('failed replacement upload invalidates review; source fields have no edit controls',async()=>{
- const rendered=create(React.createElement(Tool,props()));
+ const rendered=mountTool(props());
  try{await upload(rendered.root);await review(rendered.root);await act(async()=>{await rendered.root.findByProps({type:'file'}).props.onChange({target:{files:[{...uploadFile(),name:'wrong.csv'}],value:''}});});assert.equal(rendered.root.findByProps({'aria-label':'Konfirmasi hasil parsing'}).props.checked,false);await click(rendered.root,'Detail');assert.ok(content(rendered.root).includes('Data asli marketplace'));assert.equal(rendered.root.findAllByType('input').filter(i=>['numeric','decimal'].includes(i.props.inputMode)).length,0);assert.ok(!content(rendered.root).includes('Koreksi kurir atau nama pembeli'));}
- finally{rendered.unmount();}
+ finally{act(() => rendered.unmount());}
 });
 
 test('save failure focuses and reveals the error summary even from a distant action', async () => {
   const p = props(); p.saveConfig = async () => { throw new Error('Konfigurasi telah diubah pengguna lain.'); };
   let focused = 0, revealed = 0;
-  const rendered = create(React.createElement(Tool,p),{ createNodeMock: element => element.props.role === 'alert' ? { focus() { focused++; },scrollIntoView() { revealed++; } } : null });
+  const rendered = mountTool(p, { createNodeMock: element => element.props.role === 'alert' ? { focus() { focused++; },scrollIntoView() { revealed++; } } : null });
   try {
     await click(rendered.root,'Aturan parsing'); await click(rendered.root,'Simpan konfigurasi tim');
     assert.equal(focused,1); assert.equal(revealed,1);
     assert.equal(rendered.root.findByProps({role:'alert'}).props.tabIndex,-1);
-  } finally { rendered.unmount(); }
+  } finally { act(() => rendered.unmount()); }
 });
 
 test('catalog reload revalidates every order while preserving archived source and requiring review',async()=>{
  const p=props(),cat=structuredClone(p.context.catalog);p.context.catalog.bundles=[];
  p.loadCatalog=async()=>cat;
- const rendered=create(React.createElement(Tool,p));
+ const rendered=mountTool(p);
  try{await upload(rendered.root);assert.match(content(rendered.root),/1 perlu diselesaikan/);await click(rendered.root,'Muat ulang katalog');assert.match(content(rendered.root),/1 order valid/);assert.equal(rendered.root.findByProps({'aria-label':'Konfirmasi hasil parsing'}).props.checked,false);assert.match(content(rendered.root),/pembeli-test/);assert.match(content(rendered.root),/00012345/);}
- finally{rendered.unmount();}
+ finally{act(() => rendered.unmount());}
 });

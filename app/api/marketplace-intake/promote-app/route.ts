@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'batchId tidak valid.' }, { status: 400 });
     }
 
-    const authSupabase = createServerSupabase();
+    const authSupabase = await createServerSupabase();
     const {
       data: { user },
     } = await authSupabase.auth.getUser();
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
       promotedByEmail: user?.email || null,
     });
 
-    revalidateTag('shipping-fee-range');
+    revalidateTag('shipping-fee-range', { expire: 0 });
 
     return NextResponse.json({
       success: true,

@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'batchId tidak valid.' }, { status: 400 });
     }
 
-    const authSupabase = createServerSupabase();
+    const authSupabase = await createServerSupabase();
     const {
       data: { user },
     } = await authSupabase.auth.getUser();

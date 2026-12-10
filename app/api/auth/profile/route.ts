@@ -13,7 +13,7 @@ import { loadAdvertiserParserAccess } from '@/lib/advertiser-parser-access';
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
-  const auth = createServerSupabase();
+  const auth = await createServerSupabase();
   const {
     data: { user },
     error: userError,
@@ -133,7 +133,7 @@ export async function GET() {
 // Saves the signed-in user's own dashboard theme. Like GET, the service client
 // is used only after the JWT is verified and the update is pinned to that user.
 export async function PATCH(request: Request) {
-  const auth = createServerSupabase();
+  const auth = await createServerSupabase();
   const {
     data: { user },
     error: userError,

@@ -11,7 +11,7 @@ import { isLegacyMarketplaceSpendAfterCutover } from './manual-marketplace-ad-sp
 // ── Auth & Profile ──
 
 export async function getCurrentProfile(): Promise<Profile | null> {
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return null;
 
@@ -35,7 +35,7 @@ export async function getCurrentProfile(): Promise<Profile | null> {
 export async function fetchDailyProductSummary(from: string, to: string) {
   const { workspaceId } = await requireDashboardTabAccess('overview', 'Overview');
 
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data, error } = await supabase
     .from('daily_product_summary')
     .select('*')
@@ -51,7 +51,7 @@ export async function fetchDailyProductSummary(from: string, to: string) {
 export async function fetchDailyChannelData(from: string, to: string) {
   const { workspaceId } = await requireDashboardTabAccess('channels', 'Sales Channel');
 
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data, error } = await supabase
     .from('daily_channel_data')
     .select('date, product, channel, net_sales, gross_profit')
@@ -67,7 +67,7 @@ export async function fetchDailyChannelData(from: string, to: string) {
 export async function fetchDailyAdsSpend(from: string, to: string) {
   const { workspaceId } = await requireDashboardTabAccess('marketing', 'Marketing');
 
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data, error } = await supabase
     .from('daily_ads_spend')
     .select('date, ad_account, spent, source, store')
@@ -83,7 +83,7 @@ export async function fetchDailyAdsSpend(from: string, to: string) {
 export async function fetchMonthlySummary(month: number, year: number) {
   const { workspaceId } = await requireDashboardTabAccess('overview', 'Overview');
 
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data, error } = await supabase
     .from('monthly_product_summary')
     .select('*')
@@ -99,7 +99,7 @@ export async function fetchMonthlySummary(month: number, year: number) {
 export async function fetchAvailablePeriods() {
   const { workspaceId } = await requireDashboardTabAccess('overview', 'Overview');
 
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data, error } = await supabase
     .from('data_imports')
     .select('period_month, period_year, imported_at, filename')
@@ -115,7 +115,7 @@ export async function fetchAvailablePeriods() {
 export async function fetchDateRange() {
   const { workspaceId } = await requireDashboardTabAccess('overview', 'Overview');
 
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
 
   const { data } = await supabase
     .from('daily_product_summary')
@@ -314,7 +314,7 @@ export async function updateUserRole(userId: string, role: string, allowedTabs: 
     ['owner'],
     'Hanya owner workspace yang bisa mengubah role user.',
   );
-  const { data, error } = await createServerSupabase().rpc('manage_workspace_user_access', {
+  const { data, error } = await (await createServerSupabase()).rpc('manage_workspace_user_access', {
     p_workspace_id: workspaceId,
     p_user_id: userId,
     p_action: 'set_role',
@@ -331,7 +331,7 @@ export async function rejectUserAccessRequest(userId: string) {
     ['owner'],
     'Hanya owner workspace yang bisa menolak permintaan akses.',
   );
-  const { error } = await createServerSupabase().rpc('manage_workspace_user_access', {
+  const { error } = await (await createServerSupabase()).rpc('manage_workspace_user_access', {
     p_workspace_id: workspaceId,
     p_user_id: userId,
     p_action: 'reject',

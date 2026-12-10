@@ -21,7 +21,7 @@ export async function saveAdvertiserParserAccess(userId: string, enabled: boolea
   const { workspaceId } = await requireDashboardRoles(['owner'], 'Hanya owner workspace yang dapat mengatur akses MP Data Parser.');
   if (workspaceId !== expectedWorkspaceId) throw new Error('Workspace berubah. Muat ulang sebelum menyimpan.');
   if (typeof enabled !== 'boolean') throw new Error('Pilihan akses tidak valid.');
-  const { data, error } = await createServerSupabase().rpc('set_workspace_advertiser_parser_access', {
+  const { data, error } = await (await createServerSupabase()).rpc('set_workspace_advertiser_parser_access', {
     p_workspace_id: workspaceId,
     p_user_id: userId,
     p_enabled: enabled,

@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status });
     }
 
-    const authSupabase = createServerSupabase();
+    const authSupabase = await createServerSupabase();
     const {
       data: { user },
     } = await authSupabase.auth.getUser();

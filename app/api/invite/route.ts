@@ -110,7 +110,7 @@ export async function POST(req: NextRequest) {
     if (existing) {
       // Explicit invitations can reopen a previously rejected request. Update
       // the compatibility pending profile in the same locked transaction.
-      const { error } = await createServerSupabase().rpc('manage_workspace_user_access', {
+      const { error } = await (await createServerSupabase()).rpc('manage_workspace_user_access', {
         p_workspace_id: targetWorkspaceId,
         p_user_id: existing.id,
         p_action: 'invite',

@@ -71,7 +71,7 @@ function sanitizeRecord(value: Record<string, any> | null | undefined) {
 
 async function getCurrentActivityActor() {
   try {
-    const supabase = createServerSupabase();
+    const supabase = await createServerSupabase();
     const {
       data: { user },
       error,

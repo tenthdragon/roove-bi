@@ -34,7 +34,7 @@ overlays are not evidence that their old migrations should replay in production.
 
 ## Fresh fixture-only setup
 
-On a new machine with Node 20+, Supabase CLI and Docker, `db:local:setup` creates
+On a new machine with Node 24, Supabase CLI and Docker, `db:local:setup` creates
 an isolated fixture database from adapted historical source migrations. The
 generic seed creates an owner/two workspaces with integrations disabled; it
 does not seed unfinished Growth or Shopee features. Credentials remain in

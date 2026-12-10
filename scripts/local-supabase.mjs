@@ -236,7 +236,7 @@ async function dev() {
   const cloned=await exists(path.join(local,'clone-state.json'));
   Object.assign(appEnv, { NODE_ENV: 'development', NEXT_TELEMETRY_DISABLED: '1', NEXT_PUBLIC_SUPABASE_URL: info.API_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY: info.ANON_KEY, SUPABASE_SERVICE_ROLE_KEY: info.SERVICE_ROLE_KEY, NEXT_PUBLIC_SITE_URL: `http://127.0.0.1:${APP_PORT}`, NEXT_PUBLIC_ALLOWED_EMAIL_DOMAINS: cloned?'':'roove.test', NEXT_PUBLIC_SUPPORT_EMAIL: cloned?'':'owner@roove.test', ROOVE_LOCAL_DEV: '1', NEXT_PUBLIC_APP_ENV: 'development', NODE_OPTIONS:`--import=${path.join(root,'scripts/local-network-guard.mjs')}` });
   console.log(`Roove BI local database mode: http://127.0.0.1:${APP_PORT} (no production dotenv credentials)`);
-  const child = spawn(process.execPath, [path.join(root, 'node_modules/next/dist/bin/next'), 'dev', '-H', '127.0.0.1', '-p', String(APP_PORT)], { cwd: root, env: appEnv, stdio: 'inherit' });
+  const child = spawn(process.execPath, [path.join(root, 'node_modules/next/dist/bin/next'), 'dev', '--webpack', '-H', '127.0.0.1', '-p', String(APP_PORT)], { cwd: root, env: appEnv, stdio: 'inherit' });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
   await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', (code) => { process.exitCode = code ?? 0; resolve(); }); });
 }

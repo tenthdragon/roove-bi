@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabase = createServerSupabase();
+    const supabase = await createServerSupabase();
     const {
       data: { user },
       error: userError,

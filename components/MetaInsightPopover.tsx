@@ -20,7 +20,7 @@ export function MetaInsightPopover({ label, trigger, children, className, onActi
   const [position, setPosition] = useState({ left: 8, top: 8 });
   const button = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
   const pinned = useRef(false), suppressFocus = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   function cancelClose() { clearTimeout(timer.current); }
   const close = useCallback((restoreFocus = false) => {
     clearTimeout(timer.current); pinned.current = false; setOpen(false);

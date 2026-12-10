@@ -54,16 +54,16 @@ export async function saveScalevFinancialCorrections(input: {
   // Database validates the field allowlist, precision, tenancy, actor and version.
   // One RPC transaction covers all fields, projection, summary triggers and audit.
   const version = await withScalevLineRetry(async () => {
-    const { data, error } = await createServerSupabase().rpc('set_scalev_financial_corrections', {
+    const { data, error } = await (await createServerSupabase()).rpc('set_scalev_financial_corrections', {
       p_workspace_id: workspaceId, p_order_id: input.orderId, p_changes: input.changes,
       p_reason: input.reason.trim(), p_expected_version: input.expectedVersion,
     });
     if (error) throw error;
     return Number(data);
   });
-  revalidateTag('overview-cm3-history');
-  revalidateTag('overview-cm3-history-active');
-  revalidateTag('shipping-fee-range');
+  revalidateTag('overview-cm3-history', { expire: 0 });
+  revalidateTag('overview-cm3-history-active', { expire: 0 });
+  revalidateTag('shipping-fee-range', { expire: 0 });
   revalidatePath('/dashboard', 'layout');
   return { version };
 }
