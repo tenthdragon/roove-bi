@@ -44,6 +44,42 @@ jobs:
       - name: Check financial correction actions and historical cache refresh
         run: node --import tsx --test tests/scalev-financial-correction-actions.test.ts tests/scalev-line-persistence.test.ts
 
+      - name: Check date presets, financial targets, and theme
+        run: >-
+          node --import tsx --test
+          tests/date-range-presets.test.ts
+          tests/financial-targets.test.ts
+          tests/theme-contrast.test.ts
+          tests/theme-preference.test.ts
+
+      - name: Check marketplace intake, tracking, and shipment reports
+        run: >-
+          node --import tsx --test
+          tests/marketplace-intake-app-promote.test.ts
+          tests/marketplace-intake-fee.test.ts
+          tests/marketplace-intake-shipping.test.ts
+          tests/marketplace-tracking.test.ts
+          tests/shipment-count-data.test.ts
+          tests/shipping-fee-data.test.ts
+
+      - name: Check Google credentials and sync behavior
+        run: >-
+          node --import tsx --test
+          tests/google-service-account.test.ts
+          tests/scalev-header-financials.test.ts
+          tests/scalev-request-timeout.test.ts
+          tests/scalev-source-class.test.ts
+          tests/scalev-sync-runner.test.ts
+          tests/sync-schedule.test.ts
+
+      - name: Check warehouse mapping and reconciliation
+        run: >-
+          node --import tsx --test
+          tests/warehouse-domain-helpers.test.ts
+          tests/warehouse-item-resolution.test.ts
+          tests/warehouse-mapping-targets.test.ts
+          tests/workspace-warehouse-reconcile.test.ts
+
       - name: Check all Sales Channel revenue chart modes
         run: npm run test:sales-channel-chart
 
