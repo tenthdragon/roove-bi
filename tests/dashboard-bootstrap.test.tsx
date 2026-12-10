@@ -48,6 +48,7 @@ async function withDashboard(
     permissionScope: Array<[string, string]>;
     permissions: string[];
   }) => void,
+  pathname = '/dashboard/channels',
 ) {
   const requests: string[] = [];
   const redirects: string[] = [];
@@ -76,7 +77,7 @@ async function withDashboard(
   const imports: Record<string, unknown> = {
     react: React,
     'react/jsx-runtime': require('react/jsx-runtime'),
-    'next/navigation': { useRouter: () => router, usePathname: () => '/dashboard/channels' },
+    'next/navigation': { useRouter: () => router, usePathname: () => pathname },
     '@/lib/supabase-browser': { useSupabase: () => supabase },
     '@/lib/utils': utils,
     '@/lib/dashboard-navigation': navigation,
@@ -143,6 +144,40 @@ test('fallback scopes the permission lookup to the recovered workspace', async (
     assert.deepEqual(state.permissionScope, [['workspace_id', 'workspace-a'], ['role', 'advertiser']]);
     assert.deepEqual(state.requests, ['/api/auth/profile', '/api/workspaces']);
   });
+});
+
+test('legacy workspace settings do not block a valid dashboard bootstrap', async () => {
+  const legacyWorkspace = { ...activeWorkspace, id: 'workspace-b', status: 'provisioning', settings: [] };
+  const bundle = { ...workspaceBootstrap, workspaces: [activeWorkspace, legacyWorkspace] };
+  assert.deepEqual(bootstrap.readWorkspaceBootstrap(bundle)?.workspaces[1]?.settings, {});
+
+  await withDashboard(() => respond({
+    profile: { role: 'advertiser' },
+    workspaceBootstrap: bundle,
+    permissions: ['tab:channels'],
+  }), (state) => {
+    assert.equal(state.root.findAllByProps({ id: 'protected-content' }).length, 1);
+    assert.deepEqual(state.requests, ['/api/auth/profile']);
+  });
+});
+
+test('manual spend navigation uses the flag from the accepted workspace bundle', async () => {
+  const profile = { role: 'owner' };
+  const manualSpendPath = '/dashboard/manual-ad-spend';
+  const findSpendLinks = (root: ReturnType<typeof create>['root']) => root.findAllByType('button')
+    .filter((button) => button.findAllByType('span').some((label) => label.children[0] === 'Input Biaya Iklan'));
+
+  await withDashboard(() => respond({ profile, workspaceBootstrap, manualAdSpendEnabled: true }), (state) => {
+    assert.equal(findSpendLinks(state.root).length, 1);
+  }, manualSpendPath);
+
+  await withDashboard((path) => path === '/api/auth/profile'
+    ? respond({ profile, workspaceBootstrap: {}, manualAdSpendEnabled: true })
+    : respond(workspaceBootstrap), (state) => {
+    assert.equal(state.root.findAllByProps({ id: 'protected-content' }).length, 1);
+    assert.equal(findSpendLinks(state.root).length, 0);
+    assert.deepEqual(state.requests, ['/api/auth/profile', '/api/workspaces']);
+  }, manualSpendPath);
 });
 
 test('an empty workspace response denies access instead of rendering protected content', async () => {

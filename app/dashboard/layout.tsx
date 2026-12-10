@@ -460,18 +460,19 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
       }
 
       setProfile(data);
-      setManualAdSpendEnabled(serverResponse?.ok === true && serverPayload.manualAdSpendEnabled);
 
       if (data.role === 'pending') {
         setWorkspaceBootstrap(null);
         setPermissions(new Set());
+        setManualAdSpendEnabled(false);
         setLoading(false);
         return;
       }
 
-      // Bundled permissions belong to the workspace from the same response.
+      // Bundled permissions and feature flags belong to the workspace from the same response.
       let workspaceData = bundledProfile ? serverPayload.workspaceBootstrap : null;
       const bundledPermissions = workspaceData ? serverPayload.permissions : null;
+      const bundledManualAdSpendEnabled = workspaceData !== null && serverPayload.manualAdSpendEnabled;
 
       if (!workspaceData) {
         const workspaceResponse = await fetch('/api/workspaces', {
@@ -493,6 +494,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
       }
 
       setWorkspaceBootstrap(workspaceData);
+      setManualAdSpendEnabled(bundledManualAdSpendEnabled);
       const membershipRole = workspaceData.activeWorkspace.membershipRole;
       const effectiveRole =
         data.role === 'owner' || membershipRole === 'workspace_owner'

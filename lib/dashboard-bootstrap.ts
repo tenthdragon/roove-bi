@@ -26,27 +26,36 @@ export function readDashboardProfile(value: unknown): DashboardProfile | null {
   };
 }
 
-function isAccessibleWorkspace(value: unknown): value is AccessibleWorkspace {
-  return isRecord(value)
-    && typeof value.id === 'string'
-    && value.id.length > 0
-    && typeof value.slug === 'string'
-    && typeof value.name === 'string'
-    && (value.status === 'active' || value.status === 'provisioning' || value.status === 'suspended')
-    && isRecord(value.settings)
-    && typeof value.membershipRole === 'string'
-    && typeof value.isDefault === 'boolean';
+function readAccessibleWorkspace(value: unknown): AccessibleWorkspace | null {
+  if (!isRecord(value)) return null;
+  const { id, slug, name, status, settings, membershipRole, isDefault } = value;
+  if (
+    typeof id !== 'string' || !id
+    || typeof slug !== 'string' || typeof name !== 'string'
+    || (status !== 'active' && status !== 'provisioning' && status !== 'suspended')
+    || typeof membershipRole !== 'string' || typeof isDefault !== 'boolean'
+  ) return null;
+  return { id, slug, name, status, settings: isRecord(settings) ? settings : {}, membershipRole, isDefault };
 }
 
 export function readWorkspaceBootstrap(value: unknown): WorkspaceBootstrap | null {
   if (!isRecord(value)) return null;
-  const { activeWorkspace, workspaces, isPlatformOwner } = value;
+  const { workspaces: workspaceRows, isPlatformOwner } = value;
+  const activeWorkspace = readAccessibleWorkspace(value.activeWorkspace);
   if (
-    !isAccessibleWorkspace(activeWorkspace) || activeWorkspace.status !== 'active'
-    || !Array.isArray(workspaces) || !workspaces.every(isAccessibleWorkspace)
-    || !workspaces.some((workspace) => workspace.id === activeWorkspace.id)
+    activeWorkspace?.status !== 'active'
+    || !Array.isArray(workspaceRows)
     || typeof isPlatformOwner !== 'boolean'
   ) return null;
+
+  const workspaces: AccessibleWorkspace[] = [];
+  for (const row of workspaceRows) {
+    const workspace = readAccessibleWorkspace(row);
+    if (!workspace) return null;
+    workspaces.push(workspace);
+  }
+  if (!workspaces.some((workspace) => workspace.id === activeWorkspace.id)) return null;
+
   return { activeWorkspace, workspaces, isPlatformOwner };
 }
 
