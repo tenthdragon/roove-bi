@@ -61,6 +61,7 @@ jobs:
           tests/marketplace-intake-shipping.test.ts
           tests/marketplace-tracking.test.ts
           tests/shipment-count-data.test.ts
+          tests/shipment-status-ui.test.tsx
           tests/shipping-fee-data.test.ts
 
       - name: Check Google credentials and sync behavior

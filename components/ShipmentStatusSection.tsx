@@ -1,34 +1,49 @@
-// @ts-nocheck
-// components/ShipmentStatusSection.tsx
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
 import { fetchShipmentStatus, type ShipmentChannelRow } from '@/lib/shipment-actions';
-import { fmtCompact, fmtRupiah, CHANNEL_COLORS } from '@/lib/utils';
+import { fmtCompact, CHANNEL_COLORS } from '@/lib/utils';
 import { toneText } from '@/lib/theme-tones';
-
-function displayName(ch: string) {
-  return ch;
-}
+import { useWorkspace } from '@/lib/WorkspaceContext';
 
 interface Props {
   from: string;
   to: string;
 }
 
+type ShipmentResult = Props & { workspaceId: string; rows: ShipmentChannelRow[] | null };
+const emptyRows: ShipmentChannelRow[] = [];
+
 export default function ShipmentStatusSection({ from, to }: Props) {
-  const [data, setData] = useState<ShipmentChannelRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { activeWorkspace } = useWorkspace();
+  const workspaceId = activeWorkspace.id;
+  const [result, setResult] = useState<ShipmentResult | null>(null);
   const [showTable, setShowTable] = useState(false);
 
   useEffect(() => {
     if (!from || !to) return;
-    setLoading(true);
-    fetchShipmentStatus(from, to)
-      .then(setData)
-      .catch(err => console.error('Shipment status error:', err))
-      .finally(() => setLoading(false));
-  }, [from, to]);
+
+    let cancelled = false;
+    const request = { workspaceId, from, to };
+    async function loadShipmentStatus() {
+      try {
+        const rows = await fetchShipmentStatus(from, to);
+        if (!cancelled) setResult({ ...request, rows });
+      } catch (error) {
+        if (cancelled) return;
+        console.error('Shipment status error:', error);
+        setResult({ ...request, rows: null });
+      }
+    }
+
+    void loadShipmentStatus();
+    return () => { cancelled = true; };
+  }, [workspaceId, from, to]);
+
+  const current = result?.workspaceId === workspaceId && result.from === from && result.to === to
+    ? result
+    : null;
+  const data = current?.rows ?? emptyRows;
 
   // Aggregate totals
   const totals = useMemo(() => {
@@ -55,31 +70,26 @@ export default function ShipmentStatusSection({ from, to }: Props) {
   const totalRev = totals.completedRev + totals.inTransitRev + totals.returnedRev;
   const pct = (v: number) => totalOrders > 0 ? (v / totalOrders * 100) : 0;
 
-  // Channel rows sorted by total orders desc, with display names applied
+  // Sort channels by all displayed orders, including overdue orders from earlier periods.
   const channelRows = useMemo(() => {
     return data
       .map(row => {
         const total = row.completed_orders + row.in_transit_orders + row.returned_orders + row.overdue_orders;
-        return { ...row, displayName: displayName(row.sales_channel), total };
+        return { ...row, total };
       })
       .filter(r => r.total > 0)
       .sort((a, b) => b.total - a.total);
   }, [data]);
 
-  if (loading) {
-    return (
-      <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, padding: 20 }}>
-        <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Shipment Status</div>
-        <div style={{ textAlign: 'center', padding: 20, color: 'var(--dim)', fontSize: 12 }}>Memuat data shipment...</div>
-      </div>
-    );
-  }
-
   if (data.length === 0) {
+    const failed = current?.rows === null;
+    const message = !current ? 'Memuat data shipment...'
+      : failed ? 'Gagal memuat data shipment.'
+        : 'Tidak ada data shipment untuk periode ini.';
     return (
       <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, padding: 20 }}>
         <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Shipment Status</div>
-        <div style={{ textAlign: 'center', padding: 20, color: 'var(--dim)', fontSize: 12 }}>Tidak ada data shipment untuk periode ini.</div>
+        <div role={failed ? 'alert' : 'status'} style={{ textAlign: 'center', padding: 20, color: 'var(--dim)', fontSize: 12 }}>{message}</div>
       </div>
     );
   }
@@ -187,7 +197,9 @@ export default function ShipmentStatusSection({ from, to }: Props) {
 
       {/* ── Collapsible Channel Breakdown ── */}
       <button
-        onClick={() => setShowTable(!showTable)}
+        type="button"
+        aria-expanded={showTable}
+        onClick={() => setShowTable((previous) => !previous)}
         style={{
           display: 'flex', alignItems: 'center', gap: 6, width: '100%',
           padding: '8px 0', background: 'none', border: 'none', cursor: 'pointer',
@@ -219,17 +231,17 @@ export default function ShipmentStatusSection({ from, to }: Props) {
             </thead>
             <tbody>
               {channelRows.map(row => {
-                const chColor = CHANNEL_COLORS[row.displayName] || 'var(--dim)';
+                const chColor = CHANNEL_COLORS[row.sales_channel] || 'var(--dim)';
                 const compPct = row.total > 0 ? (row.completed_orders / row.total * 100) : 0;
                 const transPct = row.total > 0 ? (row.in_transit_orders / row.total * 100) : 0;
                 const retPct = row.total > 0 ? (row.returned_orders / row.total * 100) : 0;
-                const wordsOverduePct = row.total > 0 ? (row.overdue_orders / row.total * 100) : 0;
+                const overduePct = row.total > 0 ? (row.overdue_orders / row.total * 100) : 0;
 
                 return (
                   <tr key={row.sales_channel} style={{ borderBottom: '1px solid var(--border)' }}>
                     <td style={{ padding: '8px 10px', fontWeight: 600 }}>
                       <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: chColor, marginRight: 8, verticalAlign: 'middle' }} />
-                      {row.displayName}
+                      {row.sales_channel}
                     </td>
                     <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
                       {row.total.toLocaleString('id-ID')}
@@ -270,7 +282,7 @@ export default function ShipmentStatusSection({ from, to }: Props) {
                           <span style={{
                             marginLeft: 6, padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 600,
                             background: 'rgba(168,85,247,0.14)', color: 'var(--tone-purple)', fontFamily: 'monospace',
-                          }}>{wordsOverduePct.toFixed(0)}%</span>
+                          }}>{overduePct.toFixed(0)}%</span>
                         </>
                       ) : <span style={{ color: 'var(--text-muted)' }}>—</span>}
                     </td>
@@ -332,7 +344,18 @@ export default function ShipmentStatusSection({ from, to }: Props) {
   );
 }
 
-function StatusCard({ label, subtitle, orders, revenue, pctValue, color, bgAccent, hidePct }: any) {
+type StatusCardProps = {
+  label: string;
+  subtitle?: string;
+  orders: number;
+  revenue: number;
+  pctValue: number;
+  color: string;
+  bgAccent: string;
+  hidePct?: boolean;
+};
+
+function StatusCard({ label, subtitle, orders, revenue, pctValue, color, bgAccent, hidePct }: StatusCardProps) {
   return (
     <div style={{
       flex: '1 1 160px', background: 'var(--bg-deep)', borderRadius: 10,
