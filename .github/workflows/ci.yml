@@ -87,8 +87,8 @@ jobs:
       - name: Check Tax Manager navigation and authorization
         run: npm run test:tax-manager
 
-      - name: Check dashboard workspace and session handling
-        run: node --import tsx --test tests/dashboard-bootstrap.test.tsx
+      - name: Check dashboard workspace, session, and active brands
+        run: node --import tsx --test tests/dashboard-bootstrap.test.tsx tests/dashboard-active-brands.test.tsx
 
       - name: Check user access request boundaries
         run: npm run test:access-requests
