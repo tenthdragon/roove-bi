@@ -44,6 +44,9 @@ jobs:
       - name: Check financial correction actions and historical cache refresh
         run: node --import tsx --test tests/scalev-financial-correction-actions.test.ts tests/scalev-line-persistence.test.ts
 
+      - name: Check all Sales Channel revenue chart modes
+        run: npm run test:sales-channel-chart
+
       - name: Check Tax Manager navigation and authorization
         run: npm run test:tax-manager
 
