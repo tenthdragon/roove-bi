@@ -1,13 +1,12 @@
-// @ts-nocheck
-// v7 - added brand-analysis tab
 'use client';
 
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import type { PostgrestError } from '@supabase/supabase-js';
 import { useRouter, usePathname } from 'next/navigation';
 import { useSupabase } from '@/lib/supabase-browser';
 import { canAccessTab } from '@/lib/utils';
 import { buildVisibleTabs, canAccessLayoutTab, getActiveParentId, getCurrentTab, getMobileTabs, getOrderedAccessibleTabIds, getTabPath } from '@/lib/dashboard-navigation';
-import { PermissionsProvider, usePermissions } from '@/lib/PermissionsContext';
+import { PermissionsProvider } from '@/lib/PermissionsContext';
 import { DateRangeProvider, useDateRange } from '@/lib/DateRangeContext';
 import DateRangePicker from '@/components/DateRangePicker';
 import { ActiveBrandsProvider } from '@/lib/ActiveBrandsContext';
@@ -15,25 +14,13 @@ import ThemeToggle from '@/components/ThemeToggle';
 import MetaFunnelNotifications from '@/components/MetaFunnelNotifications';
 import { useSupabaseSessionReady } from '@/lib/useSupabaseSessionReady';
 import { WorkspaceProvider, useWorkspace } from '@/lib/WorkspaceContext';
-import { isWorkspaceModuleEnabled } from '@/lib/workspaces';
+import { isWorkspaceModuleEnabled, type WorkspaceBootstrap } from '@/lib/workspaces';
+import { readBootstrapError, readDashboardBootstrap, readDashboardProfile, readWorkspaceBootstrap, type DashboardProfile } from '@/lib/dashboard-bootstrap';
 import { profileThemePreference } from '@/lib/theme-preference';
 
-function isMetaReportPath(path) {
+function isMetaReportPath(path: string) {
   return path === '/dashboard/meta-funnels' || path.startsWith('/dashboard/meta-funnels/brand') || path.startsWith('/dashboard/meta-funnels/mapping');
 }
-
-function findTabLabel(tabs, targetId) {
-  for (const tab of tabs) {
-    if (tab.id === targetId) return tab.label;
-    if (tab.children?.length) {
-      const childLabel = findTabLabel(tab.children, targetId);
-      if (childLabel) return childLabel;
-    }
-  }
-  return null;
-}
-
-// getAllowedTabs is now driven by role_permissions — see usePermissions() hook below
 
 function RefreshViewsButton({
   canSyncSheets,
@@ -239,10 +226,10 @@ function RefreshViewsButton({
           <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--dim)', marginBottom: 10, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
             Sync Progress
           </div>
-          {[
+          {([
             { key: 'sheets', label: 'Google Sheets' },
             { key: 'meta', label: 'Meta Ads' },
-          ].map(({ key, label }) => (
+          ] as const).map(({ key, label }) => (
             <div key={key} style={{
               display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0',
               fontSize: 12, color: stepColor(steps[key]),
@@ -342,9 +329,9 @@ function WorkspaceSwitcher() {
   );
 }
 
-export default function DashboardLayout({ children }) {
-  const [profile, setProfile] = useState(null);
-  const [workspaceBootstrap, setWorkspaceBootstrap] = useState(null);
+export default function DashboardLayout({ children }: { children: ReactNode }) {
+  const [profile, setProfile] = useState<DashboardProfile | null>(null);
+  const [workspaceBootstrap, setWorkspaceBootstrap] = useState<WorkspaceBootstrap | null>(null);
   const [permissions, setPermissions] = useState<Set<string>>(new Set());
   const [manualAdSpendEnabled, setManualAdSpendEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -354,7 +341,7 @@ export default function DashboardLayout({ children }) {
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({});
   const [navigationParent, setNavigationParent] = useState<string | null>(null);
-  const overlayRef = useRef(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mobileMenuPanelRef = useRef<HTMLElement | null>(null);
   const mobileMenuCloseRef = useRef<HTMLButtonElement | null>(null);
@@ -414,13 +401,13 @@ export default function DashboardLayout({ children }) {
       setLoading(true);
       setAccessError('');
 
-      let serverPayload: any = {};
+      let serverPayload = readDashboardBootstrap(null);
       let serverResponse: Response | null = null;
       try {
         serverResponse = await fetch('/api/auth/profile', {
           cache: 'no-store',
         });
-        serverPayload = await serverResponse.json().catch(() => ({}));
+        serverPayload = readDashboardBootstrap(await serverResponse.json().catch(() => null));
       } catch (error) {
         console.warn('[dashboard-layout] bundled bootstrap request failed', error);
       }
@@ -432,8 +419,9 @@ export default function DashboardLayout({ children }) {
         return;
       }
 
-      let data = serverResponse?.ok ? serverPayload.profile : null;
-      let profileError: any = null;
+      const bundledProfile = serverResponse?.ok ? serverPayload.profile : null;
+      let data = bundledProfile;
+      let profileError: PostgrestError | null = null;
       let fallbackUserId: string | null = null;
 
       // Compatibility fallback for transient API failures and rolling deploys.
@@ -454,7 +442,7 @@ export default function DashboardLayout({ children }) {
 
         fallbackUserId = user.id;
         const legacyProfile = await loadLegacyProfileWithRetry(user.id);
-        data = legacyProfile.data;
+        data = readDashboardProfile(legacyProfile.data);
         profileError = legacyProfile.error;
       }
 
@@ -464,7 +452,7 @@ export default function DashboardLayout({ children }) {
         console.warn('[dashboard-layout] profile lookup failed', {
           userId: fallbackUserId,
           message: profileError?.message ?? null,
-          code: (profileError as any)?.code ?? null,
+          code: profileError?.code ?? null,
         });
         setAccessError('Profil dashboard tidak ditemukan atau gagal dimuat. Silakan hubungi owner.');
         setLoading(false);
@@ -472,65 +460,77 @@ export default function DashboardLayout({ children }) {
       }
 
       setProfile(data);
-      setManualAdSpendEnabled(serverResponse?.ok && serverPayload.manualAdSpendEnabled === true);
-      let workspaceData = serverPayload.workspaceBootstrap || null;
-      let bundledPermissions = Array.isArray(serverPayload.permissions)
-        ? serverPayload.permissions
-        : null;
 
-      if (data.role !== 'pending') {
-        if (!workspaceData) {
-          const workspaceResponse = await fetch('/api/workspaces', {
-            cache: 'no-store',
-          });
-          workspaceData = await workspaceResponse.json().catch(() => ({}));
-          bundledPermissions = null;
-
-          if (!workspaceResponse.ok || workspaceData.error) {
-            setAccessError(
-              workspaceData.error || serverPayload.error ||
-                'Workspace dashboard gagal dimuat. Silakan hubungi owner.',
-            );
-            setLoading(false);
-            return;
-          }
-        }
-
-        if (cancelled) return;
-        setWorkspaceBootstrap(workspaceData);
+      if (data.role === 'pending') {
+        setWorkspaceBootstrap(null);
+        setPermissions(new Set());
+        setManualAdSpendEnabled(false);
+        setLoading(false);
+        return;
       }
 
-      const membershipRole = workspaceData?.activeWorkspace?.membershipRole;
+      // Bundled permissions and feature flags belong to the workspace from the same response.
+      let workspaceData = bundledProfile ? serverPayload.workspaceBootstrap : null;
+      const bundledPermissions = workspaceData ? serverPayload.permissions : null;
+      const bundledManualAdSpendEnabled = workspaceData !== null && serverPayload.manualAdSpendEnabled;
+
+      if (!workspaceData) {
+        const workspaceResponse = await fetch('/api/workspaces', {
+          cache: 'no-store',
+        });
+        const workspacePayload: unknown = await workspaceResponse.json().catch(() => null);
+        if (cancelled) return;
+        workspaceData = readWorkspaceBootstrap(workspacePayload);
+        const workspaceError = readBootstrapError(workspacePayload);
+
+        if (!workspaceResponse.ok || !workspaceData || workspaceError) {
+          setAccessError(
+            workspaceError || serverPayload.error ||
+              'Workspace dashboard gagal dimuat. Silakan hubungi owner.',
+          );
+          setLoading(false);
+          return;
+        }
+      }
+
+      setWorkspaceBootstrap(workspaceData);
+      setManualAdSpendEnabled(bundledManualAdSpendEnabled);
+      const membershipRole = workspaceData.activeWorkspace.membershipRole;
       const effectiveRole =
         data.role === 'owner' || membershipRole === 'workspace_owner'
           ? 'owner'
           : membershipRole || data.role;
 
-      if (effectiveRole !== 'owner' && data.role !== 'pending') {
-        if (bundledPermissions) {
-          setPermissions(new Set(bundledPermissions));
-        } else {
-          const { data: perms, error: permsError } = await supabase
-              .from('workspace_role_permissions')
-              .select('permission_key')
-              .eq('workspace_id', workspaceData.activeWorkspace.id)
-              .eq('role', effectiveRole);
+      if (effectiveRole === 'owner') {
+        setPermissions(new Set());
+      } else if (bundledPermissions) {
+        setPermissions(new Set(bundledPermissions));
+      } else {
+        const { data: perms, error: permsError } = await supabase
+          .from('workspace_role_permissions')
+          .select('permission_key')
+          .eq('workspace_id', workspaceData.activeWorkspace.id)
+          .eq('role', effectiveRole);
 
-          if (cancelled) return;
+        if (cancelled) return;
 
-          if (permsError) {
-            setAccessError('Permission dashboard gagal dimuat. Silakan coba lagi atau hubungi owner.');
-            setLoading(false);
-            return;
-          }
-
-          setPermissions(new Set((perms ?? []).map((r: any) => r.permission_key)
-            .filter((key: string) => key !== 'user:marketplace-data-parser')));
+        if (permsError) {
+          setAccessError('Permission dashboard gagal dimuat. Silakan coba lagi atau hubungi owner.');
+          setLoading(false);
+          return;
         }
+
+        setPermissions(new Set((perms ?? []).map((row) => row.permission_key)
+          .filter((key): key is string => typeof key === 'string' && key !== 'user:marketplace-data-parser')));
       }
       setLoading(false);
     }
-    load();
+    load().catch((error: unknown) => {
+      if (cancelled) return;
+      console.warn('[dashboard-layout] workspace or permission request failed', error);
+      setAccessError('Workspace dashboard gagal dimuat. Silakan hubungi owner.');
+      setLoading(false);
+    });
 
     return () => {
       cancelled = true;
@@ -549,7 +549,7 @@ export default function DashboardLayout({ children }) {
   }, [profile, workspaceBootstrap]);
 
   const accessibleTabIds = useMemo(() => {
-    if (!profile || accessRole === 'pending') return [];
+    if (!accessRole || accessRole === 'pending') return [];
     const ids = getOrderedAccessibleTabIds(accessRole, permissions);
     const workspace = workspaceBootstrap?.activeWorkspace;
     return workspace
@@ -558,7 +558,7 @@ export default function DashboardLayout({ children }) {
           && (tabId !== 'marketplace-data-parser' || isWorkspaceModuleEnabled(workspace, 'channels'))
           && (!['meta-funnels', 'manual-ad-spend'].includes(tabId) || isWorkspaceModuleEnabled(workspace, 'marketing')))
       : ids;
-  }, [profile, accessRole, permissions, workspaceBootstrap, manualAdSpendEnabled]);
+  }, [accessRole, permissions, workspaceBootstrap, manualAdSpendEnabled]);
 
   // Close mobile menu on route change
   useEffect(() => {
@@ -665,7 +665,7 @@ export default function DashboardLayout({ children }) {
     router.push('/');
   };
 
-  const navigateTo = (tabId, parentId = null) => {
+  const navigateTo = (tabId: string, parentId: string | null = null) => {
     restoreMobileMenuFocusRef.current = false;
     setNavigationParent(parentId);
     router.push(getTabPath(tabId));
@@ -679,7 +679,7 @@ export default function DashboardLayout({ children }) {
 
   const isPending = accessRole === 'pending';
 
-  let visibleTabs = profile && !isPending
+  let visibleTabs = accessRole && !isPending
     ? buildVisibleTabs(accessRole, permissions)
     : [];
   if (workspaceBootstrap?.activeWorkspace) {
@@ -742,6 +742,14 @@ export default function DashboardLayout({ children }) {
   }
 
 
+  if (!workspaceBootstrap || !accessRole) {
+    return (
+      <div style={{ minHeight:'100vh', display:'flex', alignItems:'center', justifyContent:'center', background:'var(--bg)' }}>
+        <div style={{ color:'var(--dim)', fontSize:13 }}>Workspace belum tersedia.</div>
+      </div>
+    );
+  }
+
   const sidebarW = sidebarCollapsed ? 64 : 250;
   const workspaceBrandName = String(
     workspaceBootstrap?.activeWorkspace?.name || 'Workspace',
@@ -749,12 +757,12 @@ export default function DashboardLayout({ children }) {
   const workspaceBrandInitial = workspaceBrandName.slice(0, 1).toUpperCase() || 'W';
 
   // ── Shared sidebar content (used by both desktop and mobile) ──
-  function SidebarNav({ isMobile = false }) {
+  function SidebarNav({ role, isMobile = false }: { role: string; isMobile?: boolean }) {
     // Shared destinations appear once in the flat mobile menu.
     const flatTabs = isMobile
-      ? getMobileTabs(visibleTabs, accessRole, permissions)
+      ? getMobileTabs(visibleTabs, role, permissions)
       : visibleTabs;
-    const activeParent = getActiveParentId(visibleTabs, currentTab, navigationParent, accessRole);
+    const activeParent = getActiveParentId(visibleTabs, currentTab, navigationParent, role);
 
     // Pre-compute group boundaries
     const tabsWithGroupInfo = flatTabs.map((t, idx) => {
@@ -779,8 +787,9 @@ export default function DashboardLayout({ children }) {
           WebkitOverflowScrolling:'touch',
         }}>
           {tabsWithGroupInfo.map((t, idx) => {
-            const hasChildren = t.children && t.children.length > 0;
-            const parentAccessible = canAccessLayoutTab(accessRole, t, permissions);
+            const childTabs = t.children;
+            const hasChildren = childTabs && childTabs.length > 0;
+            const parentAccessible = canAccessLayoutTab(role, t, permissions);
             const active = currentTab === t.id;
             const childActive = hasChildren && activeParent === t.id;
             const isExpanded = expandedMenus[t.id] || childActive;
@@ -879,7 +888,7 @@ export default function DashboardLayout({ children }) {
                 {/* Submenu children */}
                 {hasChildren && isExpanded && !collapsed && (
                   <div id={`sidebar-children-${t.id}`} style={{ display:'flex', flexDirection:'column', gap:1, marginTop:2 }}>
-                    {t.children.map(child => {
+                    {childTabs.map(child => {
                       const childIsActive = currentTab === child.id && activeParent === t.id;
                       return (
                         <button
@@ -936,14 +945,6 @@ export default function DashboardLayout({ children }) {
           </button>
         </div>
       </>
-    );
-  }
-
-  if (!workspaceBootstrap) {
-    return (
-      <div style={{ minHeight:'100vh', display:'flex', alignItems:'center', justifyContent:'center', background:'var(--bg)' }}>
-        <div style={{ color:'var(--dim)', fontSize:13 }}>Workspace belum tersedia.</div>
-      </div>
     );
   }
 
@@ -1016,7 +1017,7 @@ export default function DashboardLayout({ children }) {
             )}
           </div>
 
-          <SidebarNav isMobile={false} />
+          <SidebarNav role={accessRole} isMobile={false} />
         </aside>
 
         {/* ═══ MOBILE OVERLAY + SLIDE-OUT SIDEBAR ═══ */}
@@ -1070,7 +1071,7 @@ export default function DashboardLayout({ children }) {
                 </button>
               </div>
 
-              <SidebarNav isMobile={true} />
+              <SidebarNav role={accessRole} isMobile={true} />
             </aside>
           </div>
         )}
@@ -1157,7 +1158,7 @@ export default function DashboardLayout({ children }) {
                     <div className="dashboard-theme-control">
                       <ThemeToggle
                         preference={profileThemePreference(profile)}
-                        onPreferenceSaved={(themePreference) => setProfile((current: any) => (current ? { ...current, theme_preference: themePreference } : current))}
+                        onPreferenceSaved={(themePreference) => setProfile((current) => (current ? { ...current, theme_preference: themePreference } : current))}
                       />
                     </div>
                   </div>
@@ -1184,7 +1185,7 @@ export default function DashboardLayout({ children }) {
   );
 }
 
-function TabIcon({ id, size = 18 }) {
+function TabIcon({ id, size = 18 }: { id: string; size?: number }) {
   const s = { width: size, height: size, style: { flexShrink: 0 } };
   switch(id) {
     case 'overview': return <svg {...s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>;
