@@ -44,7 +44,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: `Tag tidak valid: ${tag}` }, { status: 400 });
     }
 
-    const authSupabase = createServerSupabase();
+    const authSupabase = await createServerSupabase();
     const { data: { user } } = await authSupabase.auth.getUser();
 
     const supabase = getServiceSupabase();

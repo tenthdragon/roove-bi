@@ -3,13 +3,9 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Area,
-  Bar,
   CartesianGrid,
   ComposedChart,
   Legend,
-  Line,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -23,6 +19,7 @@ import { getCached, setCache } from '@/lib/dashboard-cache';
 import { calculateProfitabilityTarget } from '@/lib/financial-targets';
 import { fmtCompact, fmtRupiah } from '@/lib/utils';
 import { toneText } from '@/lib/theme-tones';
+import { renderRevenueChartSeries, type RevenueChartMode } from './revenue-chart-series';
 
 const MONTHS = [
   'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
@@ -183,35 +180,12 @@ function ChartTooltip({ active, payload, label }: any) {
   );
 }
 
-function AverageLineLabel({ viewBox, label, value, color }: any) {
-  const width = 150;
-  const height = 18;
-  const x = Math.max(Number(viewBox?.x || 0) + 4, Number(viewBox?.x || 0) + Number(viewBox?.width || 0) - width - 4);
-  const y = Number(viewBox?.y || 0) - height / 2;
-  return (
-    <g>
-      <rect
-        x={x}
-        y={y}
-        width={width}
-        height={height}
-        rx={3}
-        fill="rgba(3,7,18,0.62)"
-      />
-      <line x1={x + 7} y1={y + 9} x2={x + 19} y2={y + 9} stroke={color} strokeWidth={2} strokeDasharray="4 3" />
-      <text x={x + 25} y={y + 12.5} fill="#d1d5db" fontSize={8.5} fontWeight={650}>
-        {label} · Rp {fmtCompact(value)}
-      </text>
-    </g>
-  );
-}
-
 export default function RevenueRunRatePage() {
   const { dateRange, dateExtent, loading: dateLoading } = useDateRange();
   const { isActiveBrand, loading: brandLoading, error: brandError } = useActiveBrands();
   const { ready: authReady } = useSupabaseSessionReady();
   const [data, setData] = useState<any>(null);
-  const [chartMode, setChartMode] = useState<'cumulative' | 'operational' | 'commercial'>('cumulative');
+  const [chartMode, setChartMode] = useState<RevenueChartMode>('cumulative');
   const [eventType, setEventType] = useState<'twin' | 'payday'>('twin');
   const [attributionData, setAttributionData] = useState<any[]>([]);
   const [attributionLoading, setAttributionLoading] = useState(false);
@@ -806,58 +780,17 @@ export default function RevenueRunRatePage() {
               <YAxis stroke="var(--dim)" tick={{ fontSize:10 }} tickLine={false} axisLine={false} tickFormatter={(value) => `${(value / 1e9).toFixed(1)}B`} width={45} />
               <Tooltip content={<ChartTooltip />} />
               <Legend wrapperStyle={{ fontSize:10, paddingTop:8 }} />
-              {chartMode === 'cumulative' && (
-                <>
-                  {analysis.targetConfigured && analysis.minimumRevenue > 0 && (
-                    <ReferenceLine y={analysis.minimumRevenue} stroke="#f59e0b" strokeDasharray="4 4" label={{ value:'Target', fill:'var(--tone-amber)', fontSize:9, position:'insideTopRight' }} />
-                  )}
-                  <Area type="monotone" dataKey="actual" name={monthLabel + ' aktual'} stroke="#3b82f6" strokeWidth={2.5} fill="url(#actualRevenueFill)" connectNulls={false} />
-                  <Line type="monotone" dataKey="projection" name={monthLabel + ' prediksi'} stroke="#06b6d4" strokeWidth={2.2} strokeDasharray="7 5" dot={false} connectNulls={false} />
-                  <Line type="monotone" dataKey="previous" name={prevLabel} stroke="#8b5cf6" strokeWidth={2} dot={false} />
-                </>
-              )}
-              {chartMode === 'operational' && (
-                <>
-                  <Bar dataKey="operationalCurrent" name={monthLabel} fill="#3b82f6" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                  <Bar dataKey="operationalPrevious" name={prevLabel} fill="#8b5cf6" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                  <ReferenceLine
-                    y={analysis.currentOperationalAverage}
-                    stroke="#3b82f6"
-                    strokeWidth={1.25}
-                    strokeDasharray="6 4"
-                    label={<AverageLineLabel label={`Avg ${MONTHS[bounds.month - 1].slice(0, 3)}`} value={analysis.currentOperationalAverage} color="#3b82f6" />}
-                  />
-                  <ReferenceLine
-                    y={analysis.previousOperationalAverage}
-                    stroke="#8b5cf6"
-                    strokeWidth={1.25}
-                    strokeDasharray="6 4"
-                    label={<AverageLineLabel label={`Avg ${MONTHS[bounds.prevMonth - 1].slice(0, 3)}`} value={analysis.previousOperationalAverage} color="#8b5cf6" />}
-                  />
-                </>
-              )}
-              {chartMode === 'commercial' && (
-                <>
-                  <ReferenceLine
-                    y={analysis.historicalAverageTotal}
-                    stroke="#f59e0b"
-                    strokeWidth={2}
-                    strokeDasharray="6 4"
-                    label={{ value:`Avg 6 event · Rp ${fmtCompact(analysis.historicalAverageTotal)}`, fill:'var(--tone-amber)', fontSize:9, position:'insideTopRight' }}
-                  />
-                  {[...analysis.currentEvent.definition.labels, 'Spillover ≤12'].map((label: string, index: number) => (
-                    <Bar
-                      key={label}
-                      dataKey={`eventDay${index}`}
-                      name={label}
-                      stackId="commercial-event"
-                      fill={['#2563eb', '#06b6d4', '#8b5cf6', '#f97316', '#f59e0b'][index]}
-                      radius={index === analysis.currentEvent.definition.labels.length ? [4, 4, 0, 0] : [0, 0, 0, 0]}
-                      maxBarSize={62}
-                    />
-                  ))}
-                </>
-              )}
+              {renderRevenueChartSeries(chartMode, {
+                monthLabel,
+                previousMonthLabel: prevLabel,
+                currentMonthShort: MONTHS[bounds.month - 1].slice(0, 3),
+                previousMonthShort: MONTHS[bounds.prevMonth - 1].slice(0, 3),
+                revenueTarget: analysis.targetConfigured ? analysis.minimumRevenue : 0,
+                currentOperationalAverage: analysis.currentOperationalAverage,
+                previousOperationalAverage: analysis.previousOperationalAverage,
+                historicalAverageTotal: analysis.historicalAverageTotal,
+                eventLabels: analysis.currentEvent.definition.labels,
+              })}
             </ComposedChart>
           </ResponsiveContainer>
         </div>

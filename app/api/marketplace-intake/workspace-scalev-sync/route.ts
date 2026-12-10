@@ -39,7 +39,7 @@ async function requireOwnerAccess(req: NextRequest) {
     };
   }
 
-  const authSupabase = createServerSupabase();
+  const authSupabase = await createServerSupabase();
   const {
     data: { user },
   } = await authSupabase.auth.getUser();
@@ -108,7 +108,7 @@ export async function POST(req: NextRequest) {
       repairedByEmail: access.userEmail,
     });
 
-    revalidateTag('shipping-fee-range');
+    revalidateTag('shipping-fee-range', { expire: 0 });
 
     return NextResponse.json({
       success: true,

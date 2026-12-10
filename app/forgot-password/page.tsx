@@ -1,5 +1,7 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useState } from 'react';
 
 export default function ForgotPasswordPage() {
@@ -76,12 +78,12 @@ export default function ForgotPasswordPage() {
             }}>
               Link reset password telah dikirim ke <strong>{email}</strong>. Silakan cek inbox atau folder spam Anda.
             </div>
-            <a href="/" style={{
+            <Link href="/" style={{
               display: 'block', textAlign: 'center',
               fontSize: 13, color: 'var(--accent)', textDecoration: 'none',
             }}>
               ← Kembali ke halaman login
-            </a>
+            </Link>
           </div>
         ) : (
           <form onSubmit={handleSubmit}>
@@ -127,11 +129,11 @@ export default function ForgotPasswordPage() {
             </button>
 
             <div style={{ marginTop: 16, textAlign: 'center' }}>
-              <a href="/" style={{
+              <Link href="/" style={{
                 fontSize: 13, color: 'var(--accent)', textDecoration: 'none',
               }}>
                 ← Kembali ke halaman login
-              </a>
+              </Link>
             </div>
           </form>
         )}

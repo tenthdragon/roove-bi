@@ -22,7 +22,7 @@ type AccessContext = {
 };
 
 async function getAuthenticatedDashboardProfile(): Promise<AccessContext> {
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
 
   const {
     data: { user },
@@ -83,7 +83,7 @@ async function verifyPermissionKeys(
   verifyErrorMessage: string,
   denyMessage: string
 ) {
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data: permissions, error } = await supabase
     .from('workspace_role_permissions')
     .select('permission_key')
@@ -125,7 +125,7 @@ export async function requireAnyDashboardTabAccess(tabIds: string[], label: stri
 async function verifyTabAccess(ctx: AccessContext, tabIds: string[], label: string) {
   let roleTabs = tabIds;
   if (ctx.profile.role === 'advertiser' && tabIds.includes('marketplace-data-parser')) {
-    const granted = await loadAdvertiserParserAccess(createServerSupabase(), ctx.workspaceId, ctx.profile.id);
+    const granted = await loadAdvertiserParserAccess(await createServerSupabase(), ctx.workspaceId, ctx.profile.id);
     if (granted) return;
     // A role-wide parser or Sales Channel grant cannot enable an advertiser.
     roleTabs = tabIds.filter(tab => tab !== 'marketplace-data-parser');

@@ -15,7 +15,7 @@ export type WorkspaceProfile = {
   active_workspace_id?: string | null;
 };
 
-type WorkspaceDataClient = ReturnType<typeof createServerSupabase>;
+type WorkspaceDataClient = Awaited<ReturnType<typeof createServerSupabase>>;
 
 function normalizeWorkspaceRow(
   workspace: any,
@@ -38,7 +38,7 @@ function normalizeWorkspaceRow(
 }
 
 async function getAuthenticatedWorkspaceProfile() {
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const {
     data: { user },
     error: userError,
@@ -167,7 +167,7 @@ async function getWorkspaceBootstrapForProfile({
     throw new Error('Akun ini belum memiliki workspace yang siap digunakan.');
   }
 
-  const cookieWorkspaceId = cookies().get(ACTIVE_WORKSPACE_COOKIE)?.value;
+  const cookieWorkspaceId = (await cookies()).get(ACTIVE_WORKSPACE_COOKIE)?.value;
   const preferredWorkspaceId =
     cookieWorkspaceId || profile.active_workspace_id || null;
   const activeWorkspace =
@@ -206,7 +206,8 @@ export async function setActiveWorkspace(workspaceId: string) {
     throw new Error(`${workspace.name} masih dalam proses provisioning.`);
   }
 
-  cookies().set(ACTIVE_WORKSPACE_COOKIE, workspace.id, {
+  const cookieStore = await cookies();
+  cookieStore.set(ACTIVE_WORKSPACE_COOKIE, workspace.id, {
     httpOnly: true,
     sameSite: 'lax',
     secure: process.env.NODE_ENV === 'production',
@@ -214,7 +215,7 @@ export async function setActiveWorkspace(workspaceId: string) {
     maxAge: 60 * 60 * 24 * 365,
   });
 
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const {
     data: { user },
   } = await supabase.auth.getUser();

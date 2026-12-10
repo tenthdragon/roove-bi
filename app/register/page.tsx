@@ -1,5 +1,7 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -222,14 +224,14 @@ export default function RegisterPage() {
         </form>
 
         <div style={{ marginTop: 20, textAlign: 'center' }}>
-          <a
+          <Link
             href="/"
             style={{ fontSize: 13, color: 'var(--accent)', textDecoration: 'none' }}
             onMouseEnter={e => (e.target as HTMLAnchorElement).style.textDecoration = 'underline'}
             onMouseLeave={e => (e.target as HTMLAnchorElement).style.textDecoration = 'none'}
           >
             Sudah punya akun? Masuk
-          </a>
+          </Link>
         </div>
       </div>
     </div>

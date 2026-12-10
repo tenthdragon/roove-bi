@@ -82,7 +82,7 @@ async function requireBrandReadAccess(label: string = 'Brand') {
 // ── Fetch all brands (active + inactive) ──
 export async function fetchAllBrands(): Promise<Brand[]> {
   const { workspaceId } = await requireBrandManageAccess('Daftar Brand');
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data, error } = await supabase
     .from('brands')
     .select('*')
@@ -186,7 +186,7 @@ export async function getBrandCatalogSnapshot(): Promise<BrandCatalogSnapshot> {
 // ── Fetch only active brands ──
 export async function fetchActiveBrands(): Promise<Brand[]> {
   const { workspaceId } = await requireBrandReadAccess('Brand Aktif');
-  const supabase = createServerSupabase();
+  const supabase = await createServerSupabase();
   const { data, error } = await supabase
     .from('brands')
     .select('*')

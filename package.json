@@ -4,9 +4,9 @@
   "private": true,
   "scripts": {
     "dev": "node scripts/local-supabase.mjs dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint app components lib proxy.ts",
     "test:advertiser": "node --import tsx --test tests/advertiser-access.test.ts tests/advertiser-parser-access.test.tsx tests/advertiser-brand-access.test.ts tests/meta-brand-edit.test.ts",
     "test:advertiser-db": "node tests/advertiser-role-database.mjs",
     "test:advertiser-brand-report-db": "node tests/advertiser-brand-report-database.mjs",
@@ -29,7 +29,7 @@
     "test:production-sql-readonly": "node --test tests/production-sql-readonly.test.mjs",
     "test:tax-withholding": "node --import tsx --test tests/tax-withholding-domain.test.ts tests/tax-withholding-rules.test.ts tests/tax-withholding-rekapan-import.test.ts tests/tax-withholding-sheet.test.ts tests/tax-withholding-xml.test.ts tests/tax-withholding-bpnr.test.ts tests/tax-withholding-coretax.test.ts tests/tax-withholding-payment.test.ts tests/tax-withholding-slip-actions.test.ts tests/tax-withholding-actions.test.tsx tests/tax-withholding-slips-ui.test.tsx tests/tax-withholding-modal.test.tsx tests/tax-withholding-object-codes-ui.test.tsx",
     "test:tax-withholding-db": "node tests/tax-withholding-access-database.mjs",
-    "typecheck:app": "tsc --project tsconfig.json --noEmit",
+    "typecheck:app": "next typegen && tsc --project tsconfig.json --noEmit",
     "check:app": "npm run typecheck:app && npm run lint && npm run build",
     "backfill:scalev-source-class": "tsx scripts/backfill-scalev-source-class.ts",
     "backfill:scalev-header-financials": "tsx scripts/backfill-scalev-header-financials.ts",
@@ -62,7 +62,8 @@
     "test:meta-brand-edit-db": "node tests/meta-brand-edit-database.mjs",
     "test:mcp-reader-db": "node tests/mcp-marketing-reader-database.mjs",
     "test:mcp-dimensions": "node --import tsx --test tests/marketing-dimensions-mcp.test.ts tests/meta-funnel-mcp.test.ts",
-    "test:marketplace-parser": "node --import tsx --test tests/marketplace-data-parser.test.ts tests/marketplace-parser-interaction.test.ts tests/marketplace-parser-actions.test.ts tests/marketplace-parser-catalog.test.ts tests/marketplace-parser-diagnosis.test.ts tests/marketplace-parser-case-actions.test.ts tests/marketplace-parser-diagnosis-ui.test.tsx tests/marketplace-parser-cached-diagnosis.test.ts tests/scalev-catalog-lease.test.ts tests/scalev-request-budget.test.ts tests/marketplace-parser-routing.test.ts tests/marketplace-parser-archive.test.ts tests/marketplace-parser-archive-route.test.ts"
+    "test:marketplace-parser": "node --import tsx --test tests/marketplace-data-parser.test.ts tests/marketplace-parser-interaction.test.ts tests/marketplace-parser-actions.test.ts tests/marketplace-parser-catalog.test.ts tests/marketplace-parser-diagnosis.test.ts tests/marketplace-parser-case-actions.test.ts tests/marketplace-parser-diagnosis-ui.test.tsx tests/marketplace-parser-cached-diagnosis.test.ts tests/scalev-catalog-lease.test.ts tests/scalev-request-budget.test.ts tests/marketplace-parser-routing.test.ts tests/marketplace-parser-archive.test.ts tests/marketplace-parser-archive-route.test.ts",
+    "test:sales-channel-chart": "node --import tsx --test tests/sales-channel-revenue-chart.test.tsx"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.0",
@@ -73,25 +74,30 @@
     "emoji-picker-react": "^4.18.0",
     "googleapis": "^144.0.0",
     "lucide-react": "^0.400.0",
-    "next": "^14.2.0",
+    "next": "16.5.1",
     "next-themes": "^0.4.6",
-    "react": "^18.3.0",
-    "react-dom": "^18.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "recharts": "^2.12.0",
     "xlsx": "file:vendor/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "@types/react": "^18.3.0",
-    "@types/react-dom": "^18.3.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
     "autoprefixer": "^10.4.0",
-    "eslint": "^8.57.0",
-    "eslint-config-next": "^14.2.0",
+    "eslint": "^9.39.0",
+    "eslint-config-next": "16.5.1",
     "libpg-query": "17.8.2",
     "postcss": "^8.4.0",
-    "react-test-renderer": "^18.3.1",
+    "react-test-renderer": "19.3.1",
     "tailwindcss": "^3.4.0",
     "tsx": "^4.21.0",
     "typescript": "^5.5.0"
+  },
+  "overrides": {
+    "recharts": {
+      "react-is": "$react"
+    }
   }
 }

@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
     const warehouseStatus = String(body?.warehouseStatus || '') as MarketplaceIntakeWarehouseStatus;
     const warehouseNote = body?.warehouseNote ? String(body.warehouseNote) : null;
 
-    const authSupabase = createServerSupabase();
+    const authSupabase = await createServerSupabase();
     const {
       data: { user },
     } = await authSupabase.auth.getUser();

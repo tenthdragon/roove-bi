@@ -12,7 +12,7 @@ import { sendTelegramToChat } from './telegram';
 
 async function getCurrentUserId(): Promise<string | null> {
   try {
-    const supabase = createServerSupabase();
+    const supabase = await createServerSupabase();
     const { data: { user } } = await supabase.auth.getUser();
     return user?.id || null;
   } catch {

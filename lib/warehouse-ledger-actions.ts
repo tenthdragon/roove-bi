@@ -46,7 +46,7 @@ import { requireExplicitWorkspaceId } from './workspace-scope';
 
 async function getCurrentUserId(): Promise<string | null> {
   try {
-    const supabase = createServerSupabase();
+    const supabase = await createServerSupabase();
     const { data: { user } } = await supabase.auth.getUser();
     return user?.id || null;
   } catch {
@@ -56,7 +56,7 @@ async function getCurrentUserId(): Promise<string | null> {
 
 async function getCurrentUserName(): Promise<string> {
   try {
-    const supabase = createServerSupabase();
+    const supabase = await createServerSupabase();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return 'System';
     const svc = createServiceSupabase();

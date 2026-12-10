@@ -80,7 +80,7 @@ export async function saveAdvertiserSpendAccess(
     || platforms.some((platform) => !isManualMarketplacePlatform(platform))) {
     throw new Error('Pilihan platform tidak valid.');
   }
-  const { data, error } = await createServerSupabase().rpc('set_workspace_advertiser_spend_access', {
+  const { data, error } = await (await createServerSupabase()).rpc('set_workspace_advertiser_spend_access', {
     p_workspace_id: workspaceId,
     p_user_id: userId,
     p_platforms: [...new Set(platforms)].sort(),
@@ -198,7 +198,7 @@ export async function saveManualMarketplaceSpend(input: {
     || (input.id !== null && (!Number.isSafeInteger(input.id) || input.id <= 0 || !Number.isSafeInteger(input.version)))) {
     throw new Error('Input biaya iklan tidak valid.');
   }
-  const { data, error } = await createServerSupabase().rpc('save_manual_marketplace_ad_spend', {
+  const { data, error } = await (await createServerSupabase()).rpc('save_manual_marketplace_ad_spend', {
     p_workspace_id: ctx.workspaceId,
     p_entry_id: input.id,
     p_platform: input.platform,
@@ -220,7 +220,7 @@ export async function deleteManualMarketplaceSpend(input: {
   if (!Number.isSafeInteger(input.id) || input.id <= 0 || !Number.isSafeInteger(input.version) || input.version <= 0) {
     throw new Error('Input biaya iklan tidak valid.');
   }
-  const { error } = await createServerSupabase().rpc('delete_manual_marketplace_ad_spend', {
+  const { error } = await (await createServerSupabase()).rpc('delete_manual_marketplace_ad_spend', {
     p_workspace_id: ctx.workspaceId,
     p_entry_id: input.id,
     p_expected_version: input.version,

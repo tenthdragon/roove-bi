@@ -20,7 +20,7 @@ export async function saveAdvertiserBrandAssignments(userId: string, brandIds: n
   const { workspaceId } = await requireDashboardRoles(['owner'], 'Hanya owner workspace yang bisa mengalokasikan brand.');
   if (workspaceId !== expectedWorkspaceId) throw new Error('Workspace berubah. Muat ulang sebelum menyimpan.');
   if (!Array.isArray(brandIds) || brandIds.length > 500 || brandIds.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('Alokasi brand tidak valid.');
-  const r = await createServerSupabase().rpc('set_workspace_advertiser_brands', { p_workspace_id: workspaceId, p_user_id: userId, p_brand_ids: [...new Set(brandIds)].sort((a, b) => a - b) });
+  const r = await (await createServerSupabase()).rpc('set_workspace_advertiser_brands', { p_workspace_id: workspaceId, p_user_id: userId, p_brand_ids: [...new Set(brandIds)].sort((a, b) => a - b) });
   if (r.error) throw new Error(r.error.message);
   return { saved: true };
 }

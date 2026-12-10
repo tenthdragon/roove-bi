@@ -252,7 +252,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const authSupabase = createServerSupabase();
+    const authSupabase = await createServerSupabase();
     const {
       data: { user },
     } = await authSupabase.auth.getUser();
