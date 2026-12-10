@@ -1,11 +1,10 @@
-// @ts-nocheck
-// components/CashFlowSection.tsx
 'use client';
 
-import { useState, useEffect } from 'react';
-import { fetchLiveCashFlow } from '@/lib/cashflow-actions';
+import { useState, useEffect, type CSSProperties, type ReactNode } from 'react';
+import { fetchLiveCashFlow, type CashFlowLive } from '@/lib/cashflow-actions';
 import { fmtCompact } from '@/lib/utils';
 import { toneText } from '@/lib/theme-tones';
+import { useWorkspace } from '@/lib/WorkspaceContext';
 
 const CHANNEL_ORDER = [
   'TikTok Shop', 'Shopee', 'MP Lainnya',
@@ -31,27 +30,55 @@ const CAT_COLORS: Record<string, string> = {
 
 interface Props { netSales: number; periodStart: string; }
 
+type CashFlowResult = {
+  workspaceId: string;
+  periodStart: string;
+  attempt: number;
+} & (
+  | { data: CashFlowLive; error: null }
+  | { data: null; error: string }
+);
+
+type CashFlowValueProps = { label: string; pctVal: number; amount: number; orders?: number };
+type CashFlowRowProps = CashFlowValueProps & { color?: string; indent?: boolean; warn?: boolean };
+
 export default function CashFlowSection({ netSales, periodStart }: Props) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { activeWorkspace } = useWorkspace();
+  const workspaceId = activeWorkspace.id;
+  const [result, setResult] = useState<CashFlowResult | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [channelOpen, setChannelOpen] = useState(false);
 
-  useEffect(() => { if (periodStart) loadCashFlow(); }, [periodStart]);
+  useEffect(() => {
+    if (!periodStart) return;
 
-  function loadCashFlow() {
-    setLoading(true); setError(null);
-    fetchLiveCashFlow(periodStart)
-      .then(d => { setData(d); setError(null); })
-      .catch(err => setError(err?.message || 'Gagal memuat data cash flow'))
-      .finally(() => setLoading(false));
-  }
+    let cancelled = false;
+    const request = { workspaceId, periodStart, attempt };
+    async function loadCashFlow() {
+      try {
+        const data = await fetchLiveCashFlow(periodStart);
+        if (cancelled) return;
+        setResult({ ...request, data, error: null });
+      } catch (cause) {
+        if (cancelled) return;
+        const error = cause instanceof Error && cause.message || 'Gagal memuat data cash flow';
+        setResult({ ...request, data: null, error });
+      }
+    }
+
+    void loadCashFlow();
+    return () => { cancelled = true; };
+  }, [workspaceId, periodStart, attempt]);
+
+  const current = result?.workspaceId === workspaceId && result.periodStart === periodStart && result.attempt === attempt
+    ? result
+    : null;
 
   const [y, m] = (periodStart || '2026-01').split('-').map(Number);
   const monthNames = ['','Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
   const periodLabel = `${monthNames[m]} ${y}`;
 
-  const shell = (children: React.ReactNode) => (
+  const shell = (children: ReactNode) => (
     <div className="cash-flow-section" style={{ background:'var(--card)', border:'1px solid var(--border)', borderRadius:12, overflow:'hidden', marginBottom:16 }}>
       <div className="cash-flow-heading" style={{ padding:'14px 20px', borderBottom:'1px solid var(--border)' }}>
         <div style={{ fontSize:13, fontWeight:700 }}>Cash Flow Status</div>
@@ -61,14 +88,15 @@ export default function CashFlowSection({ netSales, periodStart }: Props) {
     </div>
   );
 
-  if (loading) return shell(
+  if (!current) return shell(
     <div style={{ padding:'24px 20px', textAlign:'center', color:'var(--dim)', fontSize:12 }}>Memuat data cash flow...</div>
   );
 
-  if (error || !data) return shell(
+  const { data, error } = current;
+  if (!data) return shell(
     <div style={{ padding:'24px 20px', textAlign:'center' }}>
       <div style={{ color:'var(--red)', fontSize:12, marginBottom:10 }}>{error || 'Data tidak tersedia'}</div>
-      <button onClick={loadCashFlow} style={{ background:'var(--bg-deep)', border:'1px solid var(--border)', borderRadius:6, color:'var(--text-secondary)', padding:'6px 16px', fontSize:12, cursor:'pointer' }}>
+      <button type="button" onClick={() => setAttempt((previous) => previous + 1)} style={{ background:'var(--bg-deep)', border:'1px solid var(--border)', borderRadius:6, color:'var(--text-secondary)', padding:'6px 16px', fontSize:12, cursor:'pointer' }}>
         Coba Lagi
       </button>
     </div>
@@ -76,12 +104,15 @@ export default function CashFlowSection({ netSales, periodStart }: Props) {
 
   const totalCashIn = data.cashReceived + data.spillOver;
   const pct = (v: number) => netSales > 0 ? (v / netSales * 100) : 0;
-  const byChannel = data.byChannel || {};
+  const byChannel = data.byChannel;
   const activeChannels = CHANNEL_ORDER.filter(ch =>
-    CATEGORY_KEYS.some(cat => byChannel[cat]?.[ch]?.total > 0 || byChannel[cat]?.[ch]?.orders > 0)
+    CATEGORY_KEYS.some(cat => {
+      const cell = byChannel?.[cat]?.[ch];
+      return cell !== undefined && (cell.total > 0 || cell.orders > 0);
+    })
   );
 
-  const Row = ({ label, pctVal, amount, orders, color = 'var(--text-secondary)', indent = false, warn = false }: any) => (
+  const Row = ({ label, pctVal, amount, orders, color = 'var(--text-secondary)', indent = false, warn = false }: CashFlowRowProps) => (
     <div className="cash-flow-row" style={{ padding:`10px 20px 10px ${indent ? 32 : 20}px`, borderBottom:'1px solid var(--bg-deep)', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8 }}>
       <span style={{ fontSize:12, color: indent ? 'var(--dim)' : 'var(--text)' }}>
         {label}
@@ -95,7 +126,7 @@ export default function CashFlowSection({ netSales, periodStart }: Props) {
     </div>
   );
 
-  const SeparatorRow = ({ label, pctVal, amount, orders, color }: any) => (
+  const SeparatorRow = ({ label, pctVal, amount, orders, color }: CashFlowValueProps & { color: string }) => (
     <div className="cash-flow-row cash-flow-total" style={{ padding:'11px 16px', background:`color-mix(in srgb, ${color} 8%, transparent)`, borderBottom:'1px solid var(--border)', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8 }}>
       <span style={{ fontSize:12, fontWeight:700, color: toneText(color) }}>
         {label}
@@ -201,7 +232,7 @@ export default function CashFlowSection({ netSales, periodStart }: Props) {
                           <span style={{ color:toneText(chColor), fontWeight:600 }}>{ch}</span>
                         </td>
                         {CATEGORY_KEYS.map(cat => {
-                          const cell = byChannel[cat]?.[ch];
+                          const cell = byChannel?.[cat]?.[ch];
                           const val = cell?.total || 0;
                           const ord = cell?.orders || 0;
                           return (
@@ -221,8 +252,8 @@ export default function CashFlowSection({ netSales, periodStart }: Props) {
                   <tr style={{ borderTop:'2px solid var(--border)' }}>
                     <td style={{ padding:'8px 6px', fontWeight:700, color:'var(--text-secondary)' }}>Total</td>
                     {CATEGORY_KEYS.map(cat => {
-                      const catTotal = activeChannels.reduce((s,ch) => s+(byChannel[cat]?.[ch]?.total||0),0);
-                      const catOrders = activeChannels.reduce((s,ch) => s+(byChannel[cat]?.[ch]?.orders||0),0);
+                      const catTotal = activeChannels.reduce((s,ch) => s+(byChannel?.[cat]?.[ch]?.total||0),0);
+                      const catOrders = activeChannels.reduce((s,ch) => s+(byChannel?.[cat]?.[ch]?.orders||0),0);
                       return (
                         <td key={cat} style={{ padding:'7px 6px', textAlign:'right', fontFamily:'monospace' }}>
                           <div style={{ color:toneText(CAT_COLORS[cat]), fontWeight:700 }}>{fmtCompact(catTotal)}</div>
@@ -241,7 +272,7 @@ export default function CashFlowSection({ netSales, periodStart }: Props) {
   );
 }
 
-const thStyle: React.CSSProperties = {
+const thStyle: CSSProperties = {
   padding:'6px 6px 8px', borderBottom:'2px solid var(--border)',
   fontWeight:600, color:'var(--dim)', fontSize:10,
   textTransform:'uppercase', letterSpacing:'0.04em',

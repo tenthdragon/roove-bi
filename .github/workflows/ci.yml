@@ -41,8 +41,8 @@ jobs:
 
       - name: Check manual marketplace spend and spreadsheet fallback
         run: node --import tsx --test tests/manual-marketplace-ad-spend.test.ts tests/manual-ad-spend-ui.test.tsx tests/daily-ads-sync-runner.test.ts
-      - name: Check financial correction actions and historical cache refresh
-        run: node --import tsx --test tests/scalev-financial-correction-actions.test.ts tests/scalev-line-persistence.test.ts
+      - name: Check financial corrections, historical cache, and Cash Flow Status
+        run: node --import tsx --test tests/scalev-financial-correction-actions.test.ts tests/scalev-line-persistence.test.ts tests/cash-flow-status.test.tsx
 
       - name: Check date presets, financial targets, and theme
         run: >-
