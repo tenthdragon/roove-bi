@@ -1,23 +1,34 @@
-// @ts-nocheck
 'use client';
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
 import { defaultMetaRange, selectedMetaRange } from './meta-report-status';
 import { getTodayWIB } from './sync-schedule';
 import { useSupabase } from '@/lib/supabase-browser';
-import { getDatePartsInTimeZone } from '@/lib/utils';
 import { useWorkspace } from '@/lib/WorkspaceContext';
 
+type DateRange = { from: string; to: string };
+type DateExtent = { earliest: string; latest: string };
+
 interface DateRangeContextType {
-  dateRange: { from: string; to: string };
-  dateExtent: { earliest: string; latest: string };
+  dateRange: DateRange;
+  dateExtent: DateExtent;
   setDateRange: (from: string, to: string) => void;
   loading: boolean;
 }
 
+type WorkspaceDateRange = {
+  workspaceId: string;
+  range: DateRange;
+  extent: DateExtent;
+  hasCustomRange: boolean;
+};
+
+const emptyRange: DateRange = { from: '', to: '' };
+const emptyExtent: DateExtent = { earliest: '', latest: '' };
+
 const DateRangeContext = createContext<DateRangeContextType>({
-  dateRange: { from: '', to: '' },
-  dateExtent: { earliest: '', latest: '' },
+  dateRange: emptyRange,
+  dateExtent: emptyExtent,
   setDateRange: () => {},
   loading: true,
 });
@@ -26,80 +37,78 @@ export function useDateRange() {
   return useContext(DateRangeContext);
 }
 
-export function DateRangeProvider({ children }: { children: React.ReactNode }) {
+function readExtentDate(rows: unknown) {
+  const date: unknown = Array.isArray(rows) ? rows[0]?.date : undefined;
+  return typeof date === 'string' ? date : '';
+}
+
+export function DateRangeProvider({ children }: { children: ReactNode }) {
   const supabase = useSupabase();
   const metaPath = usePathname();
   const isMetaReport = metaPath === '/dashboard/meta-funnels' || metaPath.startsWith('/dashboard/meta-funnels/brand') || metaPath.startsWith('/dashboard/meta-funnels/mapping');
   const today = getTodayWIB();
   const { activeWorkspace } = useWorkspace();
-  const [dateRange, setDateRangeState] = useState({ from: '', to: '' });
-  const [hasCustomRange, setHasCustomRange] = useState(false);
-  const [dateExtent, setDateExtent] = useState({ earliest: '', latest: '' });
-  const [loading, setLoading] = useState(true);
+  const workspaceId = activeWorkspace.id;
+  const [loadedRange, setLoadedRange] = useState<WorkspaceDateRange | null>(null);
+  const current = loadedRange?.workspaceId === workspaceId ? loadedRange : null;
 
   useEffect(() => {
+    let cancelled = false;
+
     async function init() {
-      setHasCustomRange(false);
-      const { year, month, iso: todayStr } = getDatePartsInTimeZone('Asia/Jakarta');
-      const monthStart = `${year}-${month}-01`;
+      const todayStr = getTodayWIB();
+      const monthStart = todayStr.slice(0, 7) + '-01';
+      let earliest = '';
+      let latest = '';
 
-      // Get data extent from all sources
-      const [
-        { data: f1, error: earliestError },
-        { data: l1, error: latestError },
-      ] = await Promise.all([
-        supabase
-          .from('daily_product_summary')
-          .select('date')
-          .eq('workspace_id', activeWorkspace.id)
-          .order('date', { ascending: true })
-          .limit(1),
-        supabase
-          .from('daily_product_summary')
-          .select('date')
-          .eq('workspace_id', activeWorkspace.id)
-          .order('date', { ascending: false })
-          .limit(1),
-      ]);
-
-      if (earliestError || latestError) {
-        console.error('[DateRangeContext] Failed to load date extent:', earliestError || latestError);
+      try {
+        const [first, last] = await Promise.all([
+          supabase.from('daily_product_summary').select('date')
+            .eq('workspace_id', workspaceId).order('date', { ascending: true }).limit(1),
+          supabase.from('daily_product_summary').select('date')
+            .eq('workspace_id', workspaceId).order('date', { ascending: false }).limit(1),
+        ]);
+        if (cancelled) return;
+        if (first.error || last.error) {
+          console.error('[DateRangeContext] Failed to load date extent:', first.error || last.error);
+        }
+        earliest = readExtentDate(first.data);
+        latest = readExtentDate(last.data);
+      } catch (error) {
+        if (cancelled) return;
+        console.error('[DateRangeContext] Failed to load date extent:', error);
       }
 
-      const earliest = f1?.[0]?.date || '';
-      const latest = l1?.[0]?.date || '';
-
-      setDateExtent({ earliest, latest });
-
-      // Default to the actual latest available data window using WIB.
-      if (latest && latest >= monthStart) {
-        setDateRangeState({ from: monthStart, to: latest });
-      } else if (latest) {
-        setDateRangeState({
-          from: latest.slice(0, 7) + '-01',
-          to: latest,
-        });
-      } else {
-        setDateRangeState({ from: monthStart, to: todayStr });
-      }
-
-      setLoading(false);
+      setLoadedRange({
+        workspaceId,
+        range: {
+          from: latest && latest < monthStart ? latest.slice(0, 7) + '-01' : monthStart,
+          to: latest || todayStr,
+        },
+        extent: { earliest, latest },
+        hasCustomRange: false,
+      });
     }
-    init();
-  }, [activeWorkspace.id, supabase]);
+    void init();
+    return () => { cancelled = true; };
+  }, [workspaceId, supabase]);
 
   const setDateRange = (from: string, to: string) => {
-    setHasCustomRange(true);
-    setDateRangeState(isMetaReport ? selectedMetaRange({ from, to }, today) : { from, to });
+    const range = isMetaReport ? selectedMetaRange({ from, to }, today) : { from, to };
+    setLoadedRange((previous) => previous?.workspaceId === workspaceId
+      ? { ...previous, range, hasCustomRange: true }
+      : previous);
   };
 
-  const visibleRange = isMetaReport && dateRange.from
-    ? hasCustomRange ? selectedMetaRange(dateRange, today) : defaultMetaRange(today)
+  const dateRange = current?.range ?? emptyRange;
+  const dateExtent = current?.extent ?? emptyExtent;
+  const visibleRange = isMetaReport && current
+    ? current.hasCustomRange ? selectedMetaRange(dateRange, today) : defaultMetaRange(today)
     : dateRange;
 
   return (
     <DateRangeContext.Provider value={{ dateRange: visibleRange,
-      dateExtent: isMetaReport ? { ...dateExtent, latest: today } : dateExtent, setDateRange, loading }}>
+      dateExtent: isMetaReport ? { ...dateExtent, latest: today } : dateExtent, setDateRange, loading: !current }}>
       {children}
     </DateRangeContext.Provider>
   );
