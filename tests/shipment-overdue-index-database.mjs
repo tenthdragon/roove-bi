@@ -8,6 +8,8 @@ const container = process.argv.includes('--ci') ? 'roove-access-requests-test' :
 const workspace = '00000000-0000-4000-8000-000000000001';
 const otherWorkspace = '00000000-0000-4000-8000-000000000002';
 const index = 'idx_scalev_orders_workspace_open_shipment_id';
+const currentIndex = 'idx_scalev_orders_workspace_shipped_time_id';
+const currentMigration = new URL('../supabase/migrations/20261211015407_shipment_current_workspace_pagination.sql', import.meta.url);
 const migration = new URL('../supabase/migrations/20261211012323_shipment_overdue_workspace_pagination.sql', import.meta.url);
 
 const docker = (command, args, input) => execFileSync('docker', [
@@ -34,7 +36,8 @@ const plan = (test, mode) => JSON.parse(sql(`
   ${settings(test, mode)}
   EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE shipment_page(${args(test)});
 `))[0].Plan;
-const usesIndex = node => node['Index Name'] === index || node.Plans?.some(usesIndex);
+const usesIndex = (node, expected = index) =>
+  node['Index Name'] === expected || node.Plans?.some(child => usesIndex(child, expected));
 const sharedBuffers = node => node['Shared Hit Blocks'] + node['Shared Read Blocks'];
 
 const checks = [
@@ -43,6 +46,33 @@ const checks = [
   { name: 'exhausted cursor', tenant: workspace, from: '2026-12-01', cursor: 550000 },
   { name: 'other workspace', tenant: otherWorkspace, from: '2026-12-01', cursor: 330000 },
 ];
+
+const tiedTime = '2026-11-15T12:00:00.000123+00:00';
+const currentChecks = [
+  { name: 'current first page', tenant: workspace },
+  { name: 'current split timestamp', tenant: workspace, timestamp: tiedTime, cursor: 541700 },
+  { name: 'current exhausted cursor', tenant: workspace, timestamp: '2026-11-30T23:59:59.999999+00:00', cursor: 550000 },
+  { name: 'current other workspace', tenant: otherWorkspace },
+];
+const currentPage = (cursor, tupleComparison = false) => `
+  SELECT id::text, shipped_time, completed_time, status FROM public.scalev_orders
+  WHERE workspace_id = $1 AND shipped_time < $2 AND shipped_time >= $3
+    AND status <> ALL($4)${cursor ? (tupleComparison ? ' AND (shipped_time, id) > ($3, $5)'
+      : ' AND (shipped_time > $3 OR (shipped_time = $3 AND id > $5))') : ''}
+  ORDER BY shipped_time ASC, scalev_orders.id ASC LIMIT 500`;
+const currentArgs = ({ tenant, timestamp, cursor }) =>
+  `'${tenant}', '2026-12-01', '${timestamp ?? '2026-11-01'}', ARRAY['deleted']${cursor ? `, ${cursor}` : ''}`;
+const currentSettings = ({ cursor }, mode, tupleComparison = false) => `
+  SET plan_cache_mode = ${mode};
+  PREPARE current_page(uuid, timestamptz, timestamptz, text[]${cursor ? ', bigint' : ''})
+    AS ${currentPage(cursor, tupleComparison)};
+`;
+const currentRows = (test, tupleComparison = false) =>
+  sql(`${currentSettings(test, 'auto', tupleComparison)} EXECUTE current_page(${currentArgs(test)});`);
+const currentPlan = (test, mode) => JSON.parse(sql(`
+  ${currentSettings(test, mode)}
+  EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE current_page(${currentArgs(test)});
+`))[0].Plan;
 
 docker('createdb', [database]);
 try {
@@ -68,6 +98,8 @@ try {
       CASE WHEN NOT is_open THEN TIMESTAMPTZ '2024-01-03' + id * INTERVAL '165 seconds' END
     FROM generate_series(1, 550000) AS series(id)
     CROSS JOIN LATERAL (SELECT id % (CASE WHEN id < 300000 THEN 239 ELSE 83 END) = 0 AS is_open) AS states;
+    UPDATE public.scalev_orders SET shipped_time = '${tiedTime}' WHERE id BETWEEN 541000 AND 542699;
+    UPDATE public.scalev_orders SET status = 'deleted' WHERE id % 179 = 0;
     VACUUM ANALYZE public.scalev_orders;
   `);
   const before = checks.map(rows);
@@ -90,7 +122,30 @@ try {
       }
     }
   }
-  console.log('PASS: concurrent index is valid, preserves overdue rows, and is picked for prepared first and subsequent pages in both workspaces');
+  console.log('PASS: overdue index preserves rows and supports workspace pagination');
+
+  const currentBefore = currentChecks.map(test => currentRows(test, true));
+  const currentBeforePlans = currentChecks.map(test => currentPlan(test, 'force_generic_plan'));
+  assert.equal(currentBefore[0].split('\n').length, 500);
+  assert.equal(currentBefore[1].split('\n').length, 500);
+  assert.match(currentBefore[1], /^541701\|2026-11-15 12:00:00\.000123\+00\|/);
+  assert.equal(currentBefore[2], '');
+  assert.notEqual(currentBefore[3], '');
+
+  sql(readFileSync(currentMigration, 'utf8'));
+  assert.equal(sql(`SELECT indisready AND indisvalid FROM pg_index WHERE indexrelid = 'public.${currentIndex}'::regclass;`), 't');
+  for (const [position, test] of currentChecks.entries()) {
+    assert.equal(currentRows(test), currentBefore[position], `Current shipment cursor differs for ${test.name}`);
+    for (const mode of ['force_custom_plan', 'force_generic_plan']) {
+      const afterPlan = currentPlan(test, mode);
+      assert.ok(usesIndex(afterPlan, currentIndex), `Expected shipped-time index for ${test.name} with ${mode}`);
+      if (mode === 'force_generic_plan') {
+        console.log(`${test.name}: shared buffers ${sharedBuffers(currentBeforePlans[position])} → ${sharedBuffers(afterPlan)}`);
+      }
+    }
+  }
+  assert.ok(usesIndex(plan(checks[0], 'force_generic_plan')), 'Overdue still uses its partial index');
+  console.log('PASS: current-period index preserves cursor results, including equal timestamps, in both workspaces');
 } finally {
   docker('dropdb', ['--if-exists', database]);
 }
