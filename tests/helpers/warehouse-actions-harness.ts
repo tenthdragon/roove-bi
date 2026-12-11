@@ -93,7 +93,11 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
           } else if (operation === 'delete') {
             db[table] = db[table].filter(row => !rows.includes(row));
           } else if (operation === 'insert') {
-            rows = [{ id: Math.max(0, ...db[table].map(row => Number(row.id) || 0)) + 1, ...payload }];
+            const nextId = Math.max(0, ...db[table].map(row => Number(row.id) || 0)) + 1;
+            // Model bulk inserts and the database defaults used by opname creation.
+            const defaults = table === 'warehouse_stock_opname_sessions' ? { status: 'counting' }
+              : table === 'warehouse_batches' ? { is_active: true } : {};
+            rows = (Array.isArray(payload) ? payload : [payload]).map((row, index) => ({ id: nextId + index, ...defaults, ...row }));
             db[table].push(...rows);
           } else if (operation === 'update') rows.forEach(row => Object.assign(row, payload));
           rows.sort((a, b) => {
@@ -156,7 +160,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
       auditLogs.push(structuredClone(entry));
     } },
   };
-  const allowed = new Set(['warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
+  const allowed = new Set(['warehouse-stock-opname-actions', 'warehouse-ledger-internal', 'warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
   const modules = new Map<string, any>();
   function load(name: string): any {
     assert.ok(allowed.has(name), `Unexpected dependency: ${name}`);

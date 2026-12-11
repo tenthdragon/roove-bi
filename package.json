@@ -66,7 +66,7 @@
     "test:sales-channel-chart": "node --import tsx --test tests/sales-channel-revenue-chart.test.tsx",
     "test:ppic": "node --import tsx --test tests/ppic-ito-ui.test.tsx",
     "test:ppic-db": "node tests/ppic-ito-database.mjs",
-    "test:warehouse": "node --import tsx --test tests/warehouse-ledger-actions.test.ts tests/warehouse-read-actions.test.ts tests/warehouse-master-actions.test.ts tests/warehouse-tabs.test.tsx tests/warehouse-domain-helpers.test.ts tests/warehouse-item-resolution.test.ts tests/warehouse-mapping-targets.test.ts tests/workspace-warehouse-reconcile.test.ts"
+    "test:warehouse": "node --import tsx --test tests/warehouse-ledger-actions.test.ts tests/warehouse-read-actions.test.ts tests/warehouse-master-actions.test.ts tests/warehouse-stock-opname-actions.test.ts tests/warehouse-tabs.test.tsx tests/warehouse-domain-helpers.test.ts tests/warehouse-item-resolution.test.ts tests/warehouse-mapping-targets.test.ts tests/workspace-warehouse-reconcile.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.0",
