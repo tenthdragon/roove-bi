@@ -28,7 +28,7 @@ export async function fetchChannelSla(from: string, to: string): Promise<SlaRow[
 
   if (error) {
     console.error('[sla-actions] RPC error:', error.message);
-    return [];
+    throw new Error('Gagal memuat data SLA.', { cause: error });
   }
 
   return (data || []) as SlaRow[];

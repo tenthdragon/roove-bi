@@ -1,13 +1,9 @@
-// @ts-nocheck
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
 import { fetchChannelSla, type SlaRow } from '@/lib/sla-actions';
 import { toneText } from '@/lib/theme-tones';
-
-function displayName(ch: string) {
-  return ch;
-}
+import { useWorkspace } from '@/lib/WorkspaceContext';
 
 function slaColor(days: number): string {
   if (days <= 5) return 'var(--green)';
@@ -40,30 +36,51 @@ interface Props {
   to: string;
 }
 
+type SlaResult = Props & { workspaceId: string; rows: SlaRow[] | null };
+const emptyRows: SlaRow[] = [];
+
 export default function ChannelSlaSection({ from, to }: Props) {
-  const [data, setData] = useState<SlaRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { activeWorkspace } = useWorkspace();
+  const workspaceId = activeWorkspace.id;
+  const [result, setResult] = useState<SlaResult | null>(null);
   const [showTable, setShowTable] = useState(false);
 
   useEffect(() => {
     if (!from || !to) return;
-    setLoading(true);
-    fetchChannelSla(from, to)
-      .then(setData)
-      .catch(err => console.error('SLA fetch error:', err))
-      .finally(() => setLoading(false));
-  }, [from, to]);
+
+    let cancelled = false;
+    const scope = { workspaceId, from, to };
+    async function loadSla() {
+      try {
+        const rows = await fetchChannelSla(from, to);
+        if (!cancelled) setResult({ ...scope, rows });
+      } catch (error) {
+        if (cancelled) return;
+        console.error('SLA fetch error:', error);
+        setResult({ ...scope, rows: null });
+      }
+    }
+
+    void loadSla();
+    return () => { cancelled = true; };
+  }, [workspaceId, from, to]);
+
+  const current = result?.workspaceId === workspaceId && result.from === from && result.to === to
+    ? result
+    : null;
+  const data = current?.rows ?? emptyRows;
 
   // Group by channel, build rows: channel total + sub-rows per payment type
   const tableRows = useMemo(() => {
-    const byChannel: Record<string, SlaRow[]> = {};
-    data.forEach(row => {
-      if (!byChannel[row.sales_channel]) byChannel[row.sales_channel] = [];
-      byChannel[row.sales_channel].push(row);
-    });
+    const byChannel = new Map<string, SlaRow[]>();
+    for (const row of data) {
+      const group = byChannel.get(row.sales_channel);
+      if (group) group.push(row);
+      else byChannel.set(row.sales_channel, [row]);
+    }
 
     // Sort channels by total orders desc
-    const sorted = Object.entries(byChannel)
+    const sorted = [...byChannel]
       .map(([ch, rows]) => ({
         channel: ch,
         rows: rows.sort((a, b) => b.orders - a.orders),
@@ -149,20 +166,15 @@ export default function ChannelSlaSection({ from, to }: Props) {
     ? Math.round(paymentSummary.reduce((s, p) => s + p.avgDays * p.orders, 0) / totalOrders * 10) / 10
     : 0;
 
-  if (loading) {
-    return (
-      <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, padding: 20 }}>
-        <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Order SLA · Shipped → Completed</div>
-        <div style={{ textAlign: 'center', padding: 20, color: 'var(--dim)', fontSize: 12 }}>Memuat data SLA...</div>
-      </div>
-    );
-  }
-
   if (tableRows.length === 0) {
+    const failed = current?.rows === null;
+    const message = !current ? 'Memuat data SLA...'
+      : failed ? 'Gagal memuat data SLA.'
+        : 'Tidak ada data SLA untuk periode ini.';
     return (
       <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, padding: 20 }}>
         <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Order SLA · Shipped → Completed</div>
-        <div style={{ textAlign: 'center', padding: 20, color: 'var(--dim)', fontSize: 12 }}>Tidak ada data SLA untuk periode ini.</div>
+        <div role={failed ? 'alert' : 'status'} style={{ textAlign: 'center', padding: 20, color: 'var(--dim)', fontSize: 12 }}>{message}</div>
       </div>
     );
   }
@@ -212,7 +224,9 @@ export default function ChannelSlaSection({ from, to }: Props) {
 
       {/* Collapsible Store Breakdown */}
       <button
-        onClick={() => setShowTable(!showTable)}
+        type="button"
+        aria-expanded={showTable}
+        onClick={() => setShowTable(previous => !previous)}
         style={{
           display: 'flex', alignItems: 'center', gap: 6, width: '100%',
           padding: '8px 0', background: 'none', border: 'none', cursor: 'pointer',
@@ -244,13 +258,14 @@ export default function ChannelSlaSection({ from, to }: Props) {
               </tr>
             </thead>
             <tbody>
-              {tableRows.map((row, i) => {
+              {tableRows.map(row => {
                 const isChannel = row.type === 'channel';
                 const isSubRow = row.type === 'payment';
+                const payment = row.paymentType ? paymentStyle(row.paymentType) : null;
 
                 return (
                   <tr
-                    key={`${row.channel}-${row.paymentType || 'all'}`}
+                    key={JSON.stringify([row.channel, row.type, row.paymentType])}
                     style={{
                       borderBottom: '1px solid var(--bg-deep)',
                       background: isChannel && row.hasMultiple ? 'var(--bg-deep)' : 'transparent',
@@ -258,24 +273,21 @@ export default function ChannelSlaSection({ from, to }: Props) {
                   >
                     {/* Store */}
                     <td style={{ padding: '8px 10px', fontWeight: isChannel ? 600 : 400 }}>
-                      {isChannel ? displayName(row.channel) : (
+                      {isChannel ? row.channel : (
                         <span style={{ paddingLeft: 16, color: 'var(--dim)' }}>└</span>
                       )}
                     </td>
 
                     {/* Payment Type */}
                     <td style={{ padding: '8px 10px' }}>
-                      {(isChannel && !row.hasMultiple && row.paymentType) || isSubRow ? (() => {
-                        const ps = paymentStyle(row.paymentType);
-                        return (
-                          <span style={{
-                            padding: '2px 8px', borderRadius: 4, fontSize: 10, fontWeight: 600,
-                            background: ps.bg, color: toneText(ps.color),
-                          }}>
-                            {ps.label}
-                          </span>
-                        );
-                      })() : isChannel && row.hasMultiple ? (
+                      {payment ? (
+                        <span style={{
+                          padding: '2px 8px', borderRadius: 4, fontSize: 10, fontWeight: 600,
+                          background: payment.bg, color: toneText(payment.color),
+                        }}>
+                          {payment.label}
+                        </span>
+                      ) : isChannel && row.hasMultiple ? (
                         <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>All</span>
                       ) : null}
                     </td>
