@@ -35,6 +35,11 @@ import {
   getWarehouseProductOperationalProfiles,
   createBatch,
   type ConversionSource,
+  getWarehouseRTSVerifications,
+  getWarehouseRTSReturnTargets,
+  completeWarehouseRTSVerification,
+} from '@/lib/warehouse-ledger-actions';
+import {
   getActiveSOSession,
   getSOSessionItems,
   createStockOpnameSession,
@@ -43,10 +48,7 @@ import {
   revertSOToCounting,
   approveStockOpname,
   cancelSOSession,
-  getWarehouseRTSVerifications,
-  getWarehouseRTSReturnTargets,
-  completeWarehouseRTSVerification,
-} from '@/lib/warehouse-ledger-actions';
+} from '@/lib/warehouse-stock-opname-actions';
 import { getProducts } from '@/lib/warehouse-product-actions';
 import { getPurchaseOrders as getPOs, receivePOItems } from '@/lib/ppic-actions';
 import { fmtCompact, fmtRupiah } from '@/lib/utils';
