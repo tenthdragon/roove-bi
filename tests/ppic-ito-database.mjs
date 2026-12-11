@@ -86,7 +86,16 @@ try {
     assert.equal(sql(`SELECT has_function_privilege('${role}', 'public.ppic_monthly_movements_scalev(uuid,integer)', 'EXECUTE');`), 'f');
   }
   assert.equal(sql("SELECT has_function_privilege('service_role', 'public.ppic_monthly_movements_scalev(uuid,integer)', 'EXECUTE');"), 't');
-  console.log('PASS: function parity, inclusive month boundary, future rows, mappings, workspace isolation, and access grants');
+  // Production has explicit grants beyond PUBLIC. Replacing this function must
+  // preserve that deployed ACL as well as the service-only baseline above.
+  sql('GRANT EXECUTE ON FUNCTION public.ppic_monthly_movements_scalev(uuid,int) TO anon, authenticated;');
+  const deployedMetadata = metadata();
+  sql(migration);
+  assert.equal(metadata(), deployedMetadata, 'existing explicit production grants preserved');
+  for (const role of ['anon', 'authenticated', 'service_role']) {
+    assert.equal(sql(`SELECT has_function_privilege('${role}', 'public.ppic_monthly_movements_scalev(uuid,integer)', 'EXECUTE');`), 't');
+  }
+  console.log('PASS: function parity, inclusive month boundary, future rows, mappings, workspace isolation, and both ACL configurations');
 
   // Exercise the actual old/new predicates at fixed calendar boundaries, using
   // multiple session timezones (the old RHS does not use Jakarta explicitly).
