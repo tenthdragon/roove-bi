@@ -4738,6 +4738,24 @@ export async function createBatch(
 // QUERIES
 // ============================================================
 
+export type WarehouseCatalogProduct = {
+  id: number;
+  name: string;
+  sku: string | null;
+  category: string;
+  unit: string;
+  entity: string;
+  warehouse: string;
+  price_list: number | null;
+  hpp: number | null;
+  vendor: string | null;
+  vendor_id: number | null;
+  brand_id: number | null;
+  is_active: boolean | null;
+  brands: { id: number; name: string } | null;
+  warehouse_vendors: { id: number; name: string } | null;
+};
+
 export async function getProductsFull(filters?: {
   category?: string;
   entity?: string;
@@ -4758,7 +4776,8 @@ export async function getProductsFull(filters?: {
   if (filters?.brand_id) query = query.eq('brand_id', filters.brand_id);
   if (!filters?.includeInactive) query = query.eq('is_active', true);
 
-  const { data, error } = await query.order('entity').order('category').order('name');
+  const { data, error } = await query.order('entity').order('category').order('name')
+    .overrideTypes<WarehouseCatalogProduct[], { merge: false }>();
   if (error) throw error;
   return data || [];
 }
@@ -4823,7 +4842,9 @@ export async function createProduct(product: {
   return data;
 }
 
-export async function updateProduct(id: number, updates: Record<string, any>) {
+export async function updateProduct(id: number, updates: Partial<Pick<
+  WarehouseCatalogProduct, 'sku' | 'price_list' | 'hpp' | 'vendor_id' | 'brand_id' | 'category' | 'unit'
+>>) {
   const { workspaceId } = await requireWarehouseSettingsPermission('whs:products', 'Master Produk Gudang');
   const svc = createServiceSupabase();
   const { data: beforeRow, error: beforeError } = await svc
@@ -7488,6 +7509,16 @@ export async function getDeductionLog(date: string) {
 // VENDORS
 // ============================================================
 
+export type WarehouseVendor = {
+  id: number;
+  name: string;
+  address: string | null;
+  phone: string | null;
+  pic_name: string | null;
+  notes: string | null;
+  is_pkp: boolean;
+};
+
 export async function getVendors() {
   const { workspaceId } = await requireVendorReadAccess('Vendor Gudang');
   const svc = createServiceSupabase();
@@ -7495,7 +7526,8 @@ export async function getVendors() {
     .from('warehouse_vendors')
     .select('*')
     .eq('workspace_id', workspaceId)
-    .order('name');
+    .order('name')
+    .overrideTypes<WarehouseVendor[], { merge: false }>();
   if (error) throw error;
   return data || [];
 }
@@ -7512,7 +7544,7 @@ export async function createVendor(vendor: { name: string; address?: string; pho
   return data;
 }
 
-export async function updateVendor(id: number, updates: Record<string, any>) {
+export async function updateVendor(id: number, updates: Partial<Omit<WarehouseVendor, 'id'>>) {
   const { workspaceId } = await requireWarehouseSettingsPermission('whs:vendors', 'Vendor Gudang');
   const svc = createServiceSupabase();
   const { error } = await svc
