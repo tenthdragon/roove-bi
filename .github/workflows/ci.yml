@@ -110,6 +110,9 @@ jobs:
       - name: Check tax withholding domain rules and master import parser
         run: npm run test:tax-withholding
 
+      - name: Check Warehouse behavior and Ledger/Batch interactions
+        run: npm run test:warehouse
+
       - name: Typecheck app
         run: npm run typecheck:app
 
