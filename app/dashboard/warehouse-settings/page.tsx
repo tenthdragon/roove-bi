@@ -1,8 +1,6 @@
-// app/dashboard/warehouse-settings/page.tsx
-// @ts-nocheck
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
   getProductsFull,
@@ -13,6 +11,8 @@ import {
   createVendor,
   updateVendor,
   deleteVendor,
+  type WarehouseCatalogProduct,
+  type WarehouseVendor,
 } from '@/lib/warehouse-ledger-actions';
 import { fetchActiveBrands } from '@/lib/brand-actions';
 import { fmtRupiah } from '@/lib/utils';
@@ -25,14 +25,140 @@ import { usePermissions } from '@/lib/PermissionsContext';
 import { useWorkspace } from '@/lib/WorkspaceContext';
 
 const SUB_TABS = [
-  { id: 'brands', label: 'Brands' },
-  { id: 'products', label: 'Products & Variants' },
-  { id: 'vendors', label: 'Vendors' },
+  { id: 'brands', label: 'Brands', permissionKey: 'whs:brands' },
+  { id: 'products', label: 'Products & Variants', permissionKey: 'whs:products' },
+  { id: 'vendors', label: 'Vendors', permissionKey: 'whs:vendors' },
   { id: 'catalog', label: 'External Catalog · Scalev', permissionKey: 'whs:mapping' },
   { id: 'catalog-mapping', label: 'External Item Mapping', permissionKey: 'whs:mapping' },
   { id: 'bundle-mapping', label: 'Bundle Composition', permissionKey: 'whs:mapping' },
   { id: 'activity-log', label: 'Audit Log', permissionKey: 'whs:mapping' },
-];
+] as const;
+
+type CatalogTab = typeof SUB_TABS[number]['id'];
+type CatalogMessage = { type: 'error' | 'success'; text: string };
+type ProductEdit = {
+  sku: string;
+  category: string;
+  unit: string;
+  price_list: string;
+  hpp: string;
+  vendor_id: string;
+  brand_id: string;
+};
+type ProductDraft = ProductEdit & { name: string; entity: string; warehouse: string };
+type VendorDraft = {
+  name: string;
+  address: string;
+  phone: string;
+  pic_name: string;
+  notes: string;
+  is_pkp: boolean;
+};
+
+const emptyVendor: VendorDraft = { name: '', address: '', phone: '', pic_name: '', notes: '', is_pkp: false };
+const emptyProductEdit: ProductEdit = { sku: '', category: 'fg', unit: 'pcs', price_list: '', hpp: '', vendor_id: '', brand_id: '' };
+
+function newProductDraft(entity: string, warehouse: string): ProductDraft {
+  return { ...emptyProductEdit, name: '', entity, warehouse };
+}
+
+function errorText(error: unknown, fallback: string): string {
+  if (typeof error === 'object' && error !== null && 'message' in error
+    && typeof error.message === 'string' && error.message) return error.message;
+  return fallback;
+}
+
+async function loadProductCatalog() {
+  const [products, brands, vendors] = await Promise.all([
+    getProductsFull({ includeInactive: true }), fetchActiveBrands(), getVendors(),
+  ]);
+  return { products, brands, vendors };
+}
+
+const emptyProductCatalog: Awaited<ReturnType<typeof loadProductCatalog>> = { products: [], brands: [], vendors: [] };
+
+function useCatalogRead<T>(load: () => Promise<T>, fallback: string) {
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<{
+    revision: number;
+    data: T | null;
+    error: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    async function read() {
+      try {
+        const data = await load();
+        if (current) setResult({ revision, data, error: '' });
+      } catch (error) {
+        if (current) setResult({ revision, data: null, error: errorText(error, fallback) });
+      }
+    }
+    void read();
+    return () => { current = false; };
+  }, [load, fallback, revision]);
+
+  const latest = result?.revision === revision ? result : null;
+  return {
+    data: latest?.data ?? null,
+    error: latest?.error ?? '',
+    loading: latest === null,
+    refresh: () => setRevision(current => current + 1),
+  };
+}
+
+function useCatalogMutation(refresh: () => void) {
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<CatalogMessage | null>(null);
+  const pending = useRef(false);
+
+  async function mutate(action: () => Promise<void>, success: string, fallback: string) {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    setMessage(null);
+    try {
+      await action();
+      setMessage({ type: 'success', text: success });
+      refresh();
+    } catch (error) {
+      setMessage({ type: 'error', text: errorText(error, fallback) });
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  }
+
+  return { message, setMessage, saving, mutate };
+}
+
+function CatalogNotice({ message }: { message: CatalogMessage }) {
+  const success = message.type === 'success';
+  return (
+    <div role={success ? 'status' : 'alert'} style={{
+      padding: '8px 12px', borderRadius: 8, marginBottom: 12, fontSize: 12,
+      background: success ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',
+      color: success ? 'var(--tone-emerald)' : 'var(--tone-red)',
+    }}>
+      {message.text}
+    </div>
+  );
+}
+
+function CatalogReadError({ error, retry, message }: {
+  error: string;
+  retry: () => void;
+  message: CatalogMessage | null;
+}) {
+  return (
+    <>
+      {message?.type === 'success' && <CatalogNotice message={message} />}
+      <CatalogNotice message={{ type: 'error', text: error }} />
+      <button onClick={retry}>Coba lagi</button>
+    </>
+  );
+}
 
 const DEFAULT_CATEGORIES = ['fg', 'sachet', 'packaging', 'bonus', 'wip', 'wip_material', 'other'];
 function compareCategoryOption(a: string, b: string) {
@@ -56,8 +182,8 @@ const inputStyle = {
 
 export default function WarehouseSettingsPage() {
   const { can, role } = usePermissions();
-  const visibleTabs = SUB_TABS.filter(t => can((t as any).permissionKey || `whs:${t.id}`));
-  const [activeTab, setActiveTab] = useState('brands');
+  const visibleTabs = SUB_TABS.filter(tab => can(tab.permissionKey));
+  const [activeTab, setActiveTab] = useState<CatalogTab>('brands');
 
   useEffect(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab');
@@ -65,9 +191,8 @@ export default function WarehouseSettingsPage() {
       window.location.replace('/dashboard/business-settings');
       return;
     }
-    if (requestedTab && SUB_TABS.some((tab) => tab.id === requestedTab)) {
-      setActiveTab(requestedTab);
-    }
+    const tab = SUB_TABS.find(tab => tab.id === requestedTab);
+    if (tab) setActiveTab(tab.id);
   }, [role]);
 
   // Auto-switch if current tab is no longer visible
@@ -139,38 +264,16 @@ function MasterProdukTab() {
   const { activeWorkspace } = useWorkspace();
   const defaultEntity = String(activeWorkspace.settings.inventory_entity || 'RLB');
   const defaultWarehouse = String(activeWorkspace.settings.warehouse_code || 'BTN');
-  const [products, setProducts] = useState<any[]>([]);
-  const [brands, setBrands] = useState<any[]>([]);
-  const [vendors, setVendorList] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, loading, error, refresh } = useCatalogRead(loadProductCatalog, 'Gagal memuat katalog produk.');
+  const { products, brands, vendors } = data ?? emptyProductCatalog;
+  const { message, setMessage, saving, mutate } = useCatalogMutation(refresh);
   const [search, setSearch] = useState('');
   const [filterEntity, setFilterEntity] = useState('all');
   const [filterCategory, setFilterCategory] = useState('all');
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [editData, setEditData] = useState<any>({});
+  const [editData, setEditData] = useState(emptyProductEdit);
   const [showAdd, setShowAdd] = useState(false);
-  const [newProduct, setNewProduct] = useState({ name: '', sku: '', category: 'fg', unit: 'pcs', entity: defaultEntity, warehouse: defaultWarehouse, price_list: '', hpp: '', vendor_id: '', brand_id: '' });
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ type: string; text: string } | null>(null);
-
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  async function loadData() {
-    setLoading(true);
-    try {
-      const [prods, br, vnd] = await Promise.all([
-        getProductsFull({ includeInactive: true }),
-        fetchActiveBrands(),
-        getVendors(),
-      ]);
-      setProducts(prods);
-      setBrands(br);
-      setVendorList(vnd);
-    } catch (e) { console.error(e); }
-    setLoading(false);
-  }
+  const [newProduct, setNewProduct] = useState(() => newProductDraft(defaultEntity, defaultWarehouse));
 
   const filtered = useMemo(() => {
     let result = products;
@@ -181,6 +284,7 @@ function MasterProdukTab() {
       result = result.filter(p =>
         p.name.toLowerCase().includes(q)
         || (p.sku || '').toLowerCase().includes(q)
+        || (p.warehouse_vendors?.name ?? '').toLowerCase().includes(q)
         || (p.vendor || '').toLowerCase().includes(q)
       );
     }
@@ -211,17 +315,24 @@ function MasterProdukTab() {
     return Array.from(set).sort(compareCategoryOption);
   }, [products]);
 
-  const startEdit = (p: any) => {
+  const startEdit = (p: WarehouseCatalogProduct) => {
     setEditingId(p.id);
-    setEditData({ sku: p.sku || '', price_list: p.price_list || 0, hpp: p.hpp || 0, vendor_id: p.vendor_id || '', brand_id: p.brand_id || '', category: p.category, unit: p.unit });
+    setEditData({
+      sku: p.sku ?? '',
+      price_list: String(p.price_list ?? 0),
+      hpp: String(p.hpp ?? 0),
+      vendor_id: p.vendor_id === null ? '' : String(p.vendor_id),
+      brand_id: p.brand_id === null ? '' : String(p.brand_id),
+      category: p.category,
+      unit: p.unit,
+    });
   };
 
-  const saveEdit = async () => {
-    if (!editingId) return;
-    setSaving(true);
-    try {
+  const saveEdit = () => {
+    if (editingId === null) return;
+    return mutate(async () => {
       await updateProduct(editingId, {
-        sku: editData.sku?.trim() || null,
+        sku: editData.sku.trim() || null,
         price_list: Number(editData.price_list) || 0,
         hpp: Number(editData.hpp) || 0,
         vendor_id: editData.vendor_id ? Number(editData.vendor_id) : null,
@@ -230,16 +341,12 @@ function MasterProdukTab() {
         unit: editData.unit,
       });
       setEditingId(null);
-      setMessage({ type: 'success', text: 'Produk diupdate' });
-      await loadData();
-    } catch (e: any) { setMessage({ type: 'error', text: e.message }); }
-    setSaving(false);
+    }, 'Produk diupdate', 'Gagal menyimpan perubahan produk.');
   };
 
-  const handleAdd = async () => {
+  const handleAdd = () => {
     if (!newProduct.name.trim()) { setMessage({ type: 'error', text: 'Nama produk wajib' }); return; }
-    setSaving(true);
-    try {
+    return mutate(async () => {
       await createProduct({
         name: newProduct.name.trim(),
         sku: newProduct.sku.trim() || undefined,
@@ -253,46 +360,36 @@ function MasterProdukTab() {
         brand_id: newProduct.brand_id ? Number(newProduct.brand_id) : undefined,
       });
       setShowAdd(false);
-      setNewProduct({ name: '', sku: '', category: 'fg', unit: 'pcs', entity: defaultEntity, warehouse: defaultWarehouse, price_list: '', hpp: '', vendor_id: '', brand_id: '' });
-      setMessage({ type: 'success', text: 'Produk ditambahkan' });
-      await loadData();
-    } catch (e: any) { setMessage({ type: 'error', text: e.message }); }
-    setSaving(false);
+      setNewProduct(newProductDraft(defaultEntity, defaultWarehouse));
+    }, 'Produk ditambahkan', 'Gagal menambahkan produk.');
   };
 
-  const handleDeactivate = async (id: number) => {
+  const handleDeactivate = (id: number) => {
     if (!confirm('Nonaktifkan produk ini?')) return;
-    try {
-      await deactivateProduct(id);
-      setMessage({ type: 'success', text: 'Produk dinonaktifkan' });
-      await loadData();
-    } catch (e: any) { setMessage({ type: 'error', text: e.message }); }
+    return mutate(() => deactivateProduct(id), 'Produk dinonaktifkan', 'Gagal menonaktifkan produk.');
   };
 
   if (loading) return <div style={{ padding: 40, textAlign: 'center', color: 'var(--dim)' }}>Memuat...</div>;
+  if (error) return <CatalogReadError error={error} retry={refresh} message={message} />;
 
   return (
     <>
-      {message && (
-        <div style={{ padding: '8px 12px', borderRadius: 8, marginBottom: 12, fontSize: 12, background: message.type === 'success' ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)', color: message.type === 'success' ? 'var(--tone-emerald)' : 'var(--tone-red)' }}>
-          {message.text}
-        </div>
-      )}
+      {message && <CatalogNotice message={message} />}
 
       {/* Filters + Add */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-        <button onClick={() => setShowAdd(!showAdd)}
+        <button onClick={() => setShowAdd(!showAdd)} disabled={saving}
           style={{ padding: '6px 14px', borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 600, background: 'var(--green-solid)', color: '#fff' }}>
           + Tambah Produk
         </button>
         <div style={{ flex: 1 }} />
         <input type="text" placeholder="Cari SKU/produk/vendor..." value={search} onChange={e => setSearch(e.target.value)}
           style={{ ...inputStyle, minWidth: 200, flex: 'none', width: 'auto' }} />
-        <select value={filterEntity} onChange={e => setFilterEntity(e.target.value)} style={{ ...inputStyle, width: 'auto' }}>
+        <select aria-label="Filter gudang" value={filterEntity} onChange={e => setFilterEntity(e.target.value)} style={{ ...inputStyle, width: 'auto' }}>
           <option value="all">Semua Gudang</option>
           {warehouses.map(w => <option key={w} value={w}>{w}</option>)}
         </select>
-        <select value={filterCategory} onChange={e => setFilterCategory(e.target.value)} style={{ ...inputStyle, width: 'auto' }}>
+        <select aria-label="Filter kategori produk" value={filterCategory} onChange={e => setFilterCategory(e.target.value)} style={{ ...inputStyle, width: 'auto' }}>
           <option value="all">Semua Kategori</option>
           {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
         </select>
@@ -303,20 +400,20 @@ function MasterProdukTab() {
         <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, padding: 16, marginBottom: 16 }}>
           <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 12 }}>Tambah Produk Baru</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 10 }}>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Nama *</label><input value={newProduct.name} onChange={e => setNewProduct({...newProduct, name: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>SKU</label><input value={newProduct.sku} onChange={e => setNewProduct({...newProduct, sku: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Kategori</label><select value={newProduct.category} onChange={e => setNewProduct({...newProduct, category: e.target.value})} style={inputStyle}>{categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}</select></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Unit</label><input value={newProduct.unit} onChange={e => setNewProduct({...newProduct, unit: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Entity</label><select value={newProduct.entity} onChange={e => setNewProduct({...newProduct, entity: e.target.value})} style={inputStyle}>{entityOptions.map(e => <option key={e} value={e}>{e}</option>)}</select></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Gudang</label><input value={newProduct.warehouse} onChange={e => setNewProduct({...newProduct, warehouse: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Brand</label><select value={newProduct.brand_id} onChange={e => setNewProduct({...newProduct, brand_id: e.target.value})} style={inputStyle}><option value="">-</option>{brands.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>HPP</label><input type="number" value={newProduct.hpp} onChange={e => setNewProduct({...newProduct, hpp: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Harga Jual</label><input type="number" value={newProduct.price_list} onChange={e => setNewProduct({...newProduct, price_list: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Vendor</label><select value={newProduct.vendor_id} onChange={e => setNewProduct({...newProduct, vendor_id: e.target.value})} style={inputStyle}><option value="">-</option>{vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Nama *</label><input disabled={saving} value={newProduct.name} onChange={e => setNewProduct({...newProduct, name: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>SKU</label><input disabled={saving} value={newProduct.sku} onChange={e => setNewProduct({...newProduct, sku: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Kategori</label><select disabled={saving} value={newProduct.category} onChange={e => setNewProduct({...newProduct, category: e.target.value})} style={inputStyle}>{categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}</select></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Unit</label><input disabled={saving} value={newProduct.unit} onChange={e => setNewProduct({...newProduct, unit: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Entity</label><select disabled={saving} value={newProduct.entity} onChange={e => setNewProduct({...newProduct, entity: e.target.value})} style={inputStyle}>{entityOptions.map(e => <option key={e} value={e}>{e}</option>)}</select></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Gudang</label><input disabled={saving} value={newProduct.warehouse} onChange={e => setNewProduct({...newProduct, warehouse: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Brand</label><select disabled={saving} value={newProduct.brand_id} onChange={e => setNewProduct({...newProduct, brand_id: e.target.value})} style={inputStyle}><option value="">-</option>{brands.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>HPP</label><input disabled={saving} type="number" value={newProduct.hpp} onChange={e => setNewProduct({...newProduct, hpp: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Harga Jual</label><input disabled={saving} type="number" value={newProduct.price_list} onChange={e => setNewProduct({...newProduct, price_list: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Vendor</label><select disabled={saving} value={newProduct.vendor_id} onChange={e => setNewProduct({...newProduct, vendor_id: e.target.value})} style={inputStyle}><option value="">-</option>{vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select></div>
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
             <button onClick={handleAdd} disabled={saving} style={{ padding: '6px 16px', borderRadius: 6, border: 'none', cursor: 'pointer', background: 'var(--green-solid)', color: '#fff', fontSize: 12, fontWeight: 600 }}>{saving ? 'Menyimpan...' : 'Simpan'}</button>
-            <button onClick={() => setShowAdd(false)} style={{ padding: '6px 16px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', fontSize: 12, cursor: 'pointer' }}>Batal</button>
+            <button onClick={() => setShowAdd(false)} disabled={saving} style={{ padding: '6px 16px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', fontSize: 12, cursor: 'pointer' }}>Batal</button>
           </div>
         </div>
       )}
@@ -335,20 +432,25 @@ function MasterProdukTab() {
           <tbody>
             {filtered.map(p => {
               const isEditing = editingId === p.id;
+              const hpp = p.hpp ?? 0;
+              const price = p.price_list ?? 0;
               return (
                 <tr key={p.id} style={{ borderBottom: '1px solid var(--bg-deep)', opacity: p.is_active ? 1 : 0.5 }}>
                   <td style={{ padding: '5px 8px', color: 'var(--text)', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: 250, overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name}</td>
                   <td style={{ padding: '5px 8px', fontSize: 10, color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
                     {isEditing ? (
-                      <input value={editData.sku || ''} onChange={e => setEditData({...editData, sku: e.target.value})} style={{ ...inputStyle, width: 120 }} />
+                      <input disabled={saving} value={editData.sku || ''} onChange={e => setEditData({...editData, sku: e.target.value})} style={{ ...inputStyle, width: 120 }} />
                     ) : (
                       p.sku || '-'
                     )}
                   </td>
                   <td style={{ padding: '5px 8px' }}>
                     {isEditing ? (
-                      <select value={editData.brand_id || ''} onChange={e => setEditData({...editData, brand_id: e.target.value})} style={{ ...inputStyle, width: 100 }}>
+                      <select disabled={saving} value={editData.brand_id || ''} onChange={e => setEditData({...editData, brand_id: e.target.value})} style={{ ...inputStyle, width: 100 }}>
                         <option value="">-</option>
+                        {p.brand_id !== null && !brands.some(brand => brand.id === p.brand_id) && (
+                          <option value={p.brand_id}>{p.brands?.name ?? `Brand #${p.brand_id}`}</option>
+                        )}
                         {brands.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
                       </select>
                     ) : (
@@ -357,7 +459,7 @@ function MasterProdukTab() {
                   </td>
                   <td style={{ padding: '5px 8px' }}>
                     {isEditing ? (
-                      <select value={editData.category} onChange={e => setEditData({...editData, category: e.target.value})} style={{ ...inputStyle, width: 140 }}>
+                      <select disabled={saving} value={editData.category} onChange={e => setEditData({...editData, category: e.target.value})} style={{ ...inputStyle, width: 140 }}>
                         {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
                       </select>
                     ) : (
@@ -367,21 +469,21 @@ function MasterProdukTab() {
                   <td style={{ padding: '5px 8px', fontSize: 10, color: 'var(--text-secondary)' }}>{p.warehouse}-{p.entity}</td>
                   <td style={{ padding: '5px 8px', textAlign: 'right', fontFamily: 'monospace' }}>
                     {isEditing ? (
-                      <input type="number" value={editData.hpp} onChange={e => setEditData({...editData, hpp: e.target.value})} style={{ ...inputStyle, width: 80, textAlign: 'right' }} />
+                      <input disabled={saving} type="number" value={editData.hpp} onChange={e => setEditData({...editData, hpp: e.target.value})} style={{ ...inputStyle, width: 80, textAlign: 'right' }} />
                     ) : (
-                      <span style={{ color: p.hpp > 0 ? 'var(--text)' : 'var(--text-muted)' }}>{p.hpp > 0 ? fmtRupiah(p.hpp) : '-'}</span>
+                      <span style={{ color: hpp > 0 ? 'var(--text)' : 'var(--text-muted)' }}>{hpp > 0 ? fmtRupiah(hpp) : '-'}</span>
                     )}
                   </td>
                   <td style={{ padding: '5px 8px', textAlign: 'right', fontFamily: 'monospace' }}>
                     {isEditing ? (
-                      <input type="number" value={editData.price_list} onChange={e => setEditData({...editData, price_list: e.target.value})} style={{ ...inputStyle, width: 80, textAlign: 'right' }} />
+                      <input disabled={saving} type="number" value={editData.price_list} onChange={e => setEditData({...editData, price_list: e.target.value})} style={{ ...inputStyle, width: 80, textAlign: 'right' }} />
                     ) : (
-                      <span style={{ color: p.price_list > 0 ? 'var(--text)' : 'var(--text-muted)' }}>{p.price_list > 0 ? fmtRupiah(p.price_list) : '-'}</span>
+                      <span style={{ color: price > 0 ? 'var(--text)' : 'var(--text-muted)' }}>{price > 0 ? fmtRupiah(price) : '-'}</span>
                     )}
                   </td>
                   <td style={{ padding: '5px 8px' }}>
                     {isEditing ? (
-                      <select value={editData.vendor_id || ''} onChange={e => setEditData({...editData, vendor_id: e.target.value})} style={{ ...inputStyle, width: 120 }}>
+                      <select disabled={saving} value={editData.vendor_id || ''} onChange={e => setEditData({...editData, vendor_id: e.target.value})} style={{ ...inputStyle, width: 120 }}>
                         <option value="">-</option>
                         {vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
                       </select>
@@ -391,7 +493,7 @@ function MasterProdukTab() {
                   </td>
                   <td style={{ padding: '5px 8px', fontSize: 10, color: 'var(--text-secondary)' }}>
                     {isEditing ? (
-                      <input value={editData.unit} onChange={e => setEditData({...editData, unit: e.target.value})} style={{ ...inputStyle, width: 50 }} />
+                      <input disabled={saving} value={editData.unit} onChange={e => setEditData({...editData, unit: e.target.value})} style={{ ...inputStyle, width: 50 }} />
                     ) : p.unit}
                   </td>
                   <td style={{ padding: '5px 8px' }}>
@@ -403,13 +505,13 @@ function MasterProdukTab() {
                     {isEditing ? (
                       <div style={{ display: 'flex', gap: 4 }}>
                         <button onClick={saveEdit} disabled={saving} style={{ padding: '2px 8px', borderRadius: 4, border: 'none', background: 'var(--green-solid)', color: '#fff', fontSize: 10, cursor: 'pointer' }}>Save</button>
-                        <button onClick={() => setEditingId(null)} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', fontSize: 10, cursor: 'pointer' }}>X</button>
+                        <button onClick={() => setEditingId(null)} disabled={saving} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', fontSize: 10, cursor: 'pointer' }}>X</button>
                       </div>
                     ) : (
                       <div style={{ display: 'flex', gap: 4 }}>
-                        <button onClick={() => startEdit(p)} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--accent)', fontSize: 10, cursor: 'pointer' }}>Edit</button>
+                        <button onClick={() => startEdit(p)} disabled={saving} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--accent)', fontSize: 10, cursor: 'pointer' }}>Edit</button>
                         {p.is_active && (
-                          <button onClick={() => handleDeactivate(p.id)} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--red)', fontSize: 10, cursor: 'pointer' }}>Off</button>
+                          <button onClick={() => handleDeactivate(p.id)} disabled={saving} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--red)', fontSize: 10, cursor: 'pointer' }}>Off</button>
                         )}
                       </div>
                     )}
@@ -437,74 +539,58 @@ function BrandTab() {
 // ============================================================
 
 function VendorTab() {
-  const [vendors, setVendorList] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data, loading, error, refresh } = useCatalogRead(getVendors, 'Gagal memuat vendor.');
+  const vendors = data ?? [];
+  const { message, setMessage, saving, mutate } = useCatalogMutation(refresh);
   const [showAdd, setShowAdd] = useState(false);
-  const [newVendor, setNewVendor] = useState({ name: '', address: '', phone: '', pic_name: '', notes: '', is_pkp: false });
+  const [newVendor, setNewVendor] = useState(emptyVendor);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [editData, setEditData] = useState<any>({});
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ type: string; text: string } | null>(null);
+  const [editData, setEditData] = useState(emptyVendor);
 
-  useEffect(() => { loadVendors(); }, []);
-
-  async function loadVendors() {
-    setLoading(true);
-    try { setVendorList(await getVendors()); } catch (e) { console.error(e); }
-    setLoading(false);
-  }
-
-  const handleAdd = async () => {
+  const handleAdd = () => {
     if (!newVendor.name.trim()) { setMessage({ type: 'error', text: 'Nama vendor wajib' }); return; }
-    setSaving(true);
-    try {
+    return mutate(async () => {
       await createVendor({ name: newVendor.name.trim(), address: newVendor.address || undefined, phone: newVendor.phone || undefined, pic_name: newVendor.pic_name || undefined, notes: newVendor.notes || undefined, is_pkp: newVendor.is_pkp });
       setShowAdd(false);
-      setNewVendor({ name: '', address: '', phone: '', pic_name: '', notes: '', is_pkp: false });
-      setMessage({ type: 'success', text: 'Vendor ditambahkan' });
-      await loadVendors();
-    } catch (e: any) { setMessage({ type: 'error', text: e.message }); }
-    setSaving(false);
+      setNewVendor(emptyVendor);
+    }, 'Vendor ditambahkan', 'Gagal menambahkan vendor.');
   };
 
-  const startEdit = (v: any) => {
+  const startEdit = (v: WarehouseVendor) => {
     setEditingId(v.id);
-    setEditData({ name: v.name, address: v.address || '', phone: v.phone || '', pic_name: v.pic_name || '', notes: v.notes || '', is_pkp: !!v.is_pkp });
+    setEditData({
+      name: v.name,
+      address: v.address ?? '',
+      phone: v.phone ?? '',
+      pic_name: v.pic_name ?? '',
+      notes: v.notes ?? '',
+      is_pkp: v.is_pkp,
+    });
   };
 
-  const saveEdit = async () => {
-    if (!editingId) return;
-    setSaving(true);
-    try {
-      await updateVendor(editingId, { name: editData.name, address: editData.address || null, phone: editData.phone || null, pic_name: editData.pic_name || null, notes: editData.notes || null, is_pkp: !!editData.is_pkp });
+  const saveEdit = () => {
+    if (editingId === null) return;
+    if (!editData.name.trim()) { setMessage({ type: 'error', text: 'Nama vendor wajib' }); return; }
+    return mutate(async () => {
+      await updateVendor(editingId, { name: editData.name, address: editData.address || null, phone: editData.phone || null, pic_name: editData.pic_name || null, notes: editData.notes || null, is_pkp: editData.is_pkp });
       setEditingId(null);
-      setMessage({ type: 'success', text: 'Vendor diupdate' });
-      await loadVendors();
-    } catch (e: any) { setMessage({ type: 'error', text: e.message }); }
-    setSaving(false);
+    }, 'Vendor diupdate', 'Gagal menyimpan perubahan vendor.');
   };
 
-  const handleDelete = async (id: number, name: string) => {
+  const handleDelete = (id: number, name: string) => {
     if (!confirm('Hapus vendor "' + name + '"? Produk yang menggunakan vendor ini akan menjadi tanpa vendor.')) return;
-    try {
-      await deleteVendor(id);
-      setMessage({ type: 'success', text: 'Vendor dihapus' });
-      await loadVendors();
-    } catch (e: any) { setMessage({ type: 'error', text: e.message }); }
+    return mutate(() => deleteVendor(id), 'Vendor dihapus', 'Gagal menghapus vendor.');
   };
 
   if (loading) return <div style={{ padding: 40, textAlign: 'center', color: 'var(--dim)' }}>Memuat...</div>;
+  if (error) return <CatalogReadError error={error} retry={refresh} message={message} />;
 
   return (
     <>
-      {message && (
-        <div style={{ padding: '8px 12px', borderRadius: 8, marginBottom: 12, fontSize: 12, background: message.type === 'success' ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)', color: message.type === 'success' ? 'var(--tone-emerald)' : 'var(--tone-red)' }}>
-          {message.text}
-        </div>
-      )}
+      {message && <CatalogNotice message={message} />}
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-        <button onClick={() => setShowAdd(!showAdd)}
+        <button onClick={() => setShowAdd(!showAdd)} disabled={saving}
           style={{ padding: '6px 14px', borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 600, background: 'var(--green-solid)', color: '#fff' }}>
           + Tambah Vendor
         </button>
@@ -516,21 +602,21 @@ function VendorTab() {
         <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, padding: 16, marginBottom: 16 }}>
           <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 12 }}>Tambah Vendor Baru</div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 10 }}>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Nama *</label><input value={newVendor.name} onChange={e => setNewVendor({...newVendor, name: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>PIC</label><input value={newVendor.pic_name} onChange={e => setNewVendor({...newVendor, pic_name: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>No. HP</label><input value={newVendor.phone} onChange={e => setNewVendor({...newVendor, phone: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Alamat</label><input value={newVendor.address} onChange={e => setNewVendor({...newVendor, address: e.target.value})} style={inputStyle} /></div>
-            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Catatan</label><input value={newVendor.notes} onChange={e => setNewVendor({...newVendor, notes: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Nama *</label><input disabled={saving} value={newVendor.name} onChange={e => setNewVendor({...newVendor, name: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>PIC</label><input disabled={saving} value={newVendor.pic_name} onChange={e => setNewVendor({...newVendor, pic_name: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>No. HP</label><input disabled={saving} value={newVendor.phone} onChange={e => setNewVendor({...newVendor, phone: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Alamat</label><input disabled={saving} value={newVendor.address} onChange={e => setNewVendor({...newVendor, address: e.target.value})} style={inputStyle} /></div>
+            <div><label style={{ fontSize: 10, color: 'var(--dim)' }}>Catatan</label><input disabled={saving} value={newVendor.notes} onChange={e => setNewVendor({...newVendor, notes: e.target.value})} style={inputStyle} /></div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12 }}>
             <label style={{ fontSize: 12, color: 'var(--dim)', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <input type="checkbox" checked={newVendor.is_pkp} onChange={e => setNewVendor({...newVendor, is_pkp: e.target.checked})} />
+              <input disabled={saving} type="checkbox" checked={newVendor.is_pkp} onChange={e => setNewVendor({...newVendor, is_pkp: e.target.checked})} />
               PKP (Pengusaha Kena Pajak)
             </label>
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
             <button onClick={handleAdd} disabled={saving} style={{ padding: '6px 16px', borderRadius: 6, border: 'none', cursor: 'pointer', background: 'var(--green-solid)', color: '#fff', fontSize: 12, fontWeight: 600 }}>{saving ? 'Menyimpan...' : 'Simpan'}</button>
-            <button onClick={() => setShowAdd(false)} style={{ padding: '6px 16px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', fontSize: 12, cursor: 'pointer' }}>Batal</button>
+            <button onClick={() => setShowAdd(false)} disabled={saving} style={{ padding: '6px 16px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', fontSize: 12, cursor: 'pointer' }}>Batal</button>
           </div>
         </div>
       )}
@@ -550,11 +636,11 @@ function VendorTab() {
               return (
                 <tr key={v.id} style={{ borderBottom: '1px solid var(--bg-deep)' }}>
                   <td style={{ padding: '6px 10px', fontWeight: 500, color: 'var(--text)' }}>
-                    {isEditing ? <input value={editData.name} onChange={e => setEditData({...editData, name: e.target.value})} style={{ ...inputStyle, width: 150 }} /> : v.name}
+                    {isEditing ? <input disabled={saving} value={editData.name} onChange={e => setEditData({...editData, name: e.target.value})} style={{ ...inputStyle, width: 150 }} /> : v.name}
                   </td>
                   <td style={{ padding: '6px 10px' }}>
                     {isEditing ? (
-                      <input type="checkbox" checked={!!editData.is_pkp} onChange={e => setEditData({...editData, is_pkp: e.target.checked})} />
+                      <input disabled={saving} type="checkbox" checked={!!editData.is_pkp} onChange={e => setEditData({...editData, is_pkp: e.target.checked})} />
                     ) : (
                       <span style={{ padding: '2px 6px', borderRadius: 4, fontSize: 10, fontWeight: 600, background: v.is_pkp ? 'rgba(59,130,246,0.15)' : 'rgba(148,163,184,0.15)', color: v.is_pkp ? 'var(--tone-blue)' : 'var(--dim)' }}>
                         {v.is_pkp ? 'PKP' : 'Non-PKP'}
@@ -562,27 +648,27 @@ function VendorTab() {
                     )}
                   </td>
                   <td style={{ padding: '6px 10px', color: 'var(--text-secondary)' }}>
-                    {isEditing ? <input value={editData.pic_name} onChange={e => setEditData({...editData, pic_name: e.target.value})} style={{ ...inputStyle, width: 120 }} /> : v.pic_name || '-'}
+                    {isEditing ? <input disabled={saving} value={editData.pic_name} onChange={e => setEditData({...editData, pic_name: e.target.value})} style={{ ...inputStyle, width: 120 }} /> : v.pic_name || '-'}
                   </td>
                   <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontFamily: 'monospace', fontSize: 11 }}>
-                    {isEditing ? <input value={editData.phone} onChange={e => setEditData({...editData, phone: e.target.value})} style={{ ...inputStyle, width: 130 }} /> : v.phone || '-'}
+                    {isEditing ? <input disabled={saving} value={editData.phone} onChange={e => setEditData({...editData, phone: e.target.value})} style={{ ...inputStyle, width: 130 }} /> : v.phone || '-'}
                   </td>
                   <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontSize: 11, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {isEditing ? <input value={editData.address} onChange={e => setEditData({...editData, address: e.target.value})} style={{ ...inputStyle, width: 200 }} /> : v.address || '-'}
+                    {isEditing ? <input disabled={saving} value={editData.address} onChange={e => setEditData({...editData, address: e.target.value})} style={{ ...inputStyle, width: 200 }} /> : v.address || '-'}
                   </td>
                   <td style={{ padding: '6px 10px', color: 'var(--text-muted)', fontSize: 11 }}>
-                    {isEditing ? <input value={editData.notes} onChange={e => setEditData({...editData, notes: e.target.value})} style={{ ...inputStyle, width: 150 }} /> : v.notes || '-'}
+                    {isEditing ? <input disabled={saving} value={editData.notes} onChange={e => setEditData({...editData, notes: e.target.value})} style={{ ...inputStyle, width: 150 }} /> : v.notes || '-'}
                   </td>
                   <td style={{ padding: '6px 10px' }}>
                     {isEditing ? (
                       <div style={{ display: 'flex', gap: 4 }}>
                         <button onClick={saveEdit} disabled={saving} style={{ padding: '2px 8px', borderRadius: 4, border: 'none', background: 'var(--green-solid)', color: '#fff', fontSize: 10, cursor: 'pointer' }}>Save</button>
-                        <button onClick={() => setEditingId(null)} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', fontSize: 10, cursor: 'pointer' }}>X</button>
+                        <button onClick={() => setEditingId(null)} disabled={saving} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', fontSize: 10, cursor: 'pointer' }}>X</button>
                       </div>
                     ) : (
                       <div style={{ display: 'flex', gap: 4 }}>
-                        <button onClick={() => startEdit(v)} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--accent)', fontSize: 10, cursor: 'pointer' }}>Edit</button>
-                        <button onClick={() => handleDelete(v.id, v.name)} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--red)', fontSize: 10, cursor: 'pointer' }}>Hapus</button>
+                        <button onClick={() => startEdit(v)} disabled={saving} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--accent)', fontSize: 10, cursor: 'pointer' }}>Edit</button>
+                        <button onClick={() => handleDelete(v.id, v.name)} disabled={saving} style={{ padding: '2px 8px', borderRadius: 4, border: '1px solid var(--border)', background: 'transparent', color: 'var(--red)', fontSize: 10, cursor: 'pointer' }}>Hapus</button>
                       </div>
                     )}
                   </td>
@@ -595,64 +681,6 @@ function VendorTab() {
           </tbody>
         </table>
       </div>
-    </>
-  );
-}
-
-// ============================================================
-// ACTIVE WAREHOUSE TAB
-// ============================================================
-
-function ActiveWarehouseTab() {
-  const [products, setProducts] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => { loadAll(); }, []);
-
-  async function loadAll() {
-    setLoading(true);
-    try {
-      const prods = await getProductsFull({ includeInactive: true });
-      setProducts(prods);
-    } catch (e) { console.error(e); }
-    setLoading(false);
-  }
-
-  // Count products per warehouse-entity
-  const warehouseCounts = useMemo(() => {
-    const counts: Record<string, { total: number; active: number; fg: number; sachet: number; bonus: number; packaging: number }> = {};
-    products.forEach(p => {
-      const key = `${p.warehouse} - ${p.entity}`;
-      if (!counts[key]) counts[key] = { total: 0, active: 0, fg: 0, sachet: 0, bonus: 0, packaging: 0 };
-      counts[key].total++;
-      if (p.is_active) counts[key].active++;
-      if (p.category === 'fg') counts[key].fg++;
-      else if (p.category === 'sachet') counts[key].sachet++;
-      else if (p.category === 'bonus') counts[key].bonus++;
-      else if (p.category === 'packaging') counts[key].packaging++;
-    });
-    return counts;
-  }, [products]);
-
-  if (loading) return <div style={{ padding: 40, textAlign: 'center', color: 'var(--dim)' }}>Memuat...</div>;
-
-  return (
-    <>
-      {/* Warehouse overview */}
-      <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 12 }}>Daftar Gudang</div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 12, marginBottom: 24 }}>
-        {Object.entries(warehouseCounts).sort().map(([wh, counts]) => (
-          <div key={wh} style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, padding: 16 }}>
-            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)', marginBottom: 8 }}>{wh}</div>
-            <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.8 }}>
-              <div>Total produk: <b>{counts.total}</b> ({counts.active} active)</div>
-              <div>FG: {counts.fg} | Sachet: {counts.sachet} | Bonus: {counts.bonus} | Packaging: {counts.packaging}</div>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Business → Warehouse Mapping moved to Business Settings */}
     </>
   );
 }
