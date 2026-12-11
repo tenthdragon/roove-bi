@@ -53,6 +53,21 @@ import { getCurrentProfile } from '@/lib/actions';
 import { usePermissions } from '@/lib/PermissionsContext';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, CartesianGrid } from 'recharts';
 import { toneFill, toneText } from '@/lib/theme-tones';
+import { LedgerTab } from '@/components/warehouse/LedgerTab';
+import { BatchTab } from '@/components/warehouse/BatchTab';
+import { PreCutoffNotice, KPICard } from '@/components/warehouse/WarehousePrimitives';
+import {
+  MOVEMENT_LABELS,
+  CATEGORY_COLORS,
+  DEFAULT_WAREHOUSE_GO_LIVE_STATE,
+  fullDateID,
+  fmtDateTime,
+  formatScalevOrderDateLabel,
+  formatWarehouseLedgerNote,
+  formatJakartaDateValue,
+  getWarehouseGoLiveDateValue,
+  isWarehouseGoLiveActive,
+} from '@/lib/warehouse-display';
 
 // ── Types ──
 
@@ -88,25 +103,6 @@ const SUB_TABS = [
   { id: 'stock-opname', label: 'Stock Opname' },
   { id: 'ledger', label: 'Movement Log' },
 ];
-
-const MOVEMENT_LABELS: Record<string, { label: string; color: string }> = {
-  'IN': { label: 'Masuk', color: 'var(--green)' },
-  'OUT': { label: 'Keluar', color: '#f97316' },
-  'ADJUST': { label: 'Adjust', color: '#8b5cf6' },
-  'TRANSFER_IN': { label: 'Transfer In', color: '#06b6d4' },
-  'TRANSFER_OUT': { label: 'Transfer Out', color: '#ec4899' },
-  'DISPOSE': { label: 'Dispose', color: 'var(--red)' },
-};
-
-const CATEGORY_COLORS: Record<string, string> = {
-  'fg': '#60a5fa',
-  'sachet': '#f59e0b',
-  'bonus': '#34d399',
-  'packaging': '#fb923c',
-  'other': '#94a3b8',
-  'wip': '#8b5cf6',
-  'wip_material': '#06b6d4',
-};
 
 const DEFAULT_RECLASS_CATEGORIES = ['fg', 'sachet', 'packaging', 'bonus', 'wip', 'wip_material', 'other'];
 
@@ -145,12 +141,6 @@ const EMPTY_DEDUCTION_ALERTS: WarehouseUndeductedOrdersResult = {
   offset: 0,
   hasMore: false,
 };
-const DEFAULT_WAREHOUSE_GO_LIVE_STATE = {
-  baselineDate: '2026-04-21',
-  baselineLabel: '21 Apr 2026',
-  notBeforeLabel: '21 Apr 2026 14:00 WIB',
-  goLiveAt: null as string | null,
-};
 
 const DEDUCTION_MATCH_STOP_WORDS = new Set([
   'roove',
@@ -168,11 +158,6 @@ const DEDUCTION_MATCH_STOP_WORDS = new Set([
 function shortDateID(d: string) {
   const parts = d.split('-');
   return `${parseInt(parts[2])}/${parseInt(parts[1])}`;
-}
-
-function fullDateID(d: string) {
-  const dt = new Date(d + 'T00:00:00');
-  return dt.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 function normalizeDeductionLabel(value: string) {
@@ -202,42 +187,8 @@ function deductionLabelsLookConsistent(scalevProduct: string, warehouseProduct: 
   );
 }
 
-function fmtDateTime(d: string) {
-  return new Date(d).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
 function fmtDateTimeDetailed(d: string) {
   return new Date(d).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-function formatScalevOrderDateLabel(value?: string | null) {
-  if (!value) return null;
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toLocaleDateString('id-ID', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'Asia/Jakarta',
-  });
-}
-
-function formatWarehouseLedgerNote(row: any) {
-  const raw = String(row?.notes || '').trim();
-  if (!raw) return '';
-  if (raw.startsWith('Koreksi sistem untuk order ID')) return raw;
-  if (row?.reference_type !== 'scalev_order' || !row?.reference_id || !raw.startsWith('Reversal:')) return raw;
-
-  const orderDateLabel = formatScalevOrderDateLabel(row?.scalev_order_effective_date);
-  const base = `Koreksi sistem untuk order ID ${row.reference_id}${orderDateLabel ? ` tanggal ${orderDateLabel}` : ''}.`;
-  const normalized = raw.toLowerCase();
-  if (normalized.includes('status changed')) {
-    return `${base} Status order berubah sehingga deduction lama dibatalkan.`;
-  }
-  if (normalized.includes('no longer shipped/completed')) {
-    return `${base} Status order tidak lagi terminal sehingga deduction lama dibatalkan.`;
-  }
-  return base;
 }
 
 function compareLedgerTimestampAsc(a: any, b: any) {
@@ -262,32 +213,6 @@ function formatDateInputValue(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-function formatJakartaDateValue(value?: string | Date | null) {
-  if (!value) return null;
-  const parsed = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(parsed.getTime())) return null;
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(parsed);
-  const byType = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  if (!byType.year || !byType.month || !byType.day) return null;
-  return `${byType.year}-${byType.month}-${byType.day}`;
-}
-
-function getWarehouseGoLiveDateValue(warehouseGoLive = DEFAULT_WAREHOUSE_GO_LIVE_STATE) {
-  return formatJakartaDateValue(warehouseGoLive.goLiveAt) || warehouseGoLive.baselineDate;
-}
-
-function isWarehouseGoLiveActive(warehouseGoLive = DEFAULT_WAREHOUSE_GO_LIVE_STATE) {
-  if (!warehouseGoLive.goLiveAt) return false;
-  const parsed = new Date(warehouseGoLive.goLiveAt);
-  if (Number.isNaN(parsed.getTime())) return false;
-  return Date.now() >= parsed.getTime();
-}
-
 function isDateBeforeWarehouseGoLive(date?: string | null, warehouseGoLive = DEFAULT_WAREHOUSE_GO_LIVE_STATE) {
   return Boolean(date) && String(date) < getWarehouseGoLiveDateValue(warehouseGoLive);
 }
@@ -306,45 +231,6 @@ function canUseWarehouseGuardrail(date?: string | null, warehouseGoLive = DEFAUL
   if (!date) return false;
   if (!isWarehouseGoLiveActive(warehouseGoLive)) return false;
   return String(date) >= getWarehouseGoLiveDateValue(warehouseGoLive);
-}
-
-function PreCutoffNotice({
-  title = 'Pra-Go-Live Warehouse',
-  body,
-}: {
-  title?: string;
-  body: string;
-}) {
-  return (
-    <div style={{
-      marginBottom: 16,
-      padding: '28px 22px',
-      borderRadius: 16,
-      border: '1px dashed rgba(245,158,11,0.35)',
-      background: 'rgba(120, 53, 15, 0.14)',
-      color: 'var(--tone-amber)',
-      textAlign: 'center',
-    }}>
-      <div style={{ fontSize: 18, fontWeight: 800, marginBottom: 8 }}>{title}</div>
-      <div style={{ fontSize: 13, lineHeight: 1.7, maxWidth: 760, margin: '0 auto' }}>{body}</div>
-    </div>
-  );
-}
-
-// ── KPI Card ──
-
-function KPICard({ label, value, color = 'var(--accent)', sub }: { label: string; value: string; color?: string; sub?: string }) {
-  return (
-    <div style={{
-      background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12,
-      padding: 16, flex: 1, minWidth: 160,
-      borderTop: `3px solid ${color}`,
-    }}>
-      <div style={{ fontSize: 11, color: 'var(--dim)', marginBottom: 4, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5 }}>{label}</div>
-      <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--text)', fontFamily: 'monospace' }}>{value}</div>
-      {sub && <div style={{ fontSize: 11, color: 'var(--dim)', marginTop: 2 }}>{sub}</div>}
-    </div>
-  );
 }
 
 // ============================================================
@@ -4752,311 +4638,6 @@ function ProductAuditTab({ warehouseGoLive }: { warehouseGoLive: typeof DEFAULT_
                   Pilih satu produk untuk mulai audit saldo dan pergerakannya.
                 </td>
               </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </>
-  );
-}
-
-// ============================================================
-// MOVEMENT LOG TAB
-// ============================================================
-function LedgerTab({
-  data, warehouseGoLive, typeFilter, setTypeFilter, search, setSearch, dateFilter, setDateFilter
-}: {
-  data: any[];
-  warehouseGoLive: typeof DEFAULT_WAREHOUSE_GO_LIVE_STATE;
-  typeFilter: string;
-  setTypeFilter: (v: string) => void;
-  search: string;
-  setSearch: (v: string) => void;
-  dateFilter: string;
-  setDateFilter: (v: string) => void;
-}) {
-  const warehouseGoLiveDate = getWarehouseGoLiveDateValue(warehouseGoLive);
-  const usesPreGoLiveWindow = !isWarehouseGoLiveActive(warehouseGoLive) || !dateFilter || String(dateFilter) <= warehouseGoLiveDate;
-  const filtered = useMemo(() => {
-    let result = data;
-    if (typeFilter !== 'all') {
-      result = result.filter(r => r.movement_type === typeFilter);
-    }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(r =>
-        (r.reference_id || '').toLowerCase().includes(q) ||
-        (r.notes || '').toLowerCase().includes(q) ||
-        formatWarehouseLedgerNote(r).toLowerCase().includes(q) ||
-        (r.warehouse_products?.name || '').toLowerCase().includes(q) ||
-        (r.profiles?.full_name || '').toLowerCase().includes(q) ||
-        (r.profiles?.email || '').toLowerCase().includes(q)
-      );
-    }
-    return result;
-  }, [data, typeFilter, search]);
-
-  const typeCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    data.forEach(r => {
-      counts[r.movement_type] = (counts[r.movement_type] || 0) + 1;
-    });
-    return counts;
-  }, [data]);
-
-  return (
-    <>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input
-          type="date"
-          value={dateFilter}
-          onChange={(e) => setDateFilter(e.target.value)}
-          style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 12px', color: 'var(--text)', fontSize: 12, outline: 'none' }}
-        />
-        <input type="text" placeholder="Cari order ID, produk, user, catatan..." value={search} onChange={e => setSearch(e.target.value)}
-          style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 12px', color: 'var(--text)', fontSize: 12, outline: 'none', minWidth: 260 }} />
-        {(dateFilter || search) && (
-          <button
-            onClick={() => {
-              setDateFilter('');
-              setSearch('');
-              setTypeFilter('all');
-            }}
-            style={{
-              padding: '6px 12px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'transparent',
-              color: 'var(--dim)',
-              fontSize: 12,
-              cursor: 'pointer',
-              fontWeight: 600,
-            }}
-          >
-            Reset
-          </button>
-        )}
-        <button
-          onClick={() => setTypeFilter('all')}
-          style={{
-            padding: '4px 12px', borderRadius: 6, border: `1px solid ${typeFilter === 'all' ? 'var(--accent)' : 'var(--border)'}`,
-            background: typeFilter === 'all' ? 'var(--accent-solid)' : 'transparent',
-            color: typeFilter === 'all' ? '#fff' : 'var(--dim)', fontSize: 11, cursor: 'pointer', fontWeight: 600,
-          }}
-        >
-          Semua ({data.length})
-        </button>
-        {Object.entries(MOVEMENT_LABELS).map(([key, cfg]) => (
-          <button
-            key={key}
-            onClick={() => setTypeFilter(typeFilter === key ? 'all' : key)}
-            style={{
-              padding: '4px 12px', borderRadius: 6, border: `1px solid ${typeFilter === key ? cfg.color : 'var(--border)'}`,
-              background: typeFilter === key ? `color-mix(in srgb, ${cfg.color} 12%, transparent)` : 'transparent',
-              color: toneText(typeFilter === key ? cfg.color : 'var(--dim)'), fontSize: 11, cursor: 'pointer', fontWeight: 600,
-            }}
-          >
-            {cfg.label} ({typeCounts[key] || 0})
-          </button>
-        ))}
-        {search && <span style={{ fontSize: 11, color: 'var(--dim)' }}>{filtered.length} hasil</span>}
-      </div>
-
-      <div style={{ marginBottom: 10, fontSize: 11, color: 'var(--dim)' }}>
-        {!dateFilter
-          ? 'Menampilkan movement terbaru. Shipment dan rekonsiliasi sistem sebelum warehouse go-live otomatis disembunyikan.'
-          : usesPreGoLiveWindow
-            ? `Menampilkan movement operasional pada ${fullDateID(dateFilter)}. Shipment dan rekonsiliasi sistem pra-go-live disaring dari tampilan ini.`
-            : `Menampilkan movement pada ${fullDateID(dateFilter)}.`}
-      </div>
-
-      {usesPreGoLiveWindow && (
-        <PreCutoffNotice
-          title="Movement Log Operasional"
-          body="Mode ini tetap menampilkan jejak kerja warehouse seperti WIP, manual, transfer, reclass, dan disposal. Shipment serta rekonsiliasi sistem sebelum warehouse go-live disembunyikan agar log lama tidak membingungkan operasional."
-        />
-      )}
-      <div style={{ overflowX: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-          <thead>
-            <tr style={{ borderBottom: '1px solid var(--border)' }}>
-              {['Waktu', 'Produk', 'Tipe', 'Qty', 'Saldo', 'Batch', 'Referensi', 'Oleh', 'Catatan'].map(h => (
-                <th key={h} style={{ padding: '8px 10px', textAlign: ['Produk', 'Tipe', 'Batch', 'Referensi', 'Catatan'].includes(h) ? 'left' : 'right', color: 'var(--dim)', fontWeight: 600, whiteSpace: 'nowrap' }}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map(r => {
-              const moveCfg = MOVEMENT_LABELS[r.movement_type] || { label: r.movement_type, color: 'var(--text)' };
-              const qty = Number(r.quantity);
-              const noteLabel = formatWarehouseLedgerNote(r);
-              return (
-                <tr key={r.id} style={{ borderBottom: '1px solid var(--bg-deep)' }}>
-                  <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap' }}>
-                    {fmtDateTime(r.created_at)}
-                  </td>
-                  <td style={{ padding: '6px 10px', color: 'var(--text)', fontWeight: 500, whiteSpace: 'nowrap' }}>
-                    {r.warehouse_products?.name || '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px' }}>
-                    <span style={{ padding: '2px 8px', borderRadius: 5, fontSize: 10, fontWeight: 700, background: `color-mix(in srgb, ${moveCfg.color} 12%, transparent)`, color: toneText(moveCfg.color) }}>
-                      {moveCfg.label}
-                    </span>
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: qty > 0 ? 'var(--green)' : qty < 0 ? 'var(--tone-orange)' : 'var(--text-muted)' }}>
-                    {qty > 0 ? '+' : ''}{qty.toLocaleString('id-ID')}
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--text)' }}>
-                    {Number(r.running_balance).toLocaleString('id-ID')}
-                  </td>
-                  <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontSize: 11 }}>
-                    {r.warehouse_batches?.batch_code || '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap' }}>
-                    {r.reference_type ? `${r.reference_type}${r.reference_id ? ` #${r.reference_id}` : ''}` : '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontSize: 11, whiteSpace: 'nowrap' }}>
-                    {r.profiles?.full_name || r.profiles?.email || (r.created_by ? '...' : 'System')}
-                  </td>
-                  <td style={{ padding: '6px 10px', color: 'var(--text-muted)', fontSize: 11, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {noteLabel || '-'}
-                  </td>
-                </tr>
-              );
-            })}
-            {filtered.length === 0 && (
-              <tr><td colSpan={9} style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
-                {search ? `Tidak ditemukan hasil untuk "${search}"` : 'Belum ada movement tercatat'}
-              </td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </>
-  );
-}
-
-// ============================================================
-// BATCH & EXPIRY TAB (NEW)
-// ============================================================
-
-function BatchTab({ data, searchQuery, setSearchQuery }: {
-  data: any[]; searchQuery: string; setSearchQuery: (v: string) => void;
-}) {
-  const [sortCol, setSortCol] = useState<string>('days_remaining');
-  const [sortAsc, setSortAsc] = useState(true);
-
-  const handleSort = (col: string) => {
-    if (sortCol === col) setSortAsc(!sortAsc);
-    else { setSortCol(col); setSortAsc(true); }
-  };
-
-  const filtered = useMemo(() => {
-    let result = data;
-    if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      result = result.filter(r => r.product_name?.toLowerCase().includes(q) || r.batch_code?.toLowerCase().includes(q));
-    }
-    // Sort
-    const dir = sortAsc ? 1 : -1;
-    result = [...result].sort((a, b) => {
-      let av = sortCol === 'nilai' ? Number(a.current_qty) * Number(a.price_list || 0) : a[sortCol];
-      let bv = sortCol === 'nilai' ? Number(b.current_qty) * Number(b.price_list || 0) : b[sortCol];
-      if (av == null && bv == null) return 0;
-      if (av == null) return 1;
-      if (bv == null) return -1;
-      if (typeof av === 'string') return av.localeCompare(bv) * dir;
-      return (Number(av) - Number(bv)) * dir;
-    });
-    return result;
-  }, [data, searchQuery, sortCol, sortAsc]);
-
-  const statusConfig: Record<string, { bg: string; color: string; label: string }> = {
-    expired: { bg: 'var(--badge-red-bg)', color: 'var(--tone-red)', label: 'Expired' },
-    critical: { bg: 'var(--badge-yellow-bg)', color: 'var(--tone-amber)', label: 'Critical' },
-    warning: { bg: '#713f12', color: 'var(--tone-amber)', label: 'Warning' },
-    safe: { bg: 'var(--badge-green-bg)', color: 'var(--tone-emerald)', label: 'Aman' },
-    no_expiry: { bg: 'var(--bg-deep)', color: 'var(--text-secondary)', label: 'No Expiry' },
-  };
-
-  const statusCounts = useMemo(() => {
-    const counts: Record<string, number> = { expired: 0, critical: 0, warning: 0, safe: 0, no_expiry: 0 };
-    data.forEach(r => { counts[r.expiry_status] = (counts[r.expiry_status] || 0) + 1; });
-    return counts;
-  }, [data]);
-
-  const columns = [
-    { key: 'product_name', label: 'Produk', align: 'left' },
-    { key: 'category', label: 'Kategori', align: 'left' },
-    { key: 'batch_code', label: 'Batch', align: 'left' },
-    { key: 'current_qty', label: 'Qty', align: 'right' },
-    { key: 'nilai', label: 'Nilai', align: 'right' },
-    { key: 'expired_date', label: 'Expired', align: 'right' },
-    { key: 'days_remaining', label: 'Sisa Hari', align: 'right' },
-    { key: 'expiry_status', label: 'Status', align: 'left' },
-  ];
-
-  return (
-    <>
-      {/* Status overview */}
-      <div style={{ display: 'flex', gap: 12, marginBottom: 20, flexWrap: 'wrap' }}>
-        {Object.entries(statusConfig).map(([key, cfg]) => (
-          <KPICard key={key} label={cfg.label} value={String(statusCounts[key] || 0)} color={cfg.color} />
-        ))}
-      </div>
-
-      {/* Search */}
-      <div style={{ marginBottom: 12 }}>
-        <input type="text" placeholder="Cari produk atau batch..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
-          style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 12px', color: 'var(--text)', fontSize: 13, outline: 'none', width: '100%', maxWidth: 400 }} />
-      </div>
-
-      {/* Table */}
-      <div style={{ overflowX: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-          <thead>
-            <tr style={{ borderBottom: '1px solid var(--border)' }}>
-              {columns.map(c => (
-                <th key={c.key} onClick={() => handleSort(c.key)}
-                  style={{ padding: '8px 10px', textAlign: c.align as any, color: 'var(--dim)', fontWeight: 600, whiteSpace: 'nowrap', cursor: 'pointer', userSelect: 'none' }}>
-                  {c.label} {sortCol === c.key ? (sortAsc ? '▲' : '▼') : ''}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map(r => {
-              const cfg = statusConfig[r.expiry_status] || statusConfig.safe;
-              const nilai = Number(r.current_qty) * Number(r.price_list || 0);
-              return (
-                <tr key={r.batch_id} style={{ borderBottom: '1px solid var(--bg-deep)' }}>
-                  <td style={{ padding: '6px 10px', color: 'var(--text)', fontWeight: 500, whiteSpace: 'nowrap' }}>{r.product_name}</td>
-                  <td style={{ padding: '6px 10px' }}>
-                    <span style={{ padding: '2px 6px', borderRadius: 4, fontSize: 10, fontWeight: 600, background: CATEGORY_COLORS[r.category] ? `color-mix(in srgb, ${CATEGORY_COLORS[r.category]} 12%, transparent)` : 'var(--bg-deep)', color: toneText(CATEGORY_COLORS[r.category] || 'var(--text-secondary)') }}>{r.category}</span>
-                  </td>
-                  <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontFamily: 'monospace', fontSize: 11 }}>{r.batch_code}</td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: 'var(--text)' }}>
-                    {Number(r.current_qty).toLocaleString('id-ID')}
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontSize: 11, color: 'var(--text-secondary)' }}>
-                    {nilai > 0 ? fmtRupiah(nilai) : '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--text)' }}>
-                    {r.expired_date ? fullDateID(r.expired_date) : '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: toneText(cfg.color) }}>
-                    {r.days_remaining != null ? r.days_remaining : '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px' }}>
-                    <span style={{ padding: '2px 8px', borderRadius: 5, fontSize: 10, fontWeight: 700, background: cfg.bg, color: toneText(cfg.color) }}>
-                      {cfg.label}
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
-            {filtered.length === 0 && (
-              <tr><td colSpan={8} style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>Belum ada batch tercatat. Buat batch dan catat stock IN untuk melihat data.</td></tr>
             )}
           </tbody>
         </table>
