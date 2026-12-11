@@ -23,18 +23,11 @@ import {
   type WarehouseUndeductedOrdersResult,
   backfillSingleOrder,
   getDeductionLog,
-  recordStockIn,
-  recordStockOut,
-  recordDispose,
-  recordTransfer,
-  recordConversion,
   getStockReclassRequests,
   createStockReclassRequest,
   approveStockReclassRequest,
   rejectStockReclassRequest,
   getWarehouseProductOperationalProfiles,
-  createBatch,
-  type ConversionSource,
   getWarehouseRTSVerifications,
   getWarehouseRTSReturnTargets,
   completeWarehouseRTSVerification,
@@ -49,6 +42,15 @@ import {
   approveStockOpname,
   cancelSOSession,
 } from '@/lib/warehouse-stock-opname-actions';
+import {
+  recordStockIn,
+  recordStockOut,
+  recordDispose,
+  recordTransfer,
+  recordConversion,
+  createBatch,
+} from '@/lib/warehouse-stock-movement-actions';
+import type { ConversionSource } from '@/lib/warehouse-ledger-types';
 import { getProducts } from '@/lib/warehouse-product-actions';
 import { getPurchaseOrders as getPOs, receivePOItems } from '@/lib/ppic-actions';
 import { fmtCompact, fmtRupiah } from '@/lib/utils';

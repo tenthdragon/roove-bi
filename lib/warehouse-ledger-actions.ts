@@ -1,6 +1,26 @@
 'use server';
 
 import {
+  recordStockIn as recordStockInAction,
+  recordStockOut as recordStockOutAction,
+  recordStockRTS as recordStockRTSAction,
+  recordStockAdjust as recordStockAdjustAction,
+  recordTransfer as recordTransferAction,
+  recordConversion as recordConversionAction,
+  recordDispose as recordDisposeAction,
+  createBatch as createBatchAction,
+} from './warehouse-stock-movement-actions';
+import {
+  recordStockInInternal as recordStockInInternalAction,
+  createBatchInternal as createBatchInternalAction,
+} from './warehouse-stock-movement-internal';
+import {
+  getCurrentUserName,
+  notifyDirekturs,
+  notifyDirektursWithMarkup,
+} from './warehouse-notifications';
+
+import {
   getActiveSOSession as getActiveSOSessionAction,
   getSOSessionItems as getSOSessionItemsAction,
   createStockOpnameSession as createStockOpnameSessionAction,
@@ -15,10 +35,11 @@ import {
   getWarehouseMutationErrorMessage,
   type WarehouseMutationResult,
   getCurrentBalance,
+  deductBatchQuantityOrThrow,
+  incrementBatchQuantityOrThrow,
   insertLedgerEntry,
   getBatchOrThrow,
   findOrCreateTargetBatch,
-  recordStockAdjustInternal,
   isUniqueViolation,
 } from './warehouse-ledger-internal';
 
@@ -49,8 +70,7 @@ import { updateWarehouseBusinessMapping as updateWarehouseBusinessMappingAction 
 import { createWarehouseBusinessMapping as createWarehouseBusinessMappingAction } from './warehouse-business-mapping-actions';
 import { removeWarehouseBusinessMapping as removeWarehouseBusinessMappingAction } from './warehouse-business-mapping-actions';
 
-import { createServerSupabase, createServiceSupabase } from './supabase-server';
-import { sendTelegramToChat } from './telegram';
+import { createServiceSupabase } from './supabase-server';
 import {
   type ScalevVisibilityKind,
   type VisibleDirectCatalogEntityRow,
@@ -88,90 +108,6 @@ import {
   isDateBeforeWarehouseGoLive,
   isWarehouseGoLiveDate,
 } from './warehouse-go-live';
-
-// ============================================================
-// AUTH HELPER
-// ============================================================
-
-async function getCurrentUserName(): Promise<string> {
-  try {
-    const supabase = await createServerSupabase();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return 'System';
-    const svc = createServiceSupabase();
-    const { data } = await svc.from('profiles').select('full_name, email').eq('id', user.id).single();
-    return data?.full_name || data?.email || 'Unknown';
-  } catch {
-    return 'System';
-  }
-}
-
-// ============================================================
-// TELEGRAM NOTIFICATION (fire-and-forget)
-// ============================================================
-
-async function notifyDirekturs(workspaceId: string, message: string) {
-  try {
-    const svc = createServiceSupabase();
-    const { data: memberships } = await svc
-      .from('workspace_memberships')
-      .select('user_id')
-      .eq('workspace_id', workspaceId)
-      .eq('status', 'active')
-      .in('role', ['direktur_ops', 'direktur_operasional']);
-    const userIds = (memberships || []).map((membership) => membership.user_id);
-    if (userIds.length === 0) return;
-    const { data: direkturs } = await svc
-      .from('profiles')
-      .select('telegram_chat_id')
-      .in('id', userIds)
-      .not('telegram_chat_id', 'is', null);
-
-    if (direkturs && direkturs.length > 0) {
-      await Promise.allSettled(
-        direkturs.map(d => sendTelegramToChat(workspaceId, d.telegram_chat_id, message))
-      );
-    }
-  } catch (e) {
-    console.warn('[warehouse] telegram notify failed:', e);
-  }
-}
-
-async function notifyDirektursWithMarkup(workspaceId: string, message: string, replyMarkup?: any) {
-  try {
-    const svc = createServiceSupabase();
-    const { data: memberships } = await svc
-      .from('workspace_memberships')
-      .select('user_id')
-      .eq('workspace_id', workspaceId)
-      .eq('status', 'active')
-      .in('role', ['direktur_ops', 'direktur_operasional']);
-    const userIds = (memberships || []).map((membership) => membership.user_id);
-    if (userIds.length === 0) return;
-    const { data: direkturs } = await svc
-      .from('profiles')
-      .select('telegram_chat_id')
-      .in('id', userIds)
-      .not('telegram_chat_id', 'is', null);
-
-    if (direkturs && direkturs.length > 0) {
-      await Promise.allSettled(
-        direkturs.map(d => sendTelegramToChat(workspaceId, d.telegram_chat_id, message, { replyMarkup }))
-      );
-    }
-  } catch (e) {
-    console.warn('[warehouse] telegram notify failed:', e);
-  }
-}
-
-function formatNotification(type: string, productName: string, qty: number, gudang: string, userName: string, extra?: string): string {
-  const icon = type === 'Stock Masuk' ? '\u{1F4E6}' : type === 'Transfer' ? '\u{1F500}' : type === 'Dispose' ? '\u{1F5D1}' : '\u{1F4E4}';
-  const time = new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  let msg = `${icon} <b>${type}</b>\nProduk: ${productName}\nQty: ${qty > 0 ? '+' : ''}${qty.toLocaleString('id-ID')}\n`;
-  if (extra) msg += `${extra}\n`;
-  msg += `Oleh: ${userName}\nWaktu: ${time}`;
-  return msg;
-}
 
 interface WarehouseDeductFifoParams {
   p_product_id: number;
@@ -2953,447 +2889,6 @@ function normalizeWarehouseOrderLines(input: any): ScalevOrderLineForWarehouse[]
     .filter((line) => line.product_name && Number.isFinite(line.quantity) && line.quantity > 0);
 }
 
-async function deductBatchQuantityOrThrow(
-  svc: ReturnType<typeof createServiceSupabase>,
-  batchId: number,
-  productId: number,
-  quantity: number
-) {
-  const batch = await getBatchOrThrow(svc, batchId, productId);
-  const currentQty = Number(batch.current_qty || 0);
-  if (quantity > currentQty) {
-    throw new Error(`Qty melebihi stok batch ${batch.batch_code} (${currentQty})`);
-  }
-
-  const { error } = await svc
-    .from('warehouse_batches')
-    .update({ current_qty: currentQty - quantity })
-    .eq('id', batchId);
-  if (error) throw error;
-
-  return batch;
-}
-
-async function incrementBatchQuantityOrThrow(
-  svc: ReturnType<typeof createServiceSupabase>,
-  batchId: number,
-  productId: number,
-  quantity: number,
-) {
-  const batch = await getBatchOrThrow(svc, batchId, productId);
-  const nextQty = Number(batch.current_qty || 0) + Number(quantity || 0);
-  if (nextQty < 0) {
-    throw new Error(`Update menyebabkan stok batch ${batch.batch_code} menjadi negatif`);
-  }
-
-  const update: Record<string, any> = { current_qty: nextQty };
-  if (nextQty > 0) update.is_active = true;
-
-  const { error } = await svc
-    .from('warehouse_batches')
-    .update(update)
-    .eq('id', batchId);
-  if (error) throw error;
-
-  return batch;
-}
-
-// ============================================================
-// STOCK IN — vendor delivery, RTS, production received
-// ============================================================
-
-export async function recordStockInInternal(
-  workspaceId: string,
-  productId: number,
-  batchId: number | null,
-  quantity: number,
-  referenceType: ReferenceType = 'manual',
-  referenceId?: string,
-  notes?: string,
-) {
-  if (quantity <= 0) throw new Error('Stock IN quantity must be positive');
-  const svc = createServiceSupabase();
-  const userId = await getCurrentUserId();
-
-  // Update batch qty if batch specified
-  if (batchId) {
-    await incrementBatchQuantityOrThrow(svc, batchId, productId, quantity);
-  }
-
-  const result = await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: productId,
-    batch_id: batchId,
-    movement_type: 'IN',
-    quantity: quantity,
-    reference_type: referenceType,
-    reference_id: referenceId,
-    notes,
-    created_by: userId,
-  });
-
-  // Notify direktur (fire-and-forget)
-  const { data: prod } = await svc.from('warehouse_products').select('name, warehouse, entity').eq('id', productId).single();
-  if (prod) {
-    const userName = await getCurrentUserName();
-    notifyDirekturs(workspaceId, formatNotification('Stock Masuk', prod.name, quantity, `${prod.warehouse} - ${prod.entity}`, userName));
-  }
-
-  return result;
-}
-
-export async function recordStockIn(
-  productId: number,
-  batchId: number | null,
-  quantity: number,
-  referenceType: ReferenceType = 'manual',
-  referenceId?: string,
-  notes?: string,
-) {
-  const { workspaceId } = await requireWarehousePermission('wh:stock_masuk', 'Stock Masuk');
-  const svc = createServiceSupabase();
-  await Promise.all([
-    assertWarehouseProductOwnership(svc, workspaceId, productId),
-    assertWarehouseBatchOwnership(svc, workspaceId, batchId),
-  ]);
-  return recordStockInInternal(workspaceId, productId, batchId, quantity, referenceType, referenceId, notes);
-}
-
-// ============================================================
-// STOCK OUT — manual outbound (non-ScaleV)
-// ============================================================
-
-export async function recordStockOut(
-  productId: number,
-  batchId: number | null,
-  quantity: number,
-  referenceType: ReferenceType = 'manual',
-  referenceId?: string,
-  notes?: string,
-) {
-  const { workspaceId } = await requireWarehousePermission('wh:stock_keluar', 'Stock Keluar');
-  if (quantity <= 0) throw new Error('Stock OUT quantity must be positive');
-  const svc = createServiceSupabase();
-  await Promise.all([
-    assertWarehouseProductOwnership(svc, workspaceId, productId),
-    assertWarehouseBatchOwnership(svc, workspaceId, batchId),
-  ]);
-  const userId = await getCurrentUserId();
-
-  // If no batch specified, use FIFO deduction
-  if (!batchId) {
-    const { data, error } = await svc
-      .rpc('warehouse_deduct_fifo', {
-        p_product_id: productId,
-        p_quantity: quantity,
-        p_reference_type: referenceType || 'manual',
-        p_reference_id: referenceId || null,
-        p_notes: notes || 'Manual stock out (FIFO)',
-      });
-    if (error) throw error;
-
-    const { data: prod } = await svc.from('warehouse_products').select('name, warehouse, entity').eq('id', productId).single();
-    if (prod) {
-      const userName = await getCurrentUserName();
-      notifyDirekturs(workspaceId, formatNotification('Stock Keluar', prod.name, -quantity, `${prod.warehouse} - ${prod.entity}`, userName));
-    }
-    return data;
-  }
-
-  // Specific batch deduction
-  await deductBatchQuantityOrThrow(svc, batchId, productId, quantity);
-
-  const result = await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: productId,
-    batch_id: batchId,
-    movement_type: 'OUT',
-    quantity: -quantity,
-    reference_type: referenceType,
-    reference_id: referenceId,
-    notes,
-    created_by: userId,
-  });
-
-  const { data: prod } = await svc.from('warehouse_products').select('name, warehouse, entity').eq('id', productId).single();
-  if (prod) {
-    const userName = await getCurrentUserName();
-    notifyDirekturs(workspaceId, formatNotification('Stock Keluar', prod.name, -quantity, `${prod.warehouse} - ${prod.entity}`, userName));
-  }
-
-  return result;
-}
-
-// ============================================================
-// STOCK IN RTS — returned items back to inventory
-// ============================================================
-
-export async function recordStockRTS(
-  productId: number,
-  batchId: number,
-  quantity: number,
-  resiNumber: string,
-  notes?: string,
-) {
-  const { workspaceId } = await requireWarehousePermission('wh:stock_masuk', 'Stock RTS');
-  if (quantity <= 0) throw new Error('RTS quantity must be positive');
-  if (!resiNumber?.trim()) throw new Error('Nomor resi wajib diisi untuk RTS');
-  if (!batchId) throw new Error('Batch wajib dipilih untuk RTS');
-  const svc = createServiceSupabase();
-  await Promise.all([
-    assertWarehouseProductOwnership(svc, workspaceId, productId),
-    assertWarehouseBatchOwnership(svc, workspaceId, batchId),
-  ]);
-  const userId = await getCurrentUserId();
-
-  await incrementBatchQuantityOrThrow(svc, batchId, productId, quantity);
-
-  const result = await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: productId,
-    batch_id: batchId,
-    movement_type: 'IN',
-    quantity: quantity,
-    reference_type: 'rts',
-    reference_id: resiNumber.trim(),
-    notes: notes ? `RTS: ${notes}` : `RTS resi: ${resiNumber.trim()}`,
-    created_by: userId,
-  });
-
-  const { data: prod } = await svc.from('warehouse_products').select('name, warehouse, entity').eq('id', productId).single();
-  if (prod) {
-    const userName = await getCurrentUserName();
-    notifyDirekturs(workspaceId, formatNotification('Stock Masuk (RTS)', prod.name, quantity, `${prod.warehouse} - ${prod.entity}`, userName, `Resi: ${resiNumber.trim()}`));
-  }
-
-  return result;
-}
-
-// ============================================================
-// STOCK ADJUST — stock opname correction
-// ============================================================
-
-export async function recordStockAdjust(
-  productId: number,
-  batchId: number | null,
-  adjustmentQty: number,
-  notes?: string,
-) {
-  const { workspaceId } = await requireWarehouseAccess('Adjust Stock');
-  const svc = createServiceSupabase();
-  await Promise.all([
-    assertWarehouseProductOwnership(svc, workspaceId, productId),
-    assertWarehouseBatchOwnership(svc, workspaceId, batchId),
-  ]);
-  return recordStockAdjustInternal(workspaceId, productId, batchId, adjustmentQty, notes);
-}
-
-// ============================================================
-// TRANSFER — inter-company/warehouse
-// ============================================================
-
-export async function recordTransfer(
-  productId: number,
-  batchId: number | null,
-  quantity: number,
-  fromEntity: string,
-  toEntity: string,
-  fromWarehouse: string = 'BTN',
-  toWarehouse: string = 'BTN',
-  notes?: string,
-) {
-  const { workspaceId } = await requireWarehousePermission('wh:transfer', 'Transfer Stock');
-  if (quantity <= 0) throw new Error('Transfer quantity must be positive');
-  const svc = createServiceSupabase();
-  const userId = await getCurrentUserId();
-
-  const { data: sourceProduct, error: sourceErr } = await svc
-    .from('warehouse_products')
-    .select('id, name, warehouse, entity')
-    .eq('id', productId)
-    .eq('owner_workspace_id', workspaceId)
-    .single();
-  if (sourceErr || !sourceProduct) throw new Error('Produk sumber tidak ditemukan');
-
-  const { data: targetProduct, error: targetErr } = await svc
-    .from('warehouse_products')
-    .select('id, name')
-    .eq('name', sourceProduct.name)
-    .eq('entity', toEntity)
-    .eq('warehouse', toWarehouse)
-    .eq('owner_workspace_id', workspaceId)
-    .maybeSingle();
-  if (targetErr) throw targetErr;
-  if (!targetProduct) {
-    throw new Error(`Produk ${sourceProduct.name} belum tersedia di ${toWarehouse} - ${toEntity}`);
-  }
-
-  // Create transfer record
-  const { data: transfer, error: tErr } = await svc
-    .from('warehouse_transfers')
-    .insert({
-      workspace_id: workspaceId,
-      from_entity: fromEntity,
-      to_entity: toEntity,
-      from_warehouse: fromWarehouse,
-      to_warehouse: toWarehouse,
-      warehouse_product_id: productId,
-      batch_id: batchId,
-      quantity,
-      notes,
-    })
-    .select()
-    .single();
-  if (tErr) throw tErr;
-
-  let targetBatchId: number | null = null;
-  let sourceBatchLabel = '';
-
-  // Update batch qty (deduct from source) and mirror batch to target when available
-  if (batchId) {
-    const sourceBatch = await deductBatchQuantityOrThrow(svc, batchId, productId, quantity);
-    sourceBatchLabel = sourceBatch.batch_code || '';
-
-    const targetBatch = await findOrCreateTargetBatch(
-      svc,
-      targetProduct.id,
-      sourceBatch.batch_code,
-      sourceBatch.expired_date || null,
-      sourceBatch.cost_per_unit ?? null,
-    );
-    targetBatchId = targetBatch.id;
-
-    const { error: targetBatchErr } = await svc
-      .from('warehouse_batches')
-      .update({ current_qty: Number(targetBatch.current_qty || 0) + quantity })
-      .eq('id', targetBatch.id);
-    if (targetBatchErr) throw targetBatchErr;
-  }
-
-  // Ledger: OUT from source
-  await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: productId,
-    batch_id: batchId,
-    movement_type: 'TRANSFER_OUT',
-    quantity: -quantity,
-    reference_type: 'transfer',
-    reference_id: String(transfer.id),
-    notes: `Transfer to ${toEntity} (${toWarehouse})`,
-    created_by: userId,
-  });
-
-  // Ledger: IN to target
-  await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: targetProduct.id,
-    batch_id: targetBatchId,
-    movement_type: 'TRANSFER_IN',
-    quantity,
-    reference_type: 'transfer',
-    reference_id: String(transfer.id),
-    notes: `Transfer from ${fromEntity} (${fromWarehouse})${sourceBatchLabel ? ` — batch ${sourceBatchLabel}` : ''}`,
-    created_by: userId,
-  });
-
-  if (sourceProduct) {
-    const userName = await getCurrentUserName();
-    notifyDirekturs(workspaceId, formatNotification('Transfer', sourceProduct.name, quantity, `${fromEntity} → ${toEntity}`, userName, `Dari: ${fromWarehouse} - ${fromEntity}\nKe: ${toWarehouse} - ${toEntity}`));
-  }
-
-  return transfer;
-}
-
-// ============================================================
-// CONVERT — sachet → FG (or any product → product conversion)
-// ============================================================
-
-export interface ConversionSource {
-  productId: number;
-  batchId?: number | null;
-  quantity: number;
-}
-
-export async function recordConversion(
-  sources: ConversionSource[],
-  targetProductId: number,
-  targetQty: number,
-  targetBatchCode?: string,
-  targetExpiredDate?: string | null,
-  notes?: string,
-) {
-  const { workspaceId } = await requireWarehousePermission('wh:konversi', 'Konversi Produk');
-  if (sources.length === 0) throw new Error('At least one source required');
-  if (targetQty <= 0) throw new Error('Target quantity must be positive');
-  for (const s of sources) {
-    if (!s.batchId) throw new Error('Batch sumber wajib dipilih untuk setiap bahan konversi.');
-    if (s.quantity <= 0) throw new Error('Source quantities must be positive');
-  }
-
-  const svc = createServiceSupabase();
-  await Promise.all([
-    assertWarehouseProductOwnership(svc, workspaceId, targetProductId),
-    ...sources.map(async (source) => {
-      await assertWarehouseProductOwnership(svc, workspaceId, source.productId);
-      await assertWarehouseBatchOwnership(svc, workspaceId, source.batchId);
-    }),
-  ]);
-  const userId = await getCurrentUserId();
-  const refId = `conv-${Date.now()}`;
-
-  // Deduct each source
-  for (const src of sources) {
-    const batchId = src.batchId;
-    if (batchId == null) throw new Error('Batch sumber wajib dipilih untuk setiap bahan konversi.');
-    await deductBatchQuantityOrThrow(svc, batchId, src.productId, src.quantity);
-
-    await insertLedgerEntry(svc, {
-      workspace_id: workspaceId,
-      warehouse_product_id: src.productId,
-      batch_id: batchId,
-      movement_type: 'OUT',
-      quantity: -src.quantity,
-      reference_type: 'manual',
-      reference_id: refId,
-      notes: `Konversi keluar: ${src.quantity} unit`,
-      created_by: userId,
-    });
-  }
-
-  // Create or find target batch
-  let targetBatchId: number | null = null;
-  if (targetBatchCode) {
-    const targetBatch = await findOrCreateTargetBatch(
-      svc,
-      targetProductId,
-      targetBatchCode,
-      targetExpiredDate || null,
-    );
-    targetBatchId = targetBatch.id;
-
-    const { error: targetBatchErr } = await svc
-      .from('warehouse_batches')
-      .update({ current_qty: Number(targetBatch.current_qty || 0) + targetQty })
-      .eq('id', targetBatch.id);
-    if (targetBatchErr) throw targetBatchErr;
-  }
-
-  // Ledger IN for target
-  await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: targetProductId,
-    batch_id: targetBatchId,
-    movement_type: 'IN',
-    quantity: targetQty,
-    reference_type: 'manual',
-    reference_id: refId,
-    notes: notes || `Konversi masuk: ${targetQty} unit dari produk lain`,
-    created_by: userId,
-  });
-
-  return { reference_id: refId };
-}
-
 // ============================================================
 // STOCK RECLASSIFICATION — cross-category with approval
 // ============================================================
@@ -4147,114 +3642,6 @@ export async function rejectStockReclassRequestViaTelegram(workspaceId: string, 
     actorName: actor.displayName,
     rejectionReason: reason,
   };
-}
-
-// ============================================================
-// DISPOSE — expired/damaged items
-// ============================================================
-
-export async function recordDispose(
-  productId: number,
-  batchId: number | null,
-  quantity: number,
-  reason?: string,
-) {
-  const { workspaceId } = await requireWarehousePermission('wh:dispose', 'Dispose Stock');
-  if (quantity <= 0) throw new Error('Dispose quantity must be positive');
-  const svc = createServiceSupabase();
-  await Promise.all([
-    assertWarehouseProductOwnership(svc, workspaceId, productId),
-    assertWarehouseBatchOwnership(svc, workspaceId, batchId),
-  ]);
-  const userId = await getCurrentUserId();
-
-  if (batchId) {
-    await deductBatchQuantityOrThrow(svc, batchId, productId, quantity);
-  }
-
-  const result = await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: productId,
-    batch_id: batchId,
-    movement_type: 'DISPOSE',
-    quantity: -quantity,
-    reference_type: 'dispose',
-    notes: reason,
-    created_by: userId,
-  });
-
-  const { data: prod } = await svc.from('warehouse_products').select('name, warehouse, entity').eq('id', productId).single();
-  if (prod) {
-    const userName = await getCurrentUserName();
-    notifyDirekturs(workspaceId, formatNotification('Dispose', prod.name, -quantity, `${prod.warehouse} - ${prod.entity}`, userName, reason ? `Alasan: ${reason}` : undefined));
-  }
-
-  return result;
-}
-
-// ============================================================
-// BATCH MANAGEMENT
-// ============================================================
-
-export async function createBatchInternal(
-  workspaceId: string,
-  productId: number,
-  batchCode: string,
-  expiredDate: string | null,
-  initialQty: number = 0,
-  notes?: string,
-) {
-  const svc = createServiceSupabase();
-  const normalizedBatchCode = batchCode.trim();
-  const normalizedNotes = notes?.trim();
-  if (!normalizedBatchCode) throw new Error('Kode batch wajib diisi');
-
-  const batch = await findOrCreateTargetBatch(
-    svc,
-    productId,
-    normalizedBatchCode,
-    expiredDate || undefined,
-  );
-
-  // If initial qty > 0, create ledger entry
-  if (initialQty > 0) {
-    if (batch.created) {
-      const { error } = await svc
-        .from('warehouse_batches')
-        .update({ initial_qty: initialQty })
-        .eq('id', batch.id);
-      if (error) throw error;
-    }
-
-    await recordStockInInternal(
-      workspaceId,
-      productId,
-      batch.id,
-      initialQty,
-      'manual',
-      undefined,
-      normalizedNotes || (
-        batch.created
-          ? `Initial stock for batch ${normalizedBatchCode}`
-          : `Stock masuk tambahan untuk batch ${normalizedBatchCode}`
-      ),
-    );
-  }
-
-  return batch;
-}
-
-export async function createBatch(
-  productId: number,
-  batchCode: string,
-  expiredDate: string | null,
-  initialQty: number = 0,
-  notes?: string,
-) {
-  const { workspaceId } = await requireWarehousePermission('wh:stock_masuk', 'Batch Stock');
-  const svc = createServiceSupabase();
-  await assertWarehouseProductOwnership(svc, workspaceId, productId);
-  return createBatchInternal(workspaceId, productId, batchCode, expiredDate, initialQty, notes);
 }
 
 export async function getWarehouseRTSReturnTargets(sourceProductId: number) {
@@ -5948,4 +5335,46 @@ export async function approveStockOpname(...args: Parameters<typeof approveStock
 
 export async function cancelSOSession(...args: Parameters<typeof cancelSOSessionAction>) {
   return cancelSOSessionAction(...args);
+}
+
+export type { ConversionSource } from './warehouse-ledger-types';
+
+export async function recordStockIn(...args: Parameters<typeof recordStockInAction>) {
+  return recordStockInAction(...args);
+}
+
+export async function recordStockOut(...args: Parameters<typeof recordStockOutAction>) {
+  return recordStockOutAction(...args);
+}
+
+export async function recordStockRTS(...args: Parameters<typeof recordStockRTSAction>) {
+  return recordStockRTSAction(...args);
+}
+
+export async function recordStockAdjust(...args: Parameters<typeof recordStockAdjustAction>) {
+  return recordStockAdjustAction(...args);
+}
+
+export async function recordTransfer(...args: Parameters<typeof recordTransferAction>) {
+  return recordTransferAction(...args);
+}
+
+export async function recordConversion(...args: Parameters<typeof recordConversionAction>) {
+  return recordConversionAction(...args);
+}
+
+export async function recordDispose(...args: Parameters<typeof recordDisposeAction>) {
+  return recordDisposeAction(...args);
+}
+
+export async function createBatch(...args: Parameters<typeof createBatchAction>) {
+  return createBatchAction(...args);
+}
+
+export async function recordStockInInternal(...args: Parameters<typeof recordStockInInternalAction>) {
+  return recordStockInInternalAction(...args);
+}
+
+export async function createBatchInternal(...args: Parameters<typeof createBatchInternalAction>) {
+  return createBatchInternalAction(...args);
 }

@@ -162,3 +162,48 @@ export function isUniqueViolation(error: any) {
   const message = String(error?.message || '').toLowerCase();
   return code === '23505' || message.includes('duplicate key');
 }
+
+export async function deductBatchQuantityOrThrow(
+  svc: ReturnType<typeof createServiceSupabase>,
+  batchId: number,
+  productId: number,
+  quantity: number
+) {
+  const batch = await getBatchOrThrow(svc, batchId, productId);
+  const currentQty = Number(batch.current_qty || 0);
+  if (quantity > currentQty) {
+    throw new Error(`Qty melebihi stok batch ${batch.batch_code} (${currentQty})`);
+  }
+
+  const { error } = await svc
+    .from('warehouse_batches')
+    .update({ current_qty: currentQty - quantity })
+    .eq('id', batchId);
+  if (error) throw error;
+
+  return batch;
+}
+
+export async function incrementBatchQuantityOrThrow(
+  svc: ReturnType<typeof createServiceSupabase>,
+  batchId: number,
+  productId: number,
+  quantity: number,
+) {
+  const batch = await getBatchOrThrow(svc, batchId, productId);
+  const nextQty = Number(batch.current_qty || 0) + Number(quantity || 0);
+  if (nextQty < 0) {
+    throw new Error(`Update menyebabkan stok batch ${batch.batch_code} menjadi negatif`);
+  }
+
+  const update: Record<string, any> = { current_qty: nextQty };
+  if (nextQty > 0) update.is_active = true;
+
+  const { error } = await svc
+    .from('warehouse_batches')
+    .update(update)
+    .eq('id', batchId);
+  if (error) throw error;
+
+  return batch;
+}

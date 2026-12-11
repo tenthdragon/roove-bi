@@ -3,7 +3,7 @@
 
 import { createServiceSupabase, createServerSupabase } from './supabase-server';
 import { requireDashboardTabAccess } from './dashboard-access';
-import { createBatchInternal, recordStockInInternal } from './warehouse-ledger-actions';
+import { createBatchInternal, recordStockInInternal } from './warehouse-stock-movement-internal';
 import { sendTelegramToChat } from './telegram';
 
 // ============================================================
