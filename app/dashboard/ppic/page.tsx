@@ -1170,6 +1170,8 @@ function ITOTab() {
   const [data, setData] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [months, setMonths] = useState(6);
+  const [loadError, setLoadError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
   const [entityFilter, setEntityFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [source, setSource] = useState<'warehouse' | 'scalev'>('scalev');
@@ -1179,12 +1181,24 @@ function ITOTab() {
   const handleSort = (col: string) => { if (sortCol === col) setSortAsc(!sortAsc); else { setSortCol(col); setSortAsc(true); } };
 
   useEffect(() => {
+    let active = true;
     (async () => {
       setLoading(true);
-      try { setData(await getITOData(months, source)); } catch (e) { console.error(e); }
-      setLoading(false);
+      setLoadError(false);
+      try {
+        const rows = await getITOData(months, source);
+        if (active) setData(rows);
+      } catch (e) {
+        if (active) {
+          console.error(e);
+          setLoadError(true);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
     })();
-  }, [months, source]);
+    return () => { active = false; };
+  }, [months, source, retryKey]);
 
   // Collect all unique month columns
   const monthColumns = useMemo(() => {
@@ -1286,7 +1300,7 @@ function ITOTab() {
         <br />Hari Stok = Stock / Avg Out per Hari. Hijau &gt;7, Kuning 3-7, Merah &lt;3.
       </div>
 
-      {!loading && (
+      {!loading && !loadError && (
         <div style={{ display: 'flex', gap: 16, marginBottom: 12, flexWrap: 'wrap' }}>
           <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 8, padding: '8px 14px' }}>
             <div style={{ fontSize: 10, color: 'var(--dim)', marginBottom: 2 }}>SKU</div>
@@ -1303,7 +1317,15 @@ function ITOTab() {
         </div>
       )}
 
-      {loading ? <div style={{ color: 'var(--dim)', padding: 40, textAlign: 'center' }}>Memuat...</div> : (
+      {loading ? <div role="status" style={{ color: 'var(--dim)', padding: 40, textAlign: 'center' }}>Memuat...</div> : loadError ? (
+        <div role="alert" style={{ padding: 24, border: '1px solid var(--border)', borderRadius: 12 }}>
+          <p style={{ margin: '0 0 12px', color: 'var(--text)' }}>Laporan ITO gagal dimuat. Silakan coba lagi.</p>
+          <button onClick={() => setRetryKey(key => key + 1)}
+            style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--text)', cursor: 'pointer' }}>
+            Coba lagi
+          </button>
+        </div>
+      ) : (
         <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, overflow: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
             <thead>
