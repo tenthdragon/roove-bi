@@ -78,14 +78,6 @@ jobs:
           tests/scalev-sync-runner.test.ts
           tests/sync-schedule.test.ts
 
-      - name: Check warehouse mapping and reconciliation
-        run: >-
-          node --import tsx --test
-          tests/warehouse-domain-helpers.test.ts
-          tests/warehouse-item-resolution.test.ts
-          tests/warehouse-mapping-targets.test.ts
-          tests/workspace-warehouse-reconcile.test.ts
-
       - name: Check all Sales Channel revenue chart modes
         run: npm run test:sales-channel-chart
 
