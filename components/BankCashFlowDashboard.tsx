@@ -1,32 +1,24 @@
-// @ts-nocheck
-// components/BankCashFlowDashboard.tsx
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { toneFill, toneText } from '@/lib/theme-tones';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface Session {
   id: string;
-  bank: 'BCA' | 'BRI' | 'MANDIRI';
+  bank: string;
   period_label: string;
-  period_start: string;
-  period_end: string;
-  account_no: string;
-  opening_balance: number;
-  closing_balance: number;
-  total_credit: number;
-  total_debit: number;
-  transaction_count: number;
-  uploaded_at: string;
+  account_no: string | null;
+  opening_balance: number | null;
+  closing_balance: number | null;
+  total_credit: number | null;
+  total_debit: number | null;
+  transaction_count: number | null;
 }
 
 interface DailyRow {
   date: string;
-  BCA: { credit: number; debit: number };
-  BRI: { credit: number; debit: number };
-  MANDIRI: { credit: number; debit: number };
   total_credit: number;
   total_debit: number;
 }
@@ -36,13 +28,13 @@ interface Transaction {
   transaction_date: string;
   transaction_time: string | null;
   bank: string;
-  account_no: string;
-  description: string;
+  account_no: string | null;
+  description: string | null;
   credit_amount: number;
   debit_amount: number;
   running_balance: number | null;
-  tag: string;
-  tag_auto: string;
+  tag: string | null;
+  tag_auto: string | null;
 }
 
 // Tag definitions
@@ -65,18 +57,133 @@ const TAG_COLORS: Record<string, { bg: string; text: string }> = {
 };
 
 interface BankAccount {
-  id: string;
-  bank: string;
   account_no: string;
-  account_name: string;
   business_name: string;
-  is_active: boolean;
 }
+
+type CashflowSummary = {
+  periods: string[];
+  currentPeriod: string | null;
+  sessions: Session[];
+  dailyData: DailyRow[];
+};
+
+type TransactionPage = { transactions: Transaction[]; total: number };
+
+const cashflowEndpoint = '/api/bank-cashflow';
+const summaryError = 'Gagal memuat data mutasi bank.';
+const transactionsError = 'Gagal memuat rincian transaksi.';
+const transactionLimit = 50;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function fmtRp(n: number): string {
-  if (!n && n !== 0) return '-';
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || isString(value);
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || isNumber(value);
+}
+
+function isSession(value: unknown): value is Session {
+  return isRecord(value) && isString(value.id) && isString(value.bank) && isString(value.period_label)
+    && isNullableString(value.account_no) && isNullableNumber(value.opening_balance)
+    && isNullableNumber(value.closing_balance) && isNullableNumber(value.total_credit)
+    && isNullableNumber(value.total_debit) && isNullableNumber(value.transaction_count);
+}
+
+function isDailyRow(value: unknown): value is DailyRow {
+  return isRecord(value) && isString(value.date) && isNumber(value.total_credit) && isNumber(value.total_debit);
+}
+
+function isTransaction(value: unknown): value is Transaction {
+  return isRecord(value) && isString(value.id) && isString(value.bank) && isString(value.transaction_date)
+    && isNullableString(value.transaction_time) && isNullableString(value.account_no)
+    && isNullableString(value.description) && isNumber(value.credit_amount) && isNumber(value.debit_amount)
+    && isNullableNumber(value.running_balance) && isNullableString(value.tag) && isNullableString(value.tag_auto);
+}
+
+function isBankAccount(value: unknown): value is BankAccount {
+  return isRecord(value) && isString(value.account_no) && isString(value.business_name);
+}
+
+function readSummary(value: Record<string, unknown>): CashflowSummary {
+  const { periods, currentPeriod, sessions, dailyData } = value;
+  if (!Array.isArray(periods) || !periods.every(isString) || !isNullableString(currentPeriod)
+    || !Array.isArray(sessions) || !sessions.every(isSession)
+    || !Array.isArray(dailyData) || !dailyData.every(isDailyRow)) throw new Error(summaryError);
+  return { periods, currentPeriod, sessions, dailyData };
+}
+
+function readTransactions(value: Record<string, unknown>): TransactionPage {
+  const { transactions, total } = value;
+  if (!Array.isArray(transactions) || !transactions.every(isTransaction) || !isNumber(total)) {
+    throw new Error(transactionsError);
+  }
+  return { transactions, total };
+}
+
+async function requestJson(url: string, fallback: string, init?: RequestInit) {
+  const response = await fetch(url, init).catch(() => { throw new Error(fallback); });
+  const body: unknown = await response.json().catch(() => null);
+  if (!isRecord(body)) throw new Error(fallback);
+  if (isString(body.error) && body.error) throw new Error(body.error);
+  if (!response.ok) throw new Error(fallback);
+  return body;
+}
+
+function useCashflowReport<T>(
+  query: URLSearchParams,
+  read: (value: Record<string, unknown>) => T,
+  fallback: string,
+) {
+  const [result, setResult] = useState<{ query: URLSearchParams; data: T | null; error: string } | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const body = await requestJson(`${cashflowEndpoint}?${query}`, fallback, { signal: controller.signal });
+        const data = read(body);
+        if (!controller.signal.aborted) setResult({ query, data, error: '' });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setResult(previous => ({ query, data: previous?.data ?? null, error: error instanceof Error ? error.message : fallback }));
+        }
+      }
+    }
+
+    void load();
+    return () => controller.abort();
+  }, [query, read, fallback]);
+
+  const current = result?.query === query ? result : null;
+  return {
+    data: current && !current.error ? current.data : null,
+    lastData: result?.data ?? null,
+    error: current?.error ?? '',
+    loading: current === null,
+    updateData(update: (data: T) => T) {
+      setResult(previous => previous?.query === query && previous.data && !previous.error
+        ? { ...previous, data: update(previous.data) }
+        : previous);
+    },
+  };
+}
+
+function fmtRp(n: number | null): string {
+  if (n === null) return '-';
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : '';
   if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}B`;
@@ -98,7 +205,6 @@ function fmtTime(d: string, t: string | null): string {
   return t ? `${d.slice(8, 10)}/${d.slice(5, 7)} ${t}` : `${d.slice(8, 10)}/${d.slice(5, 7)}`;
 }
 
-const BANK_COLORS: Record<string, string> = { BCA: '#005BAA', BRI: '#00529B', MANDIRI: '#003087' };
 const BANK_BADGES: Record<string, { bg: string; text: string }> = {
   BCA: { bg: '#dbeafe', text: '#1e40af' },
   BRI: { bg: '#dcfce7', text: '#166534' },
@@ -136,28 +242,24 @@ function UploadZone({ onUploaded }: { onUploaded: () => void }) {
       const form = new FormData();
       form.append('file', item.file);
       try {
-        const res  = await fetch('/api/bank-csv-upload', { method: 'POST', body: form });
-        const data = await res.json();
-        if (!res.ok || data.error) {
-          setQueue(prev => prev.map((q, i) => i === idx ? { ...q, status: 'error', message: data.error || 'Upload gagal' } : q));
-        } else {
-          const acctShort = data.account_no ? `${data.account_no.slice(-4)}` : '';
-          setQueue(prev => prev.map((q, i) => i === idx ? { ...q, status: 'success', message: `${data.bank}${acctShort ? ` ****${acctShort}` : ''} · ${data.period_label} · ${data.inserted} transaksi` } : q));
-          onUploaded();
-        }
-      } catch (e: any) {
-        setQueue(prev => prev.map((q, i) => i === idx ? { ...q, status: 'error', message: e.message || 'Network error' } : q));
+        const { bank, account_no, period_label, inserted } = await requestJson('/api/bank-csv-upload', 'Upload gagal', {
+          method: 'POST', body: form,
+        });
+        if (!isString(bank) || !isString(account_no) || !isString(period_label) || !isNumber(inserted)) throw new Error('Upload gagal');
+        const acctShort = account_no.slice(-4);
+        const message = `${bank}${acctShort ? ` ****${acctShort}` : ''} · ${period_label} · ${inserted} transaksi`;
+        setQueue(prev => prev.map((q, i) => i === idx ? { ...q, status: 'success', message } : q));
+        onUploaded();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Upload gagal';
+        setQueue(prev => prev.map((q, i) => i === idx ? { ...q, status: 'error', message } : q));
+      } finally {
+        setRunning(false);
       }
-
-      setQueue(prev => {
-        const nextWaiting = prev.findIndex((q, i) => i > idx && q.status === 'waiting');
-        return prev;
-      });
-      setRunning(false);
     }
 
-    processNext(nextIdx);
-  }, [queue, running]);
+    void processNext(nextIdx);
+  }, [queue, running, onUploaded]);
 
   function addFiles(files: FileList | File[]) {
     const newItems: FileItem[] = Array.from(files).map(f => ({ file: f, status: 'waiting', message: '' }));
@@ -274,7 +376,7 @@ function BizTable({ sessions, bizName, onDelete }: { sessions: Session[]; bizNam
           </thead>
           <tbody>
             {sessions.map(s => {
-              const net = s.total_credit - s.total_debit;
+              const net = (s.total_credit ?? 0) - (s.total_debit ?? 0);
               const badge = BANK_BADGES[s.bank] || { bg: 'var(--bg-deep)', text: 'var(--dim)' };
               return (
                 <tr key={s.id} style={{ borderBottom: '1px solid rgba(55,65,81,0.2)' }}>
@@ -370,7 +472,12 @@ function DailyChart({ data }: { data: DailyRow[] }) {
 
 // ── Tag Pill (clickable with dropdown) ───────────────────────────────────────
 
-function TagPill({ tag, tagAuto, onChangeTag }: { tag: string; tagAuto: string; onChangeTag: (newTag: string) => void }) {
+function TagPill({ tag, tagAuto, disabled, onChangeTag }: {
+  tag: string;
+  tagAuto: string;
+  disabled: boolean;
+  onChangeTag: (newTag: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const isOverridden = tag !== tagAuto;
@@ -387,6 +494,7 @@ function TagPill({ tag, tagAuto, onChangeTag }: { tag: string; tagAuto: string; 
     <div ref={ref} style={{ position: 'relative', display: 'inline-block' }}>
       <button
         onClick={() => setOpen(o => !o)}
+        disabled={disabled}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 3,
           padding: '1px 7px', borderRadius: 4, fontSize: 10, fontWeight: 600,
@@ -429,47 +537,66 @@ function TagPill({ tag, tagAuto, onChangeTag }: { tag: string; tagAuto: string; 
 
 // ── Transaction Table ─────────────────────────────────────────────────────────
 
-function TransactionTable({ periodLabel, business, acctMap }: { periodLabel: string; business: string; acctMap: Record<string, string> }) {
-  const [rows, setRows]       = useState<Transaction[]>([]);
-  const [total, setTotal]     = useState(0);
-  const [page, setPage]       = useState(1);
-  const [loading, setLoading] = useState(false);
-  const [bankF, setBankF]     = useState('');
-  const [typeF, setTypeF]     = useState('');
-  const [tagF, setTagF]       = useState('');
-  const LIMIT = 50;
-
-  const load = useCallback(async (p = 1, b = bankF, t = typeF, tg = tagF) => {
-    setLoading(true);
-    const params = new URLSearchParams({ period: periodLabel, page: String(p), limit: String(LIMIT) });
-    if (b) params.set('bank', b);
-    if (t) params.set('type', t);
-    if (tg) params.set('tag', tg);
+function TransactionTable({ periodLabel, business, acctMap }: {
+  periodLabel: string;
+  business: string;
+  acctMap: ReadonlyMap<string, string>;
+}) {
+  const [filters, setFilters] = useState({ page: 1, bank: '', type: '', tag: '' });
+  const { page, bank, type, tag } = filters;
+  const [tagError, setTagError] = useState('');
+  const [savingTags, setSavingTags] = useState<ReadonlySet<string>>(() => new Set());
+  const query = useMemo(() => {
+    const { page, bank, type, tag } = filters;
+    const params = new URLSearchParams({ period: periodLabel, page: String(page), limit: String(transactionLimit) });
+    if (bank) params.set('bank', bank);
+    if (type) params.set('type', type);
+    if (tag) params.set('tag', tag);
     if (business) params.set('business', business);
-    const res  = await fetch(`/api/bank-cashflow?${params}`);
-    const data = await res.json();
-    setRows(data.transactions || []);
-    setTotal(data.total || 0);
-    setPage(p);
-    setLoading(false);
-  }, [periodLabel, bankF, typeF, tagF, business]);
+    return params;
+  }, [periodLabel, filters, business]);
+  const { data, error, loading, updateData } = useCashflowReport(query, readTransactions, transactionsError);
+  const rows = data?.transactions ?? [];
+  const total = data?.total ?? 0;
 
-  useEffect(() => { if (periodLabel) load(1); }, [periodLabel, business]);
-
-  async function updateTag(txnId: string, newTag: string) {
-    // Optimistic update
-    setRows(prev => prev.map(r => r.id === txnId ? { ...r, tag: newTag } : r));
-    await fetch('/api/bank-transactions', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: txnId, tag: newTag }),
-    });
+  function changeFilter(filter: 'bank' | 'type' | 'tag', value: string) {
+    setFilters(current => ({ ...current, [filter]: value, page: 1 }));
   }
 
-  const totalPages = Math.ceil(total / LIMIT);
+  async function updateTag(txnId: string, newTag: string) {
+    setSavingTags(current => new Set(current).add(txnId));
+    setTagError('');
+    const fallback = 'Gagal memperbarui tag transaksi.';
+    try {
+      const { transaction } = await requestJson('/api/bank-transactions', fallback, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: txnId, tag: newTag }),
+      });
+      if (!isRecord(transaction) || transaction.id !== txnId || !isString(transaction.tag)) {
+        throw new Error(fallback);
+      }
+      const savedTag = transaction.tag;
+      updateData(current => ({
+        ...current,
+        transactions: current.transactions.map(row => row.id === txnId ? { ...row, tag: savedTag } : row),
+      }));
+    } catch (error) {
+      setTagError(error instanceof Error ? error.message : fallback);
+    } finally {
+      setSavingTags(current => {
+        const next = new Set(current);
+        next.delete(txnId);
+        return next;
+      });
+    }
+  }
+
+  const totalPages = Math.ceil(total / transactionLimit);
 
   const filterBtn = (label: string, active: boolean, onClick: () => void, color?: string) => (
     <button
+      key={label}
       onClick={onClick}
       style={{
         padding: '4px 10px', borderRadius: 6, border: '1px solid var(--border)', fontSize: 10, cursor: 'pointer',
@@ -488,26 +615,27 @@ function TransactionTable({ periodLabel, business, acctMap }: { periodLabel: str
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 8 }}>
         <div style={{ fontSize: 13, fontWeight: 700 }}>Rincian Transaksi · {total.toLocaleString('id-ID')} baris</div>
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-          {filterBtn('Semua Bank', !bankF, () => { setBankF(''); load(1, '', typeF, tagF); })}
-          {['BCA', 'BRI', 'MANDIRI'].map(b => filterBtn(b, bankF === b, () => { setBankF(b); load(1, b, typeF, tagF); }))}
+          {filterBtn('Semua Bank', !bank, () => changeFilter('bank', ''))}
+          {['BCA', 'BRI', 'MANDIRI'].map(b => filterBtn(b, bank === b, () => changeFilter('bank', b)))}
           <div style={{ width: 1, background: 'var(--border)', margin: '0 2px' }} />
-          {filterBtn('Semua', !typeF, () => { setTypeF(''); load(1, bankF, '', tagF); })}
-          {filterBtn('Masuk', typeF === 'CR', () => { setTypeF('CR'); load(1, bankF, 'CR', tagF); })}
-          {filterBtn('Keluar', typeF === 'DB', () => { setTypeF('DB'); load(1, bankF, 'DB', tagF); })}
+          {filterBtn('Semua', !type, () => changeFilter('type', ''))}
+          {filterBtn('Masuk', type === 'CR', () => changeFilter('type', 'CR'))}
+          {filterBtn('Keluar', type === 'DB', () => changeFilter('type', 'DB'))}
         </div>
       </div>
 
       {/* Tag filter row */}
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 12 }}>
         <span style={{ fontSize: 10, color: 'var(--dim)', alignSelf: 'center', marginRight: 2 }}>Tag:</span>
-        {filterBtn('Semua', !tagF, () => { setTagF(''); load(1, bankF, typeF, ''); })}
+        {filterBtn('Semua', !tag, () => changeFilter('tag', ''))}
         {ALL_TAGS.filter(t => t !== 'n/a').map(t => {
           const tc = TAG_COLORS[t];
-          return filterBtn(TAG_LABELS[t], tagF === t, () => { setTagF(t); load(1, bankF, typeF, t); }, tc.text);
+          return filterBtn(TAG_LABELS[t], tag === t, () => changeFilter('tag', t), tc.text);
         })}
-        {filterBtn('N/A', tagF === 'n/a', () => { setTagF('n/a'); load(1, bankF, typeF, 'n/a'); })}
+        {filterBtn('N/A', tag === 'n/a', () => changeFilter('tag', 'n/a'))}
       </div>
 
+      {tagError && <div role="alert" style={{ color: 'var(--tone-red)' }}>{tagError}</div>}
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead>
@@ -523,12 +651,18 @@ function TransactionTable({ periodLabel, business, acctMap }: { periodLabel: str
             {loading && (
               <tr><td colSpan={COLS} style={{ textAlign: 'center', padding: 20, color: 'var(--dim)', fontSize: 11 }}>Memuat…</td></tr>
             )}
-            {!loading && rows.length === 0 && (
+            {error && (
+              <tr><td colSpan={COLS} style={{ textAlign: 'center', padding: 20 }}>
+                <span role="alert" style={{ color: 'var(--tone-red)' }}>{error}</span>{' '}
+                <button onClick={() => setFilters(current => ({ ...current }))} style={pgBtn(false)}>Coba lagi</button>
+              </td></tr>
+            )}
+            {!loading && !error && rows.length === 0 && (
               <tr><td colSpan={COLS} style={{ textAlign: 'center', padding: 20, color: 'var(--dim)', fontSize: 11 }}>Tidak ada transaksi</td></tr>
             )}
             {!loading && rows.map((r) => {
               const badge = BANK_BADGES[r.bank] || { bg: 'var(--bg-deep)', text: 'var(--dim)' };
-              const biz = acctMap[r.account_no] || '';
+              const biz = r.account_no ? acctMap.get(r.account_no) : '';
               return (
                 <tr key={r.id} style={{ borderBottom: '1px solid rgba(55,65,81,0.3)' }}>
                   <td style={{ padding: '5px 8px', whiteSpace: 'nowrap', color: 'var(--dim)', fontSize: 11 }}>{fmtTime(r.transaction_date, r.transaction_time)}</td>
@@ -542,11 +676,11 @@ function TransactionTable({ periodLabel, business, acctMap }: { periodLabel: str
                   <td style={{ padding: '5px 8px' }}>
                     <span style={{ display: 'inline-block', padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 700, background: badge.bg, color: toneText(badge.text) }}>{r.bank}</span>
                   </td>
-                  <td style={{ padding: '5px 8px', color: 'var(--text-secondary)', maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.description}>
+                  <td style={{ padding: '5px 8px', color: 'var(--text-secondary)', maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={r.description ?? undefined}>
                     {r.description || '—'}
                   </td>
                   <td style={{ padding: '5px 8px' }}>
-                    <TagPill tag={r.tag || 'n/a'} tagAuto={r.tag_auto || 'n/a'} onChangeTag={(t) => updateTag(r.id, t)} />
+                    <TagPill tag={r.tag || 'n/a'} tagAuto={r.tag_auto || 'n/a'} disabled={savingTags.has(r.id)} onChangeTag={(t) => void updateTag(r.id, t)} />
                   </td>
                   <td style={{ padding: '5px 8px', textAlign: 'right', fontFamily: 'monospace', color: r.credit_amount > 0 ? 'var(--green)' : 'var(--dim)', fontWeight: r.credit_amount > 0 ? 600 : 400 }}>
                     {r.credit_amount > 0 ? `+${fmtRp(r.credit_amount)}` : '—'}
@@ -566,9 +700,9 @@ function TransactionTable({ periodLabel, business, acctMap }: { periodLabel: str
 
       {totalPages > 1 && (
         <div style={{ display: 'flex', justifyContent: 'center', gap: 6, marginTop: 12 }}>
-          <button onClick={() => load(page - 1)} disabled={page <= 1 || loading} style={pgBtn(page <= 1)}>‹ Prev</button>
+          <button onClick={() => setFilters(current => ({ ...current, page: current.page - 1 }))} disabled={page <= 1} style={pgBtn(page <= 1)}>‹ Prev</button>
           <span style={{ fontSize: 11, color: 'var(--dim)', padding: '4px 8px', alignSelf: 'center' }}>Hal {page} / {totalPages}</span>
-          <button onClick={() => load(page + 1)} disabled={page >= totalPages || loading} style={pgBtn(page >= totalPages)}>Next ›</button>
+          <button onClick={() => setFilters(current => ({ ...current, page: current.page + 1 }))} disabled={page >= totalPages} style={pgBtn(page >= totalPages)}>Next ›</button>
         </div>
       )}
     </div>
@@ -585,65 +719,75 @@ function pgBtn(disabled: boolean): React.CSSProperties {
 // ── Main Dashboard ────────────────────────────────────────────────────────────
 
 export default function BankCashFlowDashboard() {
-  const [data, setData]           = useState<any>(null);
-  const [loading, setLoading]     = useState(true);
-  const [error, setError]         = useState('');
-  const [period, setPeriod]       = useState('');
-  const [business, setBusiness]   = useState('');       // '' = all
+  const [filters, setFilters] = useState({ period: '', business: '' });
+  const { business } = filters;
+  const [deleteError, setDeleteError] = useState('');
   const [uploadOpen, setUploadOpen] = useState(false);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
 
   // account_no → business_name mapping
-  const acctMap: Record<string, string> = {};
-  bankAccounts.forEach(a => { acctMap[a.account_no] = a.business_name; });
+  const acctMap = new Map(bankAccounts.map(a => [a.account_no, a.business_name]));
   const businesses = [...new Set(bankAccounts.map(a => a.business_name))].sort();
 
-  // Fetch bank accounts (for mapping)
   useEffect(() => {
-    fetch('/api/bank-accounts').then(r => r.json()).then(d => {
-      setBankAccounts(d.accounts || []);
+    const controller = new AbortController();
+    requestJson('/api/bank-accounts', 'Gagal memuat rekening bank.', { signal: controller.signal }).then(({ accounts }) => {
+      if (!controller.signal.aborted && Array.isArray(accounts) && accounts.every(isBankAccount)) {
+        setBankAccounts(accounts);
+      }
     }).catch(() => {});
+    return () => controller.abort();
   }, []);
 
-  const fetchData = useCallback(async (p?: string, biz?: string) => {
-    setLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams({ limit: '0' });
-      if (p) params.set('period', p);
-      const activeBiz = biz !== undefined ? biz : business;
-      if (activeBiz) params.set('business', activeBiz);
-      const res = await fetch(`/api/bank-cashflow?${params}`);
-      const d   = await res.json();
-      if (d.error) throw new Error(d.error);
-      setData(d);
-      if (!p && d.currentPeriod) setPeriod(d.currentPeriod);
-    } catch (e: any) {
-      setError(e.message || 'Gagal memuat data');
+  const query = useMemo(() => {
+    const params = new URLSearchParams({ limit: '0' });
+    if (filters.period) params.set('period', filters.period);
+    if (filters.business) params.set('business', filters.business);
+    return params;
+  }, [filters]);
+  const { data, lastData, error, loading } = useCashflowReport(query, readSummary, summaryError);
+  const period = filters.period || data?.currentPeriod || '';
+  const periods = lastData?.periods ?? [];
+  const sessions = data?.sessions ?? [];
+  const dailyData = data?.dailyData ?? [];
+  const settledSelection = useRef<{ filters: typeof filters; period: string } | null>(null);
+  useEffect(() => {
+    if (data) settledSelection.current = { filters, period: data.currentPeriod ?? '' };
+  }, [data, filters]);
+
+  const refresh = useCallback(() => {
+    const settled = settledSelection.current;
+    setFilters(current => ({
+      ...current,
+      period: current.period || (settled?.filters === current ? settled.period : ''),
+    }));
+  }, []);
+
+  function changeBusiness(nextBusiness: string) {
+    setDeleteError('');
+    setFilters({ period: '', business: nextBusiness });
+  }
+
+  async function handleDelete(session: Session) {
+    const { bank, period_label, account_no } = session;
+    if (!account_no) {
+      setDeleteError('Sesi ini tidak memiliki nomor rekening untuk penghapusan.');
+      return;
     }
-    setLoading(false);
-  }, [business]);
-
-  useEffect(() => { fetchData(); }, []);
-
-  function changeBusiness(biz: string) {
-    setBusiness(biz);
-    fetchData(undefined, biz);
-  }
-
-  async function handleDelete(bank: string, periodLabel: string, accountNo?: string) {
-    const biz = accountNo ? acctMap[accountNo] : '';
-    const label = [biz, bank, accountNo && accountNo !== 'UNKNOWN' ? accountNo : '', periodLabel].filter(Boolean).join(' · ');
+    const biz = acctMap.get(account_no);
+    const label = [biz, bank, account_no !== 'UNKNOWN' ? account_no : '', period_label].filter(Boolean).join(' · ');
     if (!confirm(`Hapus data ${label}?`)) return;
-    let url = `/api/bank-cashflow?bank=${bank}&period=${encodeURIComponent(periodLabel)}`;
-    if (accountNo) url += `&account=${encodeURIComponent(accountNo)}`;
-    await fetch(url, { method: 'DELETE' });
-    fetchData(period || undefined);
+    setDeleteError('');
+    const params = new URLSearchParams({ bank, period: period_label, account: account_no });
+    const fallback = 'Gagal menghapus sesi mutasi bank.';
+    try {
+      const result = await requestJson(`${cashflowEndpoint}?${params}`, fallback, { method: 'DELETE' });
+      if (result.success !== true) throw new Error(fallback);
+      refresh();
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : fallback);
+    }
   }
-
-  const sessions: Session[] = data?.sessions || [];
-  const dailyData: DailyRow[] = data?.dailyData || [];
-  const periods: string[] = data?.periods || [];
 
   // Combined totals
   const combined = sessions.reduce((acc, s) => ({
@@ -654,16 +798,18 @@ export default function BankCashFlowDashboard() {
   }), { credit: 0, debit: 0, opening: 0, closing: 0 });
 
   // Group sessions by business
-  const sessionsByBiz: Record<string, Session[]> = {};
-  for (const s of sessions) {
-    const biz = acctMap[s.account_no] || 'Lainnya';
-    if (!sessionsByBiz[biz]) sessionsByBiz[biz] = [];
-    sessionsByBiz[biz].push(s);
+  const sessionsByBiz = new Map<string, Session[]>();
+  for (const session of sessions) {
+    const biz = (session.account_no && acctMap.get(session.account_no)) || 'Lainnya';
+    const group = sessionsByBiz.get(biz);
+    if (group) group.push(session);
+    else sessionsByBiz.set(biz, [session]);
   }
-  const bizGroups = Object.keys(sessionsByBiz).sort();
+  const bizGroups = [...sessionsByBiz].sort(([left], [right]) => left.localeCompare(right));
 
   const pillBtn = (label: string, active: boolean, onClick: () => void, color?: string) => (
     <button
+      key={label}
       onClick={onClick}
       style={{
         padding: '5px 14px', borderRadius: 999, border: active ? 'none' : '1px solid var(--border)',
@@ -688,8 +834,13 @@ export default function BankCashFlowDashboard() {
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {periods.length > 0 && (
             <select
-              value={period}
-              onChange={e => { setPeriod(e.target.value); fetchData(e.target.value); }}
+              aria-label="Periode mutasi bank"
+              value={period || lastData?.currentPeriod || ''}
+              onChange={e => {
+                const nextPeriod = e.target.value;
+                setDeleteError('');
+                setFilters(current => ({ ...current, period: nextPeriod }));
+              }}
               style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--text)', fontSize: 12, cursor: 'pointer' }}
             >
               {periods.map(p => <option key={p} value={p}>{p}</option>)}
@@ -707,7 +858,7 @@ export default function BankCashFlowDashboard() {
             ↑ Upload CSV
           </button>
           <button
-            onClick={() => fetchData(period || undefined)}
+            onClick={refresh}
             style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--dim)', fontSize: 12, cursor: 'pointer' }}
             title="Refresh"
           >⟳</button>
@@ -730,7 +881,7 @@ export default function BankCashFlowDashboard() {
           <div style={{ fontSize: 11, color: 'var(--dim)', marginBottom: 14 }}>
             Format bank terdeteksi otomatis. Rekening akan dipetakan ke bisnis berdasarkan Financial Settings.
           </div>
-          <UploadZone onUploaded={() => { fetchData(period || undefined); }} />
+          <UploadZone onUploaded={refresh} />
         </div>
       )}
 
@@ -738,9 +889,9 @@ export default function BankCashFlowDashboard() {
       {loading && (
         <div style={{ textAlign: 'center', padding: 40, color: 'var(--dim)', fontSize: 12 }}>Memuat data…</div>
       )}
-      {!loading && error && (
-        <div style={{ background: 'rgba(127,29,29,0.15)', border: '1px solid #991b1b', borderRadius: 8, padding: 16, color: 'var(--tone-red)', fontSize: 13 }}>
-          {error}
+      {!loading && (error || deleteError) && (
+        <div role="alert" style={{ background: 'rgba(127,29,29,0.15)', border: '1px solid #991b1b', borderRadius: 8, padding: 16, color: 'var(--tone-red)', fontSize: 13 }}>
+          {error || deleteError}
         </div>
       )}
 
@@ -803,12 +954,12 @@ export default function BankCashFlowDashboard() {
           </div>
 
           {/* Per-business compact tables */}
-          {bizGroups.map(biz => (
+          {bizGroups.map(([biz, group]) => (
             <BizTable
               key={biz}
-              sessions={sessionsByBiz[biz]}
+              sessions={group}
               bizName={biz}
-              onDelete={(s) => handleDelete(s.bank, s.period_label, s.account_no)}
+              onDelete={s => void handleDelete(s)}
             />
           ))}
 
