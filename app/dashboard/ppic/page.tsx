@@ -22,7 +22,7 @@ import {
   getCurrentPPNRate,
   type POItem,
 } from '@/lib/ppic-actions';
-import { getProducts } from '@/lib/warehouse-ledger-actions';
+import { getProducts } from '@/lib/warehouse-product-actions';
 import { getCurrentProfile } from '@/lib/actions';
 import { toneFill, toneText } from '@/lib/theme-tones';
 

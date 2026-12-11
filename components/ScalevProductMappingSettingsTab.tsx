@@ -1,7 +1,7 @@
 'use client';
 
 import { startTransition, type CSSProperties, useEffect, useMemo, useState } from 'react';
-import { getProducts } from '@/lib/warehouse-ledger-actions';
+import { getProducts } from '@/lib/warehouse-product-actions';
 import {
   getScalevCatalogBusinesses,
   type ScalevCatalogBusinessSummary,

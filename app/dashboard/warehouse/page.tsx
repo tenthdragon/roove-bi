@@ -15,12 +15,14 @@ import {
   getLedgerHistory,
   getLedgerQuantitySum,
   getDailyMovementSummary,
+  getBatches,
+  getWarehouseGoLiveState,
+} from '@/lib/warehouse-stock-read-actions';
+import {
   getUndeductedOrders,
   type WarehouseUndeductedOrdersResult,
   backfillSingleOrder,
   getDeductionLog,
-  getProducts,
-  getBatches,
   recordStockIn,
   recordStockOut,
   recordDispose,
@@ -32,7 +34,6 @@ import {
   rejectStockReclassRequest,
   getWarehouseProductOperationalProfiles,
   createBatch,
-  // PO functions moved to ppic-actions (legacy import removed)
   type ConversionSource,
   getActiveSOSession,
   getSOSessionItems,
@@ -42,11 +43,11 @@ import {
   revertSOToCounting,
   approveStockOpname,
   cancelSOSession,
-  getWarehouseGoLiveState,
   getWarehouseRTSVerifications,
   getWarehouseRTSReturnTargets,
   completeWarehouseRTSVerification,
 } from '@/lib/warehouse-ledger-actions';
+import { getProducts } from '@/lib/warehouse-product-actions';
 import { getPurchaseOrders as getPOs, receivePOItems } from '@/lib/ppic-actions';
 import { fmtCompact, fmtRupiah } from '@/lib/utils';
 import { getCurrentProfile } from '@/lib/actions';

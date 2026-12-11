@@ -9,11 +9,8 @@ import {
   createProduct,
   updateProduct,
   deactivateProduct,
-  getVendors,
-  createVendor,
-  updateVendor,
-  deleteVendor,
-} from '@/lib/warehouse-ledger-actions';
+} from '@/lib/warehouse-product-actions';
+import { getVendors, createVendor, updateVendor, deleteVendor } from '@/lib/warehouse-vendor-actions';
 import { fetchActiveBrands } from '@/lib/brand-actions';
 import { fmtRupiah } from '@/lib/utils';
 import BrandManager from '@/components/BrandManager';

@@ -23,7 +23,7 @@ import {
   updateWarehouseBusinessMapping,
   createWarehouseBusinessMapping,
   removeWarehouseBusinessMapping,
-} from '@/lib/warehouse-ledger-actions';
+} from '@/lib/warehouse-business-mapping-actions';
 import { useWorkspace } from '@/lib/WorkspaceContext';
 import { getBrandCatalogSnapshot, type BrandCatalogSnapshot } from '@/lib/brand-actions';
 import WarehouseBusinessDirectoryTab from '@/components/WarehouseBusinessDirectoryTab';

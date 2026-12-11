@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
-import { getProducts } from '@/lib/warehouse-ledger-actions';
+import { getProducts } from '@/lib/warehouse-product-actions';
 import {
   deleteWarehouseOriginRegistryEntry,
   getWarehouseOriginRegistryEntries,

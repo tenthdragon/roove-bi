@@ -1,44 +1,71 @@
-// lib/warehouse-ledger-actions.ts
 'use server';
 
-import { createServiceSupabase, createServerSupabase } from './supabase-server';
-import {
-  requireAnyDashboardPermissionAccess,
-  requireAnyDashboardTabAccess,
-  requireDashboardPermissionAccess,
-  requireDashboardTabAccess,
-} from './dashboard-access';
+import { getWarehouseGoLiveState as getWarehouseGoLiveStateAction } from './warehouse-stock-read-actions';
+import { getStockBalance as getStockBalanceAction } from './warehouse-stock-read-actions';
+import { getWipEventHistory as getWipEventHistoryAction } from './warehouse-stock-read-actions';
+import { getStockByBatch as getStockByBatchAction } from './warehouse-stock-read-actions';
+import { getLedgerHistory as getLedgerHistoryAction } from './warehouse-stock-read-actions';
+import { getLedgerQuantitySum as getLedgerQuantitySumAction } from './warehouse-stock-read-actions';
+import { getDailyMovementSummary as getDailyMovementSummaryAction } from './warehouse-stock-read-actions';
+import { getBatches as getBatchesAction } from './warehouse-stock-read-actions';
+import { getProductsFull as getProductsFullAction } from './warehouse-product-actions';
+import { getProducts as getProductsAction } from './warehouse-product-actions';
+import { createProduct as createProductAction } from './warehouse-product-actions';
+import { updateProduct as updateProductAction } from './warehouse-product-actions';
+import { deactivateProduct as deactivateProductAction } from './warehouse-product-actions';
+import { getVendors as getVendorsAction } from './warehouse-vendor-actions';
+import { createVendor as createVendorAction } from './warehouse-vendor-actions';
+import { updateVendor as updateVendorAction } from './warehouse-vendor-actions';
+import { deleteVendor as deleteVendorAction } from './warehouse-vendor-actions';
+import { getScalevMappings as getScalevMappingsAction } from './warehouse-scalev-mapping-actions';
+import { getScalevFrequencies as getScalevFrequenciesAction } from './warehouse-scalev-mapping-actions';
+import { getScalevPriceTiers as getScalevPriceTiersAction } from './warehouse-scalev-mapping-actions';
+import { updateScalevMapping as updateScalevMappingAction } from './warehouse-scalev-mapping-actions';
+import { syncScalevProductNames as syncScalevProductNamesAction } from './warehouse-scalev-mapping-actions';
+import { getWarehouseBusinessMappings as getWarehouseBusinessMappingsAction } from './warehouse-business-mapping-actions';
+import { updateWarehouseBusinessMapping as updateWarehouseBusinessMappingAction } from './warehouse-business-mapping-actions';
+import { createWarehouseBusinessMapping as createWarehouseBusinessMappingAction } from './warehouse-business-mapping-actions';
+import { removeWarehouseBusinessMapping as removeWarehouseBusinessMappingAction } from './warehouse-business-mapping-actions';
+
+import { createServerSupabase, createServiceSupabase } from './supabase-server';
 import { sendTelegramToChat } from './telegram';
-import { recordWarehouseActivityLog } from './warehouse-activity-log-actions';
 import {
-  areWarehouseActivityLogValuesEqual,
-  getWarehouseActivityLogChangedFields,
-  normalizeWarehouseActivityLogArray,
-} from './warehouse-activity-log-utils';
-import {
-  buildCanonicalMappingLookupKey,
-  buildViewerEntityLookupKey,
-  fetchCanonicalCatalogMappingsByRequests,
-  fetchVisibleDirectCatalogEntitiesByBusinessRequests,
-  type CanonicalCatalogMappingRow,
   type ScalevVisibilityKind,
   type VisibleDirectCatalogEntityRow,
+  type CanonicalCatalogMappingRow,
+  buildCanonicalMappingLookupKey,
+  fetchVisibleDirectCatalogEntitiesByBusinessRequests,
+  fetchCanonicalCatalogMappingsByRequests,
+  buildViewerEntityLookupKey,
 } from './scalev-visible-entity-helpers';
+import { requireExplicitWorkspaceId } from './workspace-scope';
 import {
-  cleanWarehouseDomainText,
-  extractScalevLineItemNameRaw,
-  extractScalevLineItemOwnerRaw,
-  extractScalevOrderBusinessNameRaw,
-  extractScalevOrderOriginBusinessNameRaw,
-  extractScalevOrderOriginRaw,
   fetchWarehouseBusinessDirectoryRows,
   fetchWarehouseOriginRegistryRows,
+  cleanWarehouseDomainText,
+  extractScalevOrderBusinessNameRaw,
   resolveWarehouseBusinessCode,
+  extractScalevOrderOriginBusinessNameRaw,
+  extractScalevOrderOriginRaw,
   resolveWarehouseOrigin,
   type WarehouseBusinessDirectoryRow,
 } from './warehouse-domain-helpers';
 import { constrainCanonicalTargetsToWorkspace } from './warehouse-item-resolution';
-import { requireExplicitWorkspaceId } from './workspace-scope';
+import { recordWarehouseActivityLog } from './warehouse-activity-log-actions';
+import { type ReferenceType, type WarehouseLedgerRow, type LedgerEntry } from './warehouse-ledger-types';
+import { normalizeBusinessTargetWarehouse } from './warehouse-mapping-targets';
+import {
+  requireWarehousePermission,
+  assertWarehouseProductOwnership,
+  assertWarehouseBatchOwnership,
+  requireWarehouseAccess,
+} from './warehouse-access';
+import {
+  isWarehouseGoLiveActive,
+  loadWarehouseGoLiveAt,
+  isDateBeforeWarehouseGoLive,
+  isWarehouseGoLiveDate,
+} from './warehouse-go-live';
 
 // ============================================================
 // AUTH HELPER
@@ -65,77 +92,6 @@ async function getCurrentUserName(): Promise<string> {
   } catch {
     return 'System';
   }
-}
-
-async function requireWarehouseAccess(label: string = 'Warehouse') {
-  return requireDashboardTabAccess('warehouse', label);
-}
-
-async function requireWarehousePermission(permissionKey: string, label: string) {
-  const access = await requireWarehouseAccess(label);
-  await requireDashboardPermissionAccess(permissionKey, label);
-  return access;
-}
-
-async function requireWarehouseSettingsPermission(permissionKey: string, label: string) {
-  const access = await requireDashboardTabAccess('warehouse-settings', label);
-  await requireDashboardPermissionAccess(permissionKey, label);
-  return access;
-}
-
-async function requireAnyWarehouseSettingsPermission(permissionKeys: string[], label: string) {
-  const access = await requireDashboardTabAccess('warehouse-settings', label);
-  await requireAnyDashboardPermissionAccess(permissionKeys, label);
-  return access;
-}
-
-async function requireWarehouseReadForSharedProducts(label: string) {
-  try {
-    return await requireAnyDashboardTabAccess(['warehouse', 'ppic'], label);
-  } catch {}
-
-  return requireAnyWarehouseSettingsPermission(['whs:products', 'whs:mapping', 'whs:warehouses'], label);
-}
-
-async function requireVendorReadAccess(label: string) {
-  try {
-    return await requireDashboardTabAccess('ppic', label);
-  } catch {}
-
-  return requireAnyWarehouseSettingsPermission(['whs:vendors', 'whs:products'], label);
-}
-
-async function assertWarehouseProductOwnership(
-  svc: ReturnType<typeof createServiceSupabase>,
-  workspaceId: string,
-  productId: number,
-) {
-  const { data, error } = await svc
-    .from('warehouse_products')
-    .select('id')
-    .eq('id', productId)
-    .eq('owner_workspace_id', workspaceId)
-    .maybeSingle();
-
-  if (error) throw error;
-  if (!data) throw new Error('Produk gudang tidak ditemukan di workspace aktif.');
-}
-
-async function assertWarehouseBatchOwnership(
-  svc: ReturnType<typeof createServiceSupabase>,
-  workspaceId: string,
-  batchId: number | null | undefined,
-) {
-  if (!batchId) return;
-  const { data, error } = await svc
-    .from('warehouse_batches')
-    .select('id')
-    .eq('id', batchId)
-    .eq('workspace_id', workspaceId)
-    .maybeSingle();
-
-  if (error) throw error;
-  if (!data) throw new Error('Batch gudang tidak ditemukan di workspace aktif.');
 }
 
 function getWarehouseMutationErrorMessage(error: unknown, fallback: string) {
@@ -213,30 +169,9 @@ function formatNotification(type: string, productName: string, qty: number, guda
   return msg;
 }
 
-// ============================================================
-// TYPES
-// ============================================================
-
-export type MovementType = 'IN' | 'OUT' | 'ADJUST' | 'TRANSFER_IN' | 'TRANSFER_OUT' | 'DISPOSE';
-export type ReferenceType = 'scalev_order' | 'manual' | 'purchase_order' | 'transfer' | 'dispose' | 'opname' | 'rts' | 'reclass';
-
 type WarehouseMutationResult<T = void> =
   | { success: true; data?: T }
   | { success: false; error: string };
-
-export interface LedgerEntry {
-  workspace_id: string;
-  warehouse_product_id: number;
-  batch_id?: number | null;
-  movement_type: MovementType;
-  quantity: number;
-  reference_type: ReferenceType;
-  reference_id?: string | null;
-  scalev_order_id?: number | null;
-  notes?: string | null;
-  created_by?: string | null;
-  created_at?: string | null;
-}
 
 interface WarehouseDeductFifoParams {
   p_product_id: number;
@@ -279,19 +214,6 @@ interface ResolvedWarehouseTarget {
   quantity: number;
   note_context: string;
   owner_business_code?: string | null;
-}
-
-interface WarehouseLedgerRow {
-  id: number;
-  warehouse_product_id: number;
-  batch_id: number | null;
-  quantity: number;
-  movement_type: string;
-  reference_type?: string | null;
-  notes: string | null;
-  created_at: string | null;
-  reference_id?: string | null;
-  scalev_order_id?: number | null;
 }
 
 function formatWarehouseSystemDateLabel(value?: string | null) {
@@ -602,10 +524,6 @@ async function callWarehouseDeductFifoForWorkspace(
 
 const TERMINAL_SCALEV_ORDER_STATUSES = new Set(['shipped', 'completed']);
 const RETURNED_SCALEV_ORDER_STATUSES = new Set(['returned', 'rts', 'shipped_rts']);
-const WAREHOUSE_GO_LIVE_BASELINE_DATE = '2026-04-21';
-const WAREHOUSE_GO_LIVE_BASELINE_LABEL = '21 Apr 2026';
-const WAREHOUSE_GO_LIVE_NOT_BEFORE_LABEL = '21 Apr 2026 14:00 WIB';
-const WAREHOUSE_GO_LIVE_NOT_BEFORE_AT = new Date('2026-04-21T14:00:00+07:00').toISOString();
 const QUANTITY_EPSILON = 0.000001;
 
 function isTerminalScalevOrderStatus(status?: string | null) {
@@ -618,65 +536,6 @@ function isReturnedScalevOrderStatus(status?: string | null) {
 
 function getScalevOrderWarehouseEffectiveAt(order?: Pick<ScalevOrderWarehouseSnapshot, 'shipped_time' | 'completed_time'> | null) {
   return order?.shipped_time || order?.completed_time || null;
-}
-
-function formatJakartaDateValue(value: string) {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return null;
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(parsed);
-  const byType = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  if (!byType.year || !byType.month || !byType.day) return null;
-  return `${byType.year}-${byType.month}-${byType.day}`;
-}
-
-async function loadWarehouseGoLiveAt(
-  svc: ReturnType<typeof createServiceSupabase>,
-  requestedWorkspaceId: string,
-) {
-  const workspaceId = requireExplicitWorkspaceId(requestedWorkspaceId, 'Warehouse go-live');
-  const { data: workspace, error: workspaceError } = await svc
-    .from('workspaces')
-    .select('settings')
-    .eq('id', workspaceId)
-    .maybeSingle();
-  if (workspaceError) throw workspaceError;
-
-  const configuredGoLiveAt = String(
-    (workspace?.settings as any)?.warehouse_go_live_at || '',
-  ).trim();
-  if (configuredGoLiveAt) {
-    const parsed = new Date(configuredGoLiveAt);
-    if (Number.isNaN(parsed.getTime())) {
-      throw new Error('Konfigurasi tanggal go-live warehouse tidak valid.');
-    }
-    return parsed.toISOString();
-  }
-
-  const { data, error } = await svc
-    .from('warehouse_stock_opname_sessions')
-    .select('completed_at')
-    .eq('workspace_id', workspaceId)
-    .eq('status', 'completed')
-    .eq('opname_date', WAREHOUSE_GO_LIVE_BASELINE_DATE)
-    .not('completed_at', 'is', null)
-    .order('completed_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (error) throw error;
-  if (!data?.completed_at) return null;
-  const approvedAt = new Date(data.completed_at);
-  const notBeforeAt = new Date(WAREHOUSE_GO_LIVE_NOT_BEFORE_AT);
-  if (Number.isNaN(approvedAt.getTime()) || Number.isNaN(notBeforeAt.getTime())) {
-    return data.completed_at;
-  }
-  return approvedAt.getTime() > notBeforeAt.getTime()
-    ? approvedAt.toISOString()
-    : notBeforeAt.toISOString();
 }
 
 async function loadWarehouseReconcileMode(
@@ -723,80 +582,6 @@ function isScalevOrderOnOrAfterWarehouseGoLive(
   return !isScalevOrderBeforeWarehouseGoLive(order, goLiveAt);
 }
 
-export async function getWarehouseGoLiveState() {
-  const { workspaceId } = await requireWarehouseAccess('Warehouse');
-  const svc = createServiceSupabase();
-  const goLiveAt = await loadWarehouseGoLiveAt(svc, workspaceId);
-  const { data: workspace, error } = await svc
-    .from('workspaces')
-    .select('settings')
-    .eq('id', workspaceId)
-    .maybeSingle();
-  if (error) throw error;
-  const configuredBaseline = String(
-    (workspace?.settings as any)?.warehouse_baseline_date || '',
-  ).trim();
-  const baselineDate = configuredBaseline || WAREHOUSE_GO_LIVE_BASELINE_DATE;
-  const baselineDateValue = new Date(`${baselineDate}T00:00:00+07:00`);
-  const baselineLabel = Number.isNaN(baselineDateValue.getTime())
-    ? baselineDate
-    : baselineDateValue.toLocaleDateString('id-ID', {
-        timeZone: 'Asia/Jakarta',
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-      });
-  const notBeforeLabel = goLiveAt
-    ? new Date(goLiveAt).toLocaleString('id-ID', {
-        timeZone: 'Asia/Jakarta',
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : WAREHOUSE_GO_LIVE_NOT_BEFORE_LABEL;
-  return {
-    baselineDate,
-    baselineLabel,
-    notBeforeLabel,
-    goLiveAt,
-  };
-}
-
-function isWarehouseGoLiveActive(goLiveAt: string | null, now: Date = new Date()) {
-  if (!goLiveAt) return false;
-  const parsed = new Date(goLiveAt);
-  if (Number.isNaN(parsed.getTime())) return false;
-  return now.getTime() >= parsed.getTime();
-}
-
-function getWarehouseGoLiveDateValue(goLiveAt: string | null) {
-  return formatJakartaDateValue(goLiveAt || '') || WAREHOUSE_GO_LIVE_BASELINE_DATE;
-}
-
-function isDateBeforeWarehouseGoLive(date: string, goLiveAt: string | null) {
-  return date < getWarehouseGoLiveDateValue(goLiveAt);
-}
-
-function isWarehouseGoLiveDate(date: string, goLiveAt: string | null) {
-  return date === getWarehouseGoLiveDateValue(goLiveAt);
-}
-
-function shouldHidePreGoLiveSystemLedgerRow(
-  row: Pick<WarehouseLedgerRow, 'reference_type' | 'created_at'>,
-  goLiveAt: string | null,
-) {
-  const referenceType = String(row.reference_type || '').toLowerCase();
-  if (referenceType !== 'scalev_order' && referenceType !== 'rts') return false;
-  if (!goLiveAt) return true;
-
-  const createdAt = new Date(row.created_at || '');
-  const goLiveParsed = new Date(goLiveAt);
-  if (Number.isNaN(createdAt.getTime()) || Number.isNaN(goLiveParsed.getTime())) return false;
-  return createdAt.getTime() < goLiveParsed.getTime();
-}
-
 function quantitiesEqual(a: number, b: number) {
   return Math.abs(a - b) <= QUANTITY_EPSILON;
 }
@@ -809,19 +594,6 @@ function mapsEqualWithTolerance(a: Map<number, number>, b: Map<number, number>) 
     if (!quantitiesEqual(left, right)) return false;
   }
   return true;
-}
-
-const normalizeAuditArray = normalizeWarehouseActivityLogArray;
-const areAuditValuesEqual = areWarehouseActivityLogValuesEqual;
-const getAuditChangedFields = getWarehouseActivityLogChangedFields;
-
-function formatAuditWarehouseProductLabel(product: any) {
-  if (!product?.id) return null;
-  return `${product.name} [${product.warehouse || '-'}-${product.entity || '-'}]`;
-}
-
-function normalizeBusinessTargetWarehouse(value: string | null | undefined) {
-  return value || 'BTN';
 }
 
 type WarehouseBusinessTargetLike = {
@@ -3161,47 +2933,6 @@ async function fetchOutstandingLedgerByOrderProduct(
   return outstandingByOrder;
 }
 
-async function fetchDailyMovementRows(
-  svc: ReturnType<typeof createServiceSupabase>,
-  date: string,
-  options?: {
-    fromInclusive?: string | null;
-    toExclusive?: string | null;
-    workspaceId?: string | null;
-  },
-) {
-  const dayStart = options?.fromInclusive || `${date}T00:00:00+07:00`;
-  const dayEnd = options?.toExclusive || `${date}T23:59:59.999+07:00`;
-  const rows: any[] = [];
-  let offset = 0;
-
-  while (true) {
-    const { data, error } = await svc
-      .from('warehouse_stock_ledger')
-      .select(`
-        warehouse_product_id,
-        movement_type,
-        quantity,
-        warehouse_products!inner(name, category, entity)
-      `)
-      .eq(
-        'workspace_id',
-        requireExplicitWorkspaceId(options?.workspaceId, 'Daily warehouse movement'),
-      )
-      .gte('created_at', dayStart)
-      .lt('created_at', dayEnd)
-      .range(offset, offset + 999);
-
-    if (error) throw error;
-    if (!data || data.length === 0) break;
-    rows.push(...data);
-    if (data.length < 1000) break;
-    offset += 1000;
-  }
-
-  return rows;
-}
-
 function normalizeWarehouseOrderLines(input: any): ScalevOrderLineForWarehouse[] {
   let raw = input;
   if (typeof raw === 'string') {
@@ -4734,656 +4465,6 @@ export async function createBatch(
   return createBatchInternal(workspaceId, productId, batchCode, expiredDate, initialQty, notes);
 }
 
-// ============================================================
-// QUERIES
-// ============================================================
-
-export async function getProductsFull(filters?: {
-  category?: string;
-  entity?: string;
-  warehouse?: string;
-  brand_id?: number;
-  includeInactive?: boolean;
-}) {
-  const { workspaceId } = await requireAnyWarehouseSettingsPermission(['whs:products', 'whs:warehouses'], 'Master Produk Gudang');
-  const svc = createServiceSupabase();
-  let query = svc
-    .from('warehouse_products')
-    .select('*, brands(id, name), warehouse_vendors(id, name)')
-    .eq('owner_workspace_id', workspaceId);
-
-  if (filters?.category) query = query.eq('category', filters.category);
-  if (filters?.entity) query = query.eq('entity', filters.entity);
-  if (filters?.warehouse) query = query.eq('warehouse', filters.warehouse);
-  if (filters?.brand_id) query = query.eq('brand_id', filters.brand_id);
-  if (!filters?.includeInactive) query = query.eq('is_active', true);
-
-  const { data, error } = await query.order('entity').order('category').order('name');
-  if (error) throw error;
-  return data || [];
-}
-
-export async function createProduct(product: {
-  name: string; sku?: string | null; category: string; unit: string; entity: string; warehouse: string;
-  price_list?: number; hpp?: number; vendor_id?: number | null; brand_id?: number;
-  reorder_threshold?: number; scalev_product_names?: string[];
-}) {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:products', 'Master Produk Gudang');
-  const svc = createServiceSupabase();
-  const { data, error } = await svc
-    .from('warehouse_products')
-    .insert({ ...product, owner_workspace_id: workspaceId, is_active: true })
-    .select()
-    .single();
-  if (error) throw error;
-
-  await recordWarehouseActivityLog({
-    scope: 'warehouse_product_config',
-    action: 'create',
-    screen: 'Master Produk Gudang',
-    summary: `Membuat produk ${data.name}`,
-    targetType: 'warehouse_product',
-    targetId: String(data.id),
-    targetLabel: `${data.name} [${data.warehouse || '-'}-${data.entity || '-'}]`,
-    changedFields: [
-      'name',
-      'sku',
-      'category',
-      'unit',
-      'entity',
-      'warehouse',
-      'price_list',
-      'hpp',
-      'vendor_id',
-      'brand_id',
-      'reorder_threshold',
-      'scalev_product_names',
-      'is_active',
-    ],
-    beforeState: {},
-    afterState: {
-      id: Number(data.id),
-      name: data.name,
-      sku: data.sku || null,
-      category: data.category || null,
-      unit: data.unit || null,
-      entity: data.entity || null,
-      warehouse: data.warehouse || null,
-      price_list: data.price_list ?? null,
-      hpp: data.hpp ?? null,
-      vendor_id: data.vendor_id ?? null,
-      brand_id: data.brand_id ?? null,
-      reorder_threshold: data.reorder_threshold ?? null,
-      scalev_product_names: normalizeAuditArray(data.scalev_product_names),
-      is_active: Boolean(data.is_active),
-    },
-    context: {},
-  });
-
-  return data;
-}
-
-export async function updateProduct(id: number, updates: Record<string, any>) {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:products', 'Master Produk Gudang');
-  const svc = createServiceSupabase();
-  const { data: beforeRow, error: beforeError } = await svc
-    .from('warehouse_products')
-    .select('id, name, sku, category, unit, entity, warehouse, price_list, hpp, vendor_id, brand_id, reorder_threshold, scalev_product_names, is_active')
-    .eq('id', id)
-    .eq('owner_workspace_id', workspaceId)
-    .maybeSingle();
-  if (beforeError) throw beforeError;
-  if (!beforeRow) throw new Error('Produk gudang tidak ditemukan.');
-
-  const { error } = await svc
-    .from('warehouse_products')
-    .update(updates)
-    .eq('id', id)
-    .eq('owner_workspace_id', workspaceId);
-  if (error) throw error;
-
-  const { data: afterRow, error: afterError } = await svc
-    .from('warehouse_products')
-    .select('id, name, sku, category, unit, entity, warehouse, price_list, hpp, vendor_id, brand_id, reorder_threshold, scalev_product_names, is_active')
-    .eq('id', id)
-    .eq('owner_workspace_id', workspaceId)
-    .maybeSingle();
-  if (afterError) throw afterError;
-  if (!afterRow) return;
-
-  const beforeState = {
-    name: beforeRow.name,
-    sku: beforeRow.sku || null,
-    category: beforeRow.category || null,
-    unit: beforeRow.unit || null,
-    entity: beforeRow.entity || null,
-    warehouse: beforeRow.warehouse || null,
-    price_list: beforeRow.price_list ?? null,
-    hpp: beforeRow.hpp ?? null,
-    vendor_id: beforeRow.vendor_id ?? null,
-    brand_id: beforeRow.brand_id ?? null,
-    reorder_threshold: beforeRow.reorder_threshold ?? null,
-    scalev_product_names: normalizeAuditArray(beforeRow.scalev_product_names),
-    is_active: Boolean(beforeRow.is_active),
-  };
-  const afterState = {
-    name: afterRow.name,
-    sku: afterRow.sku || null,
-    category: afterRow.category || null,
-    unit: afterRow.unit || null,
-    entity: afterRow.entity || null,
-    warehouse: afterRow.warehouse || null,
-    price_list: afterRow.price_list ?? null,
-    hpp: afterRow.hpp ?? null,
-    vendor_id: afterRow.vendor_id ?? null,
-    brand_id: afterRow.brand_id ?? null,
-    reorder_threshold: afterRow.reorder_threshold ?? null,
-    scalev_product_names: normalizeAuditArray(afterRow.scalev_product_names),
-    is_active: Boolean(afterRow.is_active),
-  };
-  const changedFields = getAuditChangedFields(beforeState, afterState, [
-    'name',
-    'sku',
-    'category',
-    'unit',
-    'entity',
-    'warehouse',
-    'price_list',
-    'hpp',
-    'vendor_id',
-    'brand_id',
-    'reorder_threshold',
-    'scalev_product_names',
-    'is_active',
-  ]);
-  if (changedFields.length === 0) return;
-
-  await recordWarehouseActivityLog({
-    scope: 'warehouse_product_config',
-    action: 'update',
-    screen: 'Master Produk Gudang',
-    summary: `Memperbarui produk ${afterRow.name}`,
-    targetType: 'warehouse_product',
-    targetId: String(afterRow.id),
-    targetLabel: `${afterRow.name} [${afterRow.warehouse || '-'}-${afterRow.entity || '-'}]`,
-    changedFields,
-    beforeState,
-    afterState,
-    context: {},
-  });
-}
-
-export async function deactivateProduct(id: number) {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:products', 'Master Produk Gudang');
-  const svc = createServiceSupabase();
-  const { data: beforeRow, error: beforeError } = await svc
-    .from('warehouse_products')
-    .select('id, name, category, unit, entity, warehouse, is_active')
-    .eq('id', id)
-    .eq('owner_workspace_id', workspaceId)
-    .maybeSingle();
-  if (beforeError) throw beforeError;
-  if (!beforeRow) throw new Error('Produk gudang tidak ditemukan.');
-
-  const { error } = await svc
-    .from('warehouse_products')
-    .update({ is_active: false })
-    .eq('id', id)
-    .eq('owner_workspace_id', workspaceId);
-  if (error) throw error;
-
-  await recordWarehouseActivityLog({
-    scope: 'warehouse_product_config',
-    action: beforeRow.is_active ? 'deactivate' : 'update',
-    screen: 'Master Produk Gudang',
-    summary: `Menonaktifkan produk ${beforeRow.name}`,
-    targetType: 'warehouse_product',
-    targetId: String(beforeRow.id),
-    targetLabel: `${beforeRow.name} [${beforeRow.warehouse || '-'}-${beforeRow.entity || '-'}]`,
-    changedFields: ['is_active'],
-    beforeState: {
-      is_active: Boolean(beforeRow.is_active),
-      name: beforeRow.name,
-      category: beforeRow.category || null,
-      unit: beforeRow.unit || null,
-      entity: beforeRow.entity || null,
-      warehouse: beforeRow.warehouse || null,
-    },
-    afterState: {
-      is_active: false,
-      name: beforeRow.name,
-      category: beforeRow.category || null,
-      unit: beforeRow.unit || null,
-      entity: beforeRow.entity || null,
-      warehouse: beforeRow.warehouse || null,
-    },
-    context: {},
-  });
-}
-
-export async function getProducts(filters?: {
-  category?: string;
-  entity?: string;
-  warehouse?: string;
-  activeOnly?: boolean;
-}) {
-  const { workspaceId } = await requireWarehouseReadForSharedProducts('Produk Gudang');
-  const svc = createServiceSupabase();
-  let query = svc
-    .from('warehouse_products')
-    .select('*')
-    .eq('owner_workspace_id', workspaceId);
-
-  if (filters?.category) query = query.eq('category', filters.category);
-  if (filters?.entity) query = query.eq('entity', filters.entity);
-  if (filters?.warehouse) query = query.eq('warehouse', filters.warehouse);
-  if (filters?.activeOnly !== false) query = query.eq('is_active', true);
-
-  const { data, error } = await query.order('category').order('name');
-  if (error) throw error;
-  return data || [];
-}
-
-export async function getStockBalance(productId?: number) {
-  const { workspaceId } = await requireWarehouseAccess('Saldo Stock');
-  const svc = createServiceSupabase();
-  let query = svc.from('v_warehouse_stock_balance').select('*').eq('workspace_id', workspaceId);
-  if (productId) query = query.eq('product_id', productId);
-  const { data, error } = await query.order('category').order('product_name');
-  if (error) throw error;
-  return data || [];
-}
-
-export async function getWipEventHistory(limit: number = 100) {
-  const { workspaceId } = await requireWarehouseAccess('Work in Process');
-  const svc = createServiceSupabase();
-
-  const { data: products, error: productError } = await svc
-    .from('warehouse_products')
-    .select('id, name, category, entity, warehouse, unit')
-    .eq('owner_workspace_id', workspaceId)
-    .in('category', ['wip', 'wip_material'])
-    .eq('is_active', true)
-    .order('category')
-    .order('name');
-  if (productError) throw productError;
-
-  const productRows = products || [];
-  const productIds = productRows.map((row: any) => Number(row.id)).filter(Boolean);
-  if (productIds.length === 0) return [];
-
-  const ledgerSelect = `
-    id,
-    warehouse_product_id,
-    movement_type,
-    quantity,
-    reference_type,
-    reference_id,
-    notes,
-    created_by,
-    created_at,
-    warehouse_products!inner(id, name, category, entity, warehouse, unit),
-    warehouse_batches(batch_code),
-    profiles:created_by(full_name, email)
-  `;
-
-  const [wipRowsResult, conversionRowsResult] = await Promise.all([
-    svc
-      .from('warehouse_stock_ledger')
-      .select(ledgerSelect)
-      .eq('workspace_id', workspaceId)
-      .in('warehouse_product_id', productIds)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .limit(Math.max(limit * 20, 500)),
-    svc
-      .from('warehouse_stock_ledger')
-      .select(ledgerSelect)
-      .eq('workspace_id', workspaceId)
-      .like('reference_id', 'conv-%')
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .limit(Math.max(limit * 20, 500)),
-  ]);
-
-  if (wipRowsResult.error) throw wipRowsResult.error;
-  if (conversionRowsResult.error) throw conversionRowsResult.error;
-
-  const dedupedRows = new Map<number, any>();
-  [...(wipRowsResult.data || []), ...(conversionRowsResult.data || [])].forEach((row: any) => {
-    dedupedRows.set(Number(row.id), row);
-  });
-
-  const rows = Array.from(dedupedRows.values()).sort((a: any, b: any) => {
-    const timeDiff = new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
-    if (timeDiff !== 0) return timeDiff;
-    return Number(b.id || 0) - Number(a.id || 0);
-  });
-
-  const events = new Map<string, any>();
-  for (const row of rows) {
-    const referenceId = String(row.reference_id || '');
-    const isConversionEvent = referenceId.startsWith('conv-');
-    const key = isConversionEvent ? `conversion:${referenceId}` : `ledger:${row.id}`;
-
-    if (!events.has(key)) {
-      events.set(key, {
-        event_key: key,
-        reference_id: row.reference_id || null,
-        reference_type: row.reference_type || null,
-        event_kind: isConversionEvent ? 'conversion' : 'single',
-        rows: [],
-      });
-    }
-
-    events.get(key).rows.push(row);
-  }
-
-  const movementLabelMap: Record<string, string> = {
-    IN: 'Masuk',
-    OUT: 'Keluar',
-    ADJUST: 'Adjust',
-    TRANSFER_IN: 'Transfer In',
-    TRANSFER_OUT: 'Transfer Out',
-    DISPOSE: 'Dispose',
-  };
-
-  return Array.from(events.values())
-    .map((event) => {
-      const eventRows = [...event.rows].sort((a: any, b: any) => {
-        const timeDiff = new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
-        if (timeDiff !== 0) return timeDiff;
-        return Number(b.id || 0) - Number(a.id || 0);
-      });
-
-      const latestRow = eventRows[0];
-      const actorName = latestRow?.profiles?.full_name || latestRow?.profiles?.email || (latestRow?.created_by ? '...' : null);
-      const locations = Array.from(new Set(
-        eventRows.map((row: any) => row.warehouse_products ? `${row.warehouse_products.warehouse} - ${row.warehouse_products.entity}` : '')
-          .filter(Boolean),
-      ));
-
-      if (event.event_kind === 'conversion') {
-        const targetRows = eventRows.filter((row: any) => Number(row.quantity || 0) > 0);
-        const sourceRows = eventRows.filter((row: any) => Number(row.quantity || 0) < 0);
-        const anchorRows = (targetRows.length > 0 ? targetRows : eventRows).slice().sort((a: any, b: any) => {
-          const timeDiff = new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
-          if (timeDiff !== 0) return timeDiff;
-          return Number(a.id || 0) - Number(b.id || 0);
-        });
-        const anchorRow = anchorRows[0] || latestRow;
-        const targetNames = Array.from(new Set(targetRows.map((row: any) => row.warehouse_products?.name).filter(Boolean)));
-        const sourceSummary = sourceRows
-          .map((row: any) => `${row.warehouse_products?.name || '-'} (${Math.abs(Number(row.quantity || 0)).toLocaleString('id-ID')})`)
-          .join(', ');
-        const targetQty = targetRows.reduce((sum: number, row: any) => sum + Number(row.quantity || 0), 0);
-        const note = targetRows.find((row: any) => row.notes)?.notes || latestRow?.notes || null;
-        const sourceLines = sourceRows.map((row: any) => ({
-          id: Number(row.id),
-          product_name: row.warehouse_products?.name || '-',
-          quantity: Math.abs(Number(row.quantity || 0)),
-          batch_code: row.warehouse_batches?.batch_code || null,
-          note: row.notes || null,
-        }));
-        const targetLines = targetRows.map((row: any) => ({
-          id: Number(row.id),
-          product_name: row.warehouse_products?.name || '-',
-          quantity: Number(row.quantity || 0),
-          batch_code: row.warehouse_batches?.batch_code || null,
-          note: row.notes || null,
-        }));
-
-        return {
-          event_key: event.event_key,
-          event_at: anchorRow?.created_at || latestRow?.created_at || null,
-          event_label: 'Konversi',
-          event_kind: 'conversion',
-          item_label: targetNames.join(', ') || 'Konversi',
-          component_summary: sourceSummary || '-',
-          warehouse_label: locations.join(', ') || '-',
-          quantity: targetQty || null,
-          actor_name: actorName,
-          note,
-          reference_id: event.reference_id,
-          reference_type: event.reference_type,
-          row_count: eventRows.length,
-          source_lines: sourceLines,
-          target_lines: targetLines,
-        };
-      }
-
-      const movementType = String(latestRow?.movement_type || '');
-      return {
-        event_key: event.event_key,
-        event_at: latestRow?.created_at || null,
-        event_label: movementLabelMap[movementType] || movementType || 'Aktivitas',
-        event_kind: movementType.toLowerCase() || 'single',
-        item_label: latestRow?.warehouse_products?.name || '-',
-        component_summary: latestRow?.warehouse_batches?.batch_code ? `Batch ${latestRow.warehouse_batches.batch_code}` : '-',
-        warehouse_label: locations.join(', ') || '-',
-        quantity: latestRow?.quantity == null ? null : Number(latestRow.quantity),
-        actor_name: actorName,
-        note: latestRow?.notes || null,
-        reference_id: event.reference_id,
-        reference_type: event.reference_type,
-        row_count: 1,
-        source_lines: [],
-        target_lines: [],
-      };
-    })
-    .sort((a, b) => new Date(b.event_at || 0).getTime() - new Date(a.event_at || 0).getTime())
-    .slice(0, Math.max(Number(limit || 100), 1));
-}
-
-export async function getStockByBatch(productId?: number) {
-  const { workspaceId } = await requireWarehouseAccess('Batch & Expiry');
-  const svc = createServiceSupabase();
-  let query = svc.from('v_warehouse_batch_stock').select('*').eq('workspace_id', workspaceId);
-  if (productId) query = query.eq('product_id', productId);
-  const { data, error } = await query.order('expired_date', { ascending: true, nullsFirst: false });
-  if (error) throw error;
-  return data || [];
-}
-
-export async function getLedgerHistory(filters?: {
-  productId?: number;
-  movementType?: MovementType;
-  dateFrom?: string;
-  dateTo?: string;
-  limit?: number;
-  shipmentGoLiveAt?: string | null;
-}) {
-  const { workspaceId } = await requireWarehouseAccess('Movement Log');
-  const svc = createServiceSupabase();
-  const selectClause = `
-    id,
-    warehouse_product_id,
-    batch_id,
-    movement_type,
-    quantity,
-    running_balance,
-    reference_type,
-    reference_id,
-    notes,
-    created_by,
-    created_at,
-    warehouse_products!inner(name, category, entity),
-    warehouse_batches(batch_code, expired_date),
-    profiles:created_by(full_name, email)
-  `;
-  const rows: any[] = [];
-  const requestedLimit = Math.max(1, Number(filters?.limit || 100));
-  const pageSize = Math.min(requestedLimit, 1000);
-  let offset = 0;
-
-  while (rows.length < requestedLimit) {
-    let query = svc
-      .from('warehouse_stock_ledger')
-      .select(selectClause)
-      .eq('workspace_id', workspaceId);
-
-    if (filters?.productId) query = query.eq('warehouse_product_id', filters.productId);
-    if (filters?.movementType) query = query.eq('movement_type', filters.movementType);
-    if (filters?.dateFrom) query = query.gte('created_at', filters.dateFrom);
-    if (filters?.dateTo) query = query.lte('created_at', filters.dateTo);
-
-    const upper = offset + Math.min(pageSize, requestedLimit - rows.length) - 1;
-    const { data, error } = await query
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .range(offset, upper);
-    if (error) throw error;
-
-    const page = data || [];
-    rows.push(
-      ...page.filter((row: any) => !shouldHidePreGoLiveSystemLedgerRow(row, filters?.shipmentGoLiveAt ?? null)),
-    );
-    if (page.length < (upper - offset + 1)) break;
-    offset += page.length;
-  }
-
-  const scalevOrderIds = Array.from(new Set(
-    rows
-      .filter((row: any) => row.reference_type === 'scalev_order' && row.reference_id)
-      .map((row: any) => String(row.reference_id)),
-  ));
-  const orderDateByOrderId = new Map<string, string | null>();
-
-  for (let i = 0; i < scalevOrderIds.length; i += 200) {
-    const chunk = scalevOrderIds.slice(i, i + 200);
-    const { data: orders, error: ordersError } = await svc
-      .from('scalev_orders')
-      .select('order_id, shipped_time, completed_time')
-      .eq('workspace_id', workspaceId)
-      .in('order_id', chunk);
-    if (ordersError) throw ordersError;
-
-    for (const order of orders || []) {
-      orderDateByOrderId.set(order.order_id, order.shipped_time || order.completed_time || null);
-    }
-  }
-
-  return rows.map((row: any) => ({
-    ...row,
-    scalev_order_effective_date: row.reference_type === 'scalev_order'
-      ? orderDateByOrderId.get(String(row.reference_id || '')) || null
-      : null,
-  }));
-}
-
-export async function getLedgerQuantitySum(filters: {
-  productId: number;
-  beforeDateExclusive?: string;
-  dateFrom?: string;
-  dateTo?: string;
-  shipmentGoLiveAt?: string | null;
-}) {
-  const { workspaceId } = await requireWarehouseAccess('Movement Log');
-  const svc = createServiceSupabase();
-  const pageSize = 1000;
-  let offset = 0;
-  let total = 0;
-
-  while (true) {
-    let query = svc
-      .from('warehouse_stock_ledger')
-      .select('quantity, reference_type, created_at')
-      .eq('workspace_id', workspaceId)
-      .eq('warehouse_product_id', filters.productId);
-
-    if (filters.beforeDateExclusive) query = query.lt('created_at', filters.beforeDateExclusive);
-    if (filters.dateFrom) query = query.gte('created_at', filters.dateFrom);
-    if (filters.dateTo) query = query.lte('created_at', filters.dateTo);
-
-    const { data, error } = await query
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .range(offset, offset + pageSize - 1);
-    if (error) throw error;
-
-    const rawPage = data || [];
-    const page = rawPage.filter((row: any) => !shouldHidePreGoLiveSystemLedgerRow(row, filters.shipmentGoLiveAt ?? null));
-    total += page.reduce((sum, row: any) => sum + Number(row.quantity || 0), 0);
-    if (rawPage.length < pageSize) break;
-    offset += rawPage.length;
-  }
-
-  return total;
-}
-
-export async function getDailyMovementSummary(date: string) {
-  const { workspaceId } = await requireWarehouseAccess('Daily Summary');
-  const svc = createServiceSupabase();
-  const goLiveAt = await loadWarehouseGoLiveAt(svc, workspaceId);
-  const isGoLiveDay = isWarehouseGoLiveActive(goLiveAt) && isWarehouseGoLiveDate(date, goLiveAt);
-
-  const data = await fetchDailyMovementRows(
-    svc,
-    date,
-    {
-      workspaceId,
-      fromInclusive: isGoLiveDay ? goLiveAt : undefined,
-    },
-  );
-  if (!data || data.length === 0) return [];
-
-  // Aggregate by product
-  const byProduct = new Map<number, {
-    product_name: string; category: string; entity: string;
-    total_in: number; total_out: number; total_adjust: number;
-  }>();
-
-  for (const r of data) {
-    const pid = r.warehouse_product_id;
-    if (!byProduct.has(pid)) {
-      const wp = r.warehouse_products as any;
-      byProduct.set(pid, {
-        product_name: wp?.name || '-',
-        category: wp?.category || '-',
-        entity: wp?.entity || '-',
-        total_in: 0, total_out: 0, total_adjust: 0,
-      });
-    }
-    const row = byProduct.get(pid)!;
-    const qty = Number(r.quantity);
-    if (r.movement_type === 'IN' || r.movement_type === 'TRANSFER_IN') {
-      row.total_in += qty;
-    } else if (r.movement_type === 'OUT' || r.movement_type === 'TRANSFER_OUT' || r.movement_type === 'DISPOSE') {
-      row.total_out += qty;
-    } else if (r.movement_type === 'ADJUST') {
-      row.total_adjust += qty;
-    }
-  }
-
-  return Array.from(byProduct.entries()).map(([id, v]) => ({
-    product_id: id,
-    ...v,
-    net_change: v.total_in + v.total_out + v.total_adjust,
-  })).sort((a, b) => a.entity.localeCompare(b.entity) || a.product_name.localeCompare(b.product_name));
-}
-
-export async function getBatches(productId: number, options?: { includeInactive?: boolean }) {
-  const { workspaceId } = await requireWarehouseAccess('Batch Stock');
-  const svc = createServiceSupabase();
-  await assertWarehouseProductOwnership(svc, workspaceId, productId);
-  let query = svc
-    .from('warehouse_batches')
-    .select('*')
-    .eq('workspace_id', workspaceId)
-    .eq('warehouse_product_id', productId);
-
-  if (!options?.includeInactive) {
-    query = query.eq('is_active', true);
-  }
-
-  const { data, error } = await query
-    .order('is_active', { ascending: false })
-    .order('expired_date', { ascending: true, nullsFirst: false })
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-  return data || [];
-}
-
 export async function getWarehouseRTSReturnTargets(sourceProductId: number) {
   const { workspaceId } = await requireWarehouseAccess('Verifikasi RTS');
   const svc = createServiceSupabase();
@@ -6487,555 +5568,6 @@ export async function repairPreGoLiveWrongAttributionOrder(orderId: string, scal
   };
 }
 
-// ============================================================
-// SCALEV PRODUCT MAPPING
-// ============================================================
-
-export async function getScalevMappings(filter?: 'all' | 'mapped' | 'unmapped' | 'ignored') {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:mapping', 'Mapping Scalev');
-  const svc = createServiceSupabase();
-  let query = svc
-    .from('warehouse_scalev_mapping')
-    .select(`
-      *,
-      warehouse_products(id, name, category, entity, warehouse)
-    `)
-    .eq('workspace_id', workspaceId);
-
-  if (filter === 'mapped') query = query.not('warehouse_product_id', 'is', null).eq('is_ignored', false);
-  if (filter === 'unmapped') query = query.is('warehouse_product_id', null).eq('is_ignored', false);
-  if (filter === 'ignored') query = query.eq('is_ignored', true);
-
-  const { data, error } = await query.order('scalev_product_name');
-  if (error) throw error;
-
-  return (data || []).map(r => ({
-    ...r,
-    frequency: 0, // Frequency loaded separately via getScalevFrequencies()
-  }));
-}
-
-export async function getScalevFrequencies(): Promise<Record<string, number>> {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:mapping', 'Mapping Scalev');
-  const svc = createServiceSupabase();
-  try {
-    const { data } = await svc.rpc('warehouse_scalev_mapping_frequencies', {
-      p_workspace_id: workspaceId,
-    });
-    const map: Record<string, number> = {};
-    if (data) for (const r of data) map[r.product_name] = r.cnt;
-    return map;
-  } catch {
-    return {};
-  }
-}
-
-export async function getScalevPriceTiers(): Promise<Record<string, { price: number; count: number }[]>> {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:mapping', 'Mapping Scalev');
-  const svc = createServiceSupabase();
-  try {
-    const { data } = await svc.rpc('warehouse_scalev_price_tiers', {
-      p_workspace_id: workspaceId,
-    });
-    const map: Record<string, { price: number; count: number }[]> = {};
-    if (data) {
-      for (const r of data) {
-        if (!map[r.product_name]) map[r.product_name] = [];
-        map[r.product_name].push({ price: r.price_tier, count: r.cnt });
-      }
-    }
-    return map;
-  } catch {
-    return {};
-  }
-}
-
-export async function updateScalevMapping(
-  id: number,
-  warehouseProductId: number | null,
-  multiplier?: number,
-  isIgnored?: boolean,
-  notes?: string,
-) {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:mapping', 'Mapping Scalev');
-  const svc = createServiceSupabase();
-  if (warehouseProductId !== undefined && warehouseProductId !== null) {
-    await assertWarehouseProductOwnership(svc, workspaceId, warehouseProductId);
-  }
-  const { data: beforeRow, error: beforeError } = await svc
-    .from('warehouse_scalev_mapping')
-    .select(`
-      id,
-      scalev_product_name,
-      warehouse_product_id,
-      deduct_qty_multiplier,
-      is_ignored,
-      notes,
-      warehouse_products(id, name, entity, warehouse, category)
-    `)
-    .eq('id', id)
-    .eq('workspace_id', workspaceId)
-    .maybeSingle();
-  if (beforeError) throw beforeError;
-  if (!beforeRow) throw new Error('Mapping Scalev tidak ditemukan.');
-
-  const update: Record<string, any> = {};
-  if (warehouseProductId !== undefined) update.warehouse_product_id = warehouseProductId;
-  if (multiplier !== undefined) update.deduct_qty_multiplier = multiplier;
-  if (isIgnored !== undefined) update.is_ignored = isIgnored;
-  if (notes !== undefined) update.notes = notes;
-
-  const { error } = await svc
-    .from('warehouse_scalev_mapping')
-    .update(update)
-    .eq('id', id)
-    .eq('workspace_id', workspaceId);
-  if (error) throw error;
-
-  const { data: afterRow, error: afterError } = await svc
-    .from('warehouse_scalev_mapping')
-    .select(`
-      id,
-      scalev_product_name,
-      warehouse_product_id,
-      deduct_qty_multiplier,
-      is_ignored,
-      notes,
-      warehouse_products(id, name, entity, warehouse, category)
-    `)
-    .eq('id', id)
-    .eq('workspace_id', workspaceId)
-    .maybeSingle();
-  if (afterError) throw afterError;
-  if (!afterRow) return;
-
-  const beforeState = {
-    scalev_product_name: beforeRow.scalev_product_name,
-    warehouse_product_id: beforeRow.warehouse_product_id,
-    warehouse_product_label: formatAuditWarehouseProductLabel(beforeRow.warehouse_products),
-    deduct_qty_multiplier: beforeRow.deduct_qty_multiplier,
-    is_ignored: Boolean(beforeRow.is_ignored),
-    notes: beforeRow.notes || null,
-  };
-  const afterState = {
-    scalev_product_name: afterRow.scalev_product_name,
-    warehouse_product_id: afterRow.warehouse_product_id,
-    warehouse_product_label: formatAuditWarehouseProductLabel(afterRow.warehouse_products),
-    deduct_qty_multiplier: afterRow.deduct_qty_multiplier,
-    is_ignored: Boolean(afterRow.is_ignored),
-    notes: afterRow.notes || null,
-  };
-  const changedFields = getAuditChangedFields(beforeState, afterState, [
-    'warehouse_product_id',
-    'deduct_qty_multiplier',
-    'is_ignored',
-    'notes',
-  ]);
-
-  if (changedFields.length === 0) return;
-
-  let action = 'update';
-  let summary = `Memperbarui mapping ${afterRow.scalev_product_name}`;
-
-  if (!beforeState.is_ignored && afterState.is_ignored) {
-    action = 'ignore';
-    summary = `Meng-ignore ${afterRow.scalev_product_name}`;
-  } else if (beforeState.is_ignored && !afterState.is_ignored) {
-    action = 'unignore';
-    summary = `Membuka ignore ${afterRow.scalev_product_name}`;
-  } else if (!beforeState.warehouse_product_id && afterState.warehouse_product_id) {
-    action = 'map';
-    summary = `Memetakan ${afterRow.scalev_product_name} ke ${afterState.warehouse_product_label}`;
-  } else if (beforeState.warehouse_product_id && !afterState.warehouse_product_id) {
-    action = 'unmap';
-    summary = `Melepas mapping ${afterRow.scalev_product_name} dari ${beforeState.warehouse_product_label}`;
-  } else if (
-    beforeState.warehouse_product_id
-    && afterState.warehouse_product_id
-    && beforeState.warehouse_product_id !== afterState.warehouse_product_id
-  ) {
-    action = 'remap';
-    summary = `Mengubah mapping ${afterRow.scalev_product_name} dari ${beforeState.warehouse_product_label} ke ${afterState.warehouse_product_label}`;
-  } else if (!areAuditValuesEqual(beforeState.deduct_qty_multiplier, afterState.deduct_qty_multiplier)) {
-    action = 'update_multiplier';
-    summary = `Mengubah multiplier ${afterRow.scalev_product_name} menjadi ${afterState.deduct_qty_multiplier}`;
-  } else if (!areAuditValuesEqual(beforeState.notes, afterState.notes)) {
-    action = 'update_notes';
-    summary = `Memperbarui catatan mapping ${afterRow.scalev_product_name}`;
-  }
-
-  await recordWarehouseActivityLog({
-    scope: 'legacy_scalev_mapping',
-    action,
-    screen: 'Mapping Scalev',
-    summary,
-    targetType: 'scalev_product_name',
-    targetId: String(afterRow.id),
-    targetLabel: afterRow.scalev_product_name,
-    changedFields,
-    beforeState,
-    afterState,
-    context: {
-      mapping_id: Number(afterRow.id),
-      warehouse_product_before: beforeState.warehouse_product_label,
-      warehouse_product_after: afterState.warehouse_product_label,
-    },
-  });
-}
-
-export async function syncScalevProductNames() {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:mapping', 'Mapping Scalev');
-  const svc = createServiceSupabase();
-  // Insert any new product_names not yet in mapping table
-  const { error } = await svc.rpc('warehouse_sync_scalev_names', {
-    p_workspace_id: workspaceId,
-  });
-  if (error) throw error;
-
-  await recordWarehouseActivityLog({
-    scope: 'legacy_scalev_mapping',
-    action: 'sync_names',
-    screen: 'Mapping Scalev',
-    summary: 'Menjalankan sync nama produk Scalev ke mapping legacy',
-    targetType: 'rpc',
-    targetId: 'warehouse_sync_scalev_names',
-    targetLabel: 'warehouse_sync_scalev_names',
-  });
-}
-
-// ============================================================
-// WAREHOUSE BUSINESS MAPPING
-// ============================================================
-
-type WarehouseBusinessMappingAuditRow = {
-  id: number;
-  business_code: string;
-  deduct_entity: string;
-  deduct_warehouse: string | null;
-  is_active: boolean | null;
-  is_primary: boolean | null;
-  notes: string | null;
-};
-
-function normalizeWarehouseBusinessAuditRow(row: Partial<WarehouseBusinessMappingAuditRow> | null | undefined) {
-  return {
-    business_code: row?.business_code || null,
-    deduct_entity: row?.deduct_entity || null,
-    deduct_warehouse: row?.deduct_warehouse || null,
-    is_active: Boolean(row?.is_active),
-    is_primary: Boolean(row?.is_primary),
-    notes: row?.notes || null,
-  };
-}
-
-async function listWarehouseBusinessMappingsForCode(
-  svc: ReturnType<typeof createServiceSupabase>,
-  businessCode: string,
-  workspaceId: string,
-): Promise<WarehouseBusinessMappingAuditRow[]> {
-  const { data, error } = await svc
-    .from('warehouse_business_mapping')
-    .select('id, business_code, deduct_entity, deduct_warehouse, is_active, is_primary, notes')
-    .eq('workspace_id', workspaceId)
-    .eq('business_code', businessCode)
-    .order('is_primary', { ascending: false })
-    .order('is_active', { ascending: false })
-    .order('id', { ascending: true });
-  if (error) throw error;
-  return (data || []) as WarehouseBusinessMappingAuditRow[];
-}
-
-async function ensurePrimaryWarehouseBusinessMapping(
-  svc: ReturnType<typeof createServiceSupabase>,
-  businessCode: string,
-  workspaceId: string,
-  preferredId?: number | null,
-) {
-  const rows = await listWarehouseBusinessMappingsForCode(svc, businessCode, workspaceId);
-  const activeRows = rows.filter((row) => Boolean(row.is_active));
-
-  if (activeRows.length === 0) {
-    const primaryIds = rows.filter((row) => Boolean(row.is_primary)).map((row) => Number(row.id));
-    if (primaryIds.length > 0) {
-      const { error } = await svc
-        .from('warehouse_business_mapping')
-        .update({ is_primary: false })
-        .eq('workspace_id', workspaceId)
-        .in('id', primaryIds);
-      if (error) throw error;
-    }
-    return null;
-  }
-
-  const preferredRow = preferredId
-    ? activeRows.find((row) => Number(row.id) === Number(preferredId)) || null
-    : null;
-  const existingPrimary = activeRows.find((row) => Boolean(row.is_primary)) || null;
-  const desiredPrimary = preferredRow || existingPrimary || activeRows[0];
-
-  const idsToClear = rows
-    .filter((row) => Number(row.id) !== Number(desiredPrimary.id) && Boolean(row.is_primary))
-    .map((row) => Number(row.id));
-  if (idsToClear.length > 0) {
-    const { error } = await svc
-      .from('warehouse_business_mapping')
-      .update({ is_primary: false })
-      .eq('workspace_id', workspaceId)
-      .in('id', idsToClear);
-    if (error) throw error;
-  }
-
-  if (!desiredPrimary.is_primary) {
-    const { error } = await svc
-      .from('warehouse_business_mapping')
-      .update({ is_primary: true })
-      .eq('workspace_id', workspaceId)
-      .eq('id', desiredPrimary.id);
-    if (error) throw error;
-  }
-
-  return desiredPrimary;
-}
-
-export async function getWarehouseBusinessMappings() {
-  const { workspaceId } = await requireDashboardTabAccess('business-settings', 'Mapping Business Warehouse');
-  const svc = createServiceSupabase();
-  const { data, error } = await svc
-    .from('warehouse_business_mapping')
-    .select('*, scalev_webhook_businesses!inner(business_name)')
-    .eq('workspace_id', workspaceId)
-    .order('business_code', { ascending: true })
-    .order('is_primary', { ascending: false })
-    .order('is_active', { ascending: false })
-    .order('id', { ascending: true });
-  if (error) throw error;
-  return data || [];
-}
-
-export async function updateWarehouseBusinessMapping(id: number, field: string, value: any) {
-  const { workspaceId } = await requireDashboardTabAccess('business-settings', 'Mapping Business Warehouse');
-  const svc = createServiceSupabase();
-  const { data: beforeRow, error: beforeError } = await svc
-    .from('warehouse_business_mapping')
-    .select('id, business_code, deduct_entity, deduct_warehouse, is_active, is_primary, notes')
-    .eq('id', id)
-    .eq('workspace_id', workspaceId)
-    .maybeSingle();
-  if (beforeError) throw beforeError;
-  if (!beforeRow) throw new Error('Business mapping tidak ditemukan.');
-
-  const normalizedValue = field === 'deduct_warehouse'
-    ? String(value || 'BTN').trim().toUpperCase() || 'BTN'
-    : field === 'deduct_entity'
-      ? String(value || '').trim().toUpperCase()
-      : value;
-
-  if (field === 'is_primary') {
-    if (normalizedValue) {
-      const existingPrimaryIds = (await listWarehouseBusinessMappingsForCode(svc, beforeRow.business_code, workspaceId))
-        .filter((row) => Number(row.id) !== Number(id) && Boolean(row.is_primary))
-        .map((row) => Number(row.id));
-      if (existingPrimaryIds.length > 0) {
-        const { error } = await svc
-          .from('warehouse_business_mapping')
-          .update({ is_primary: false })
-          .eq('workspace_id', workspaceId)
-          .in('id', existingPrimaryIds);
-        if (error) throw error;
-      }
-      const { error } = await svc
-        .from('warehouse_business_mapping')
-        .update({ is_primary: true, is_active: true })
-        .eq('workspace_id', workspaceId)
-        .eq('id', id);
-      if (error) throw error;
-      await ensurePrimaryWarehouseBusinessMapping(svc, beforeRow.business_code, workspaceId, id);
-    } else {
-      const { error } = await svc
-        .from('warehouse_business_mapping')
-        .update({ is_primary: false })
-        .eq('workspace_id', workspaceId)
-        .eq('id', id);
-      if (error) throw error;
-      await ensurePrimaryWarehouseBusinessMapping(svc, beforeRow.business_code, workspaceId);
-    }
-  } else {
-    const updatePayload: Record<string, any> = { [field]: normalizedValue };
-    const { error } = await svc
-      .from('warehouse_business_mapping')
-      .update(updatePayload)
-      .eq('workspace_id', workspaceId)
-      .eq('id', id);
-    if (error) throw error;
-
-    if (field === 'is_active' && !normalizedValue && beforeRow.is_primary) {
-      await ensurePrimaryWarehouseBusinessMapping(svc, beforeRow.business_code, workspaceId);
-    } else if (field === 'is_active' && normalizedValue) {
-      await ensurePrimaryWarehouseBusinessMapping(svc, beforeRow.business_code, workspaceId, beforeRow.is_primary ? id : null);
-    } else if (field === 'deduct_entity' || field === 'deduct_warehouse') {
-      await ensurePrimaryWarehouseBusinessMapping(svc, beforeRow.business_code, workspaceId, beforeRow.is_primary ? id : null);
-    }
-  }
-
-  const { data: afterRow, error: afterError } = await svc
-    .from('warehouse_business_mapping')
-    .select('id, business_code, deduct_entity, deduct_warehouse, is_active, is_primary, notes')
-    .eq('id', id)
-    .eq('workspace_id', workspaceId)
-    .maybeSingle();
-  if (afterError) throw afterError;
-  if (!afterRow) return;
-
-  const beforeState = normalizeWarehouseBusinessAuditRow(beforeRow);
-  const afterState = normalizeWarehouseBusinessAuditRow(afterRow);
-  const changedFields = getAuditChangedFields(beforeState, afterState, [
-    'deduct_entity',
-    'deduct_warehouse',
-    'is_active',
-    'is_primary',
-    'notes',
-  ]);
-  if (changedFields.length === 0) return;
-
-  await recordWarehouseActivityLog({
-    scope: 'warehouse_business_mapping',
-    action: 'update',
-    screen: 'Mapping Business Warehouse',
-    summary: `Memperbarui mapping business ${afterRow.business_code}`,
-    targetType: 'business_code',
-    targetId: String(afterRow.id),
-    targetLabel: afterRow.business_code,
-    businessCode: afterRow.business_code,
-    changedFields,
-    beforeState,
-    afterState,
-    context: {
-      updated_field: field,
-    },
-  });
-}
-
-export async function createWarehouseBusinessMapping(businessCode: string, deductEntity: string, deductWarehouse = 'BTN') {
-  const { workspaceId } = await requireDashboardTabAccess('business-settings', 'Mapping Business Warehouse');
-  const svc = createServiceSupabase();
-  const normalizedBusinessCode = String(businessCode || '').trim().toUpperCase();
-  const normalizedEntity = String(deductEntity || '').trim().toUpperCase();
-  const normalizedWarehouse = String(deductWarehouse || 'BTN').trim().toUpperCase() || 'BTN';
-
-  if (!normalizedBusinessCode) {
-    throw new Error('Business code tidak valid.');
-  }
-  if (!normalizedEntity) {
-    throw new Error('Entity gudang tidak valid.');
-  }
-
-  const beforeRows = await listWarehouseBusinessMappingsForCode(svc, normalizedBusinessCode, workspaceId);
-  const beforeRow = beforeRows.find((row) => (
-    row.deduct_entity === normalizedEntity
-    && normalizeBusinessTargetWarehouse(row.deduct_warehouse) === normalizedWarehouse
-  )) || null;
-  const shouldBecomePrimary = beforeRows.filter((row) => Boolean(row.is_active)).length === 0;
-
-  const { error } = await svc
-    .from('warehouse_business_mapping')
-    .upsert({
-      workspace_id: workspaceId,
-      business_code: normalizedBusinessCode,
-      deduct_entity: normalizedEntity,
-      deduct_warehouse: normalizedWarehouse,
-      is_active: true,
-      is_primary: beforeRow ? beforeRow.is_primary : shouldBecomePrimary,
-    }, { onConflict: 'workspace_id,business_code,deduct_entity,deduct_warehouse' });
-  if (error) throw error;
-
-  const { data: afterRow, error: afterError } = await svc
-    .from('warehouse_business_mapping')
-    .select('id, business_code, deduct_entity, deduct_warehouse, is_active, is_primary, notes')
-    .eq('workspace_id', workspaceId)
-    .eq('business_code', normalizedBusinessCode)
-    .eq('deduct_entity', normalizedEntity)
-    .eq('deduct_warehouse', normalizedWarehouse)
-    .maybeSingle();
-  if (afterError) throw afterError;
-  if (!afterRow) return;
-
-  if (shouldBecomePrimary || beforeRow?.is_primary) {
-    await ensurePrimaryWarehouseBusinessMapping(svc, normalizedBusinessCode, workspaceId, Number(afterRow.id));
-  } else {
-    await ensurePrimaryWarehouseBusinessMapping(svc, normalizedBusinessCode, workspaceId);
-  }
-
-  const { data: refreshedAfterRow, error: refreshedAfterError } = await svc
-    .from('warehouse_business_mapping')
-    .select('id, business_code, deduct_entity, deduct_warehouse, is_active, is_primary, notes')
-    .eq('id', afterRow.id)
-    .eq('workspace_id', workspaceId)
-    .maybeSingle();
-  if (refreshedAfterError) throw refreshedAfterError;
-  if (!refreshedAfterRow) return;
-
-  await recordWarehouseActivityLog({
-    scope: 'warehouse_business_mapping',
-    action: beforeRow ? 'upsert' : 'create',
-    screen: 'Mapping Business Warehouse',
-    summary: beforeRow
-      ? `Memastikan mapping business ${normalizedBusinessCode} tetap aktif`
-      : `Menambahkan gudang ${normalizedEntity} • ${normalizedWarehouse} untuk business ${normalizedBusinessCode}`,
-    targetType: 'business_code',
-    targetId: String(refreshedAfterRow.id),
-    targetLabel: normalizedBusinessCode,
-    businessCode: normalizedBusinessCode,
-    changedFields: beforeRow
-      ? getAuditChangedFields(
-          normalizeWarehouseBusinessAuditRow(beforeRow),
-          normalizeWarehouseBusinessAuditRow(refreshedAfterRow),
-          ['deduct_entity', 'deduct_warehouse', 'is_active', 'is_primary'],
-        )
-      : ['deduct_entity', 'deduct_warehouse', 'is_active', 'is_primary'],
-    beforeState: normalizeWarehouseBusinessAuditRow(beforeRow),
-    afterState: normalizeWarehouseBusinessAuditRow(refreshedAfterRow),
-    context: {},
-  });
-}
-
-export async function removeWarehouseBusinessMapping(id: number) {
-  const { workspaceId } = await requireDashboardTabAccess('business-settings', 'Mapping Business Warehouse');
-  const svc = createServiceSupabase();
-
-  const { data: beforeRow, error: beforeError } = await svc
-    .from('warehouse_business_mapping')
-    .select('id, business_code, deduct_entity, deduct_warehouse, is_active, is_primary, notes')
-    .eq('id', id)
-    .eq('workspace_id', workspaceId)
-    .maybeSingle();
-  if (beforeError) throw beforeError;
-  if (!beforeRow) throw new Error('Business mapping tidak ditemukan.');
-
-  const { error } = await svc
-    .from('warehouse_business_mapping')
-    .delete()
-    .eq('workspace_id', workspaceId)
-    .eq('id', id);
-  if (error) throw error;
-
-  await ensurePrimaryWarehouseBusinessMapping(svc, beforeRow.business_code, workspaceId);
-
-  await recordWarehouseActivityLog({
-    scope: 'warehouse_business_mapping',
-    action: 'delete',
-    screen: 'Mapping Business Warehouse',
-    summary: `Menghapus gudang ${beforeRow.deduct_entity} • ${normalizeBusinessTargetWarehouse(beforeRow.deduct_warehouse)} dari business ${beforeRow.business_code}`,
-    targetType: 'business_code',
-    targetId: String(beforeRow.id),
-    targetLabel: beforeRow.business_code,
-    businessCode: beforeRow.business_code,
-    changedFields: ['deduct_entity', 'deduct_warehouse', 'is_active', 'is_primary'],
-    beforeState: normalizeWarehouseBusinessAuditRow(beforeRow),
-    afterState: null,
-    context: {},
-  });
-}
-
 // ── Backfill warehouse deductions for shipped orders missing deductions ──
 export async function backfillWarehouseDeductions(date: string) {
   const { workspaceId } = await requireWarehousePermission('wh:mapping_sync', 'Sync Deduction Gudang');
@@ -7485,56 +6017,6 @@ export async function getDeductionLog(date: string) {
 }
 
 // ============================================================
-// VENDORS
-// ============================================================
-
-export async function getVendors() {
-  const { workspaceId } = await requireVendorReadAccess('Vendor Gudang');
-  const svc = createServiceSupabase();
-  const { data, error } = await svc
-    .from('warehouse_vendors')
-    .select('*')
-    .eq('workspace_id', workspaceId)
-    .order('name');
-  if (error) throw error;
-  return data || [];
-}
-
-export async function createVendor(vendor: { name: string; address?: string; phone?: string; pic_name?: string; notes?: string; is_pkp?: boolean }) {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:vendors', 'Vendor Gudang');
-  const svc = createServiceSupabase();
-  const { data, error } = await svc
-    .from('warehouse_vendors')
-    .insert({ ...vendor, workspace_id: workspaceId })
-    .select()
-    .single();
-  if (error) throw error;
-  return data;
-}
-
-export async function updateVendor(id: number, updates: Record<string, any>) {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:vendors', 'Vendor Gudang');
-  const svc = createServiceSupabase();
-  const { error } = await svc
-    .from('warehouse_vendors')
-    .update(updates)
-    .eq('id', id)
-    .eq('workspace_id', workspaceId);
-  if (error) throw error;
-}
-
-export async function deleteVendor(id: number) {
-  const { workspaceId } = await requireWarehouseSettingsPermission('whs:vendors', 'Vendor Gudang');
-  const svc = createServiceSupabase();
-  const { error } = await svc
-    .from('warehouse_vendors')
-    .delete()
-    .eq('id', id)
-    .eq('workspace_id', workspaceId);
-  if (error) throw error;
-}
-
-// ============================================================
 // STOCK OPNAME — session-based workflow
 // ============================================================
 
@@ -7921,3 +6403,113 @@ export async function cancelSOSession(sessionId: number): Promise<WarehouseMutat
     };
   }
 }
+
+// Next.js requires explicit async exports in a use-server module. These wrappers
+// preserve the legacy API; new callers import the focused action modules directly.
+export async function getWarehouseGoLiveState(...args: Parameters<typeof getWarehouseGoLiveStateAction>) {
+  return getWarehouseGoLiveStateAction(...args);
+}
+
+export async function getStockBalance(...args: Parameters<typeof getStockBalanceAction>) {
+  return getStockBalanceAction(...args);
+}
+
+export async function getWipEventHistory(...args: Parameters<typeof getWipEventHistoryAction>) {
+  return getWipEventHistoryAction(...args);
+}
+
+export async function getStockByBatch(...args: Parameters<typeof getStockByBatchAction>) {
+  return getStockByBatchAction(...args);
+}
+
+export async function getLedgerHistory(...args: Parameters<typeof getLedgerHistoryAction>) {
+  return getLedgerHistoryAction(...args);
+}
+
+export async function getLedgerQuantitySum(...args: Parameters<typeof getLedgerQuantitySumAction>) {
+  return getLedgerQuantitySumAction(...args);
+}
+
+export async function getDailyMovementSummary(...args: Parameters<typeof getDailyMovementSummaryAction>) {
+  return getDailyMovementSummaryAction(...args);
+}
+
+export async function getBatches(...args: Parameters<typeof getBatchesAction>) {
+  return getBatchesAction(...args);
+}
+
+export async function getProductsFull(...args: Parameters<typeof getProductsFullAction>) {
+  return getProductsFullAction(...args);
+}
+
+export async function getProducts(...args: Parameters<typeof getProductsAction>) {
+  return getProductsAction(...args);
+}
+
+export async function createProduct(...args: Parameters<typeof createProductAction>) {
+  return createProductAction(...args);
+}
+
+export async function updateProduct(...args: Parameters<typeof updateProductAction>) {
+  return updateProductAction(...args);
+}
+
+export async function deactivateProduct(...args: Parameters<typeof deactivateProductAction>) {
+  return deactivateProductAction(...args);
+}
+
+export async function getVendors(...args: Parameters<typeof getVendorsAction>) {
+  return getVendorsAction(...args);
+}
+
+export async function createVendor(...args: Parameters<typeof createVendorAction>) {
+  return createVendorAction(...args);
+}
+
+export async function updateVendor(...args: Parameters<typeof updateVendorAction>) {
+  return updateVendorAction(...args);
+}
+
+export async function deleteVendor(...args: Parameters<typeof deleteVendorAction>) {
+  return deleteVendorAction(...args);
+}
+
+export async function getScalevMappings(...args: Parameters<typeof getScalevMappingsAction>) {
+  return getScalevMappingsAction(...args);
+}
+
+export async function getScalevFrequencies(...args: Parameters<typeof getScalevFrequenciesAction>) {
+  return getScalevFrequenciesAction(...args);
+}
+
+export async function getScalevPriceTiers(...args: Parameters<typeof getScalevPriceTiersAction>) {
+  return getScalevPriceTiersAction(...args);
+}
+
+export async function updateScalevMapping(...args: Parameters<typeof updateScalevMappingAction>) {
+  return updateScalevMappingAction(...args);
+}
+
+export async function syncScalevProductNames(...args: Parameters<typeof syncScalevProductNamesAction>) {
+  return syncScalevProductNamesAction(...args);
+}
+
+export async function getWarehouseBusinessMappings(...args: Parameters<typeof getWarehouseBusinessMappingsAction>) {
+  return getWarehouseBusinessMappingsAction(...args);
+}
+
+export async function updateWarehouseBusinessMapping(...args: Parameters<typeof updateWarehouseBusinessMappingAction>) {
+  return updateWarehouseBusinessMappingAction(...args);
+}
+
+export async function createWarehouseBusinessMapping(...args: Parameters<typeof createWarehouseBusinessMappingAction>) {
+  return createWarehouseBusinessMappingAction(...args);
+}
+
+export async function removeWarehouseBusinessMapping(...args: Parameters<typeof removeWarehouseBusinessMappingAction>) {
+  return removeWarehouseBusinessMappingAction(...args);
+}
+
+export type { MovementType } from './warehouse-ledger-types';
+export type { ReferenceType } from './warehouse-ledger-types';
+export type { LedgerEntry } from './warehouse-ledger-types';
