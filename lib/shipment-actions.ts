@@ -17,7 +17,12 @@ export interface ShipmentChannelRow {
 
 type ShipmentTotals = Omit<ShipmentChannelRow, 'sales_channel'>;
 type ShipmentRpcRow = Record<keyof ShipmentTotals, number | string | null> & { sales_channel: string | null };
-type ShipmentOrder = { id: string; completed_time: string | null; status: string };
+type ShipmentOrder = {
+  id: string;
+  shipped_time: string;
+  completed_time: string | null;
+  status: string;
+};
 type ShipmentLine = {
   id: string;
   scalev_order_id: string;
@@ -65,18 +70,27 @@ async function fetchShipmentStatusFallback(svc: Supabase, workspaceId: string, f
   nextDay.setUTCDate(nextDay.getUTCDate() + 1);
   const toExclusive = nextDay.toISOString().slice(0, 10);
   const totalsByChannel = new Map<string, ShipmentTotals>();
+  const countedOrders = new Set<string>();
 
   for (const overdue of [false, true]) {
     const excludedStatuses = overdue ? ['deleted', ...returnStatuses] : ['deleted'];
-    let cursor: string | undefined;
+    let cursor: ShipmentOrder | undefined;
     for (;;) {
       let query = svc.from('scalev_orders')
-        .select('id::text, completed_time, status')
+        .select('id::text, shipped_time, completed_time, status')
         .eq('workspace_id', workspaceId)
         .lt('shipped_time', overdue ? from : toExclusive)
         .not('status', 'in', `(${excludedStatuses.join(',')})`);
-      query = overdue ? query.is('completed_time', null) : query.gte('shipped_time', from);
-      if (cursor !== undefined) query = query.gt('id', cursor);
+      if (overdue) {
+        query = query.is('completed_time', null);
+        if (cursor) query = query.gt('id', cursor.id);
+      } else {
+        query = query.gte('shipped_time', cursor?.shipped_time ?? from).order('shipped_time');
+        if (cursor) {
+          // Keep the database timestamp precision and use the bigint ID to break ties.
+          query = query.or(`shipped_time.gt.${cursor.shipped_time},and(shipped_time.eq.${cursor.shipped_time},id.gt.${cursor.id})`);
+        }
+      }
       const { data: orders, error } = await query.order('id').limit(orderPageSize)
         .overrideTypes<ShipmentOrder[], { merge: false }>();
       if (error) throw new Error('Gagal memuat pesanan untuk Shipment Status.', { cause: error });
@@ -84,6 +98,9 @@ async function fetchShipmentStatusFallback(svc: Supabase, workspaceId: string, f
 
       const linesByOrder = await fetchShipmentLineRevenue(svc, workspaceId, orders.map(order => order.id));
       for (const order of orders) {
+        // A sync can move a shipment after the cursor while pages are being read.
+        if (countedOrders.has(order.id)) continue;
+        countedOrders.add(order.id);
         const status = overdue ? 'overdue' : returnStatuses.includes(order.status) ? 'returned'
           : order.completed_time === null ? 'in_transit' : 'completed';
         const revenues = linesByOrder.get(order.id) ?? [[null, 0] as const];
@@ -105,7 +122,7 @@ async function fetchShipmentStatusFallback(svc: Supabase, workspaceId: string, f
         }
       }
       // Keep paging even after a short page, which can be caused by the API's row cap.
-      cursor = orders[orders.length - 1].id;
+      cursor = orders[orders.length - 1];
     }
   }
 
