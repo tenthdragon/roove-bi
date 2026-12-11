@@ -63,6 +63,7 @@ jobs:
           tests/shipment-count-data.test.ts
           tests/shipment-status-actions.test.ts
           tests/shipment-status-ui.test.tsx
+          tests/channel-sla-ui.test.tsx
           tests/shipping-fee-data.test.ts
 
       - name: Check Google credentials and sync behavior
