@@ -1,8 +1,6 @@
-// @ts-nocheck
-// components/FinancialSettingsPage.tsx
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import FinancialTargetManager from './FinancialTargetManager';
 import { toneText } from '@/lib/theme-tones';
 
@@ -16,11 +14,32 @@ interface BankAccount {
   business_name: string;
   description: string | null;
   is_active: boolean;
-  created_at: string;
-  updated_at: string;
 }
 
-type FormMode = 'add' | 'edit';
+type AccountFormData = Omit<BankAccount, 'id' | 'description'> & { description: string };
+type AccountModal = { mode: 'add'; data: AccountFormData }
+  | { mode: 'edit'; id: string; data: AccountFormData };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isBankAccount(value: unknown): value is BankAccount {
+  return isRecord(value) &&
+    typeof value.id === 'string' && typeof value.bank === 'string' &&
+    typeof value.account_no === 'string' && typeof value.account_name === 'string' &&
+    typeof value.business_name === 'string' && typeof value.is_active === 'boolean' &&
+    (value.description === null || typeof value.description === 'string');
+}
+
+async function requestBankAccounts(message: string, init?: RequestInit) {
+  const response = await fetch('/api/bank-accounts', init).catch(() => { throw new Error(message); });
+  const payload: unknown = await response.json().catch(() => null);
+  if (!isRecord(payload)) throw new Error(message);
+  if (typeof payload.error === 'string' && payload.error) throw new Error(payload.error);
+  if (!response.ok) throw new Error(message);
+  return payload;
+}
 
 const BANK_OPTIONS = ['BCA', 'BRI', 'Mandiri', 'BSI', 'BNI', 'CIMB Niaga', 'Danamon', 'Permata', 'BTN', 'Lainnya'];
 
@@ -66,30 +85,45 @@ function StatusBadge({ active }: { active: boolean }) {
 
 // ── Form Modal ────────────────────────────────────────────────────────────────
 
-const EMPTY_FORM = { bank: 'BCA', account_no: '', account_name: '', business_name: '', description: '', is_active: true };
+const EMPTY_FORM: AccountFormData = { bank: 'BCA', account_no: '', account_name: '', business_name: '', description: '', is_active: true };
 
 function AccountForm({
   mode, initial, onSave, onCancel,
 }: {
-  mode: FormMode;
-  initial: typeof EMPTY_FORM & { id?: string };
-  onSave: (data: any) => Promise<string | null>;
+  mode: AccountModal['mode'];
+  initial: AccountFormData;
+  onSave: (data: AccountFormData) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [form, setForm]     = useState(initial);
+  const [form, setForm] = useState(initial);
   const [saving, setSaving] = useState(false);
-  const [error, setError]   = useState('');
+  const [error, setError] = useState('');
+  const submitting = useRef(false);
+  const bankOptions = BANK_OPTIONS.includes(initial.bank) ? BANK_OPTIONS : [initial.bank, ...BANK_OPTIONS];
 
-  function set(key: string, val: any) { setForm(f => ({ ...f, [key]: val })); }
+  function set<Key extends keyof AccountFormData>(key: Key, value: AccountFormData[Key]) {
+    setForm(previous => ({ ...previous, [key]: value }));
+  }
 
-  async function submit(e) {
-    e.preventDefault();
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting.current) return;
     if (!form.account_no.trim() || !form.account_name.trim() || !form.business_name.trim()) {
-      setError('No. Rekening, Nama Rekening, dan Nama Bisnis wajib diisi.'); return;
+      setError('No. Rekening, Nama Rekening, dan Nama Bisnis wajib diisi.');
+      return;
     }
-    setSaving(true); setError('');
-    const err = await onSave(form);
-    if (err) { setError(err); setSaving(false); }
+
+    submitting.current = true;
+    setSaving(true);
+    setError('');
+    try {
+      await onSave(form);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Gagal menyimpan rekening');
+    } finally {
+      submitting.current = false;
+      setSaving(false);
+    }
   }
 
   const inputStyle = {
@@ -120,7 +154,7 @@ function AccountForm({
         <div>
           <label style={labelStyle}>Bank</label>
           <select value={form.bank} onChange={e => set('bank', e.target.value)} style={inputStyle}>
-            {BANK_OPTIONS.map(b => <option key={b} value={b}>{b}</option>)}
+            {bankOptions.map(bank => <option key={bank} value={bank}>{bank}</option>)}
           </select>
         </div>
 
@@ -174,7 +208,7 @@ function AccountForm({
         </div>
 
         {error && (
-          <div style={{ fontSize: 12, color: 'var(--red)', background: 'rgba(239,68,68,0.08)', padding: '8px 12px', borderRadius: 6 }}>
+          <div role="alert" style={{ fontSize: 12, color: 'var(--red)', background: 'rgba(239,68,68,0.08)', padding: '8px 12px', borderRadius: 6 }}>
             {error}
           </div>
         )}
@@ -198,69 +232,83 @@ export default function FinancialSettingsPage() {
   const [accounts, setAccounts]   = useState<BankAccount[]>([]);
   const [loading, setLoading]     = useState(true);
   const [error, setError]         = useState('');
-  const [modal, setModal]         = useState<{ mode: FormMode; data: any } | null>(null);
-  const [deleting, setDeleting]   = useState<string | null>(null);
+  const [modal, setModal]         = useState<AccountModal | null>(null);
+  const [deleting, setDeleting]   = useState(() => new Set<string>());
   const [filterActive, setFilterActive] = useState<'all' | 'active' | 'inactive'>('all');
 
-  async function load() {
-    setLoading(true); setError('');
+  const loadRequest = useRef<AbortController | null>(null);
+  const load = useCallback(async () => {
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
+    setLoading(true);
+    setError('');
+    const message = 'Gagal memuat rekening';
+
     try {
-      const res = await fetch('/api/bank-accounts');
-      const d   = await res.json();
-      if (!res.ok || d.error) throw new Error(d.error || 'Gagal memuat rekening');
-      setAccounts(d.accounts);
-    } catch (e: any) {
-      setError(e.message || 'Gagal memuat rekening');
+      const payload = await requestBankAccounts(message, { signal: controller.signal });
+      if (!Array.isArray(payload.accounts) || !payload.accounts.every(isBankAccount)) {
+        throw new Error(message);
+      }
+      if (!controller.signal.aborted) setAccounts(payload.accounts);
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error instanceof Error ? error.message : message);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
-  }
+  }, []);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    void load();
+    return () => loadRequest.current?.abort();
+  }, [load]);
 
-  async function handleSave(formData: any): Promise<string | null> {
-    const isEdit = modal?.mode === 'edit';
-    const body   = isEdit ? { id: modal.data.id, ...formData } : formData;
-    const res    = await fetch('/api/bank-accounts', {
-      method: isEdit ? 'PATCH' : 'POST',
+  async function handleSave(formData: AccountFormData) {
+    if (!modal) return;
+    const body = modal.mode === 'edit' ? { ...formData, id: modal.id } : formData;
+    await requestBankAccounts('Gagal menyimpan rekening', {
+      method: modal.mode === 'edit' ? 'PATCH' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    const d = await res.json();
-    if (d.error) return d.error;
-    setError('');
-    setModal(null);
-    load();
-    return null;
+    setModal(current => current === modal ? null : current);
+    void load();
   }
 
   async function handleDelete(id: string, name: string) {
     if (!confirm(`Hapus rekening "${name}"? Aksi ini tidak bisa dibatalkan.`)) return;
-    setDeleting(id);
+    setDeleting(current => new Set(current).add(id));
     setError('');
-    const res = await fetch('/api/bank-accounts', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
-    const d = await res.json().catch(() => ({}));
-    setDeleting(null);
-    if (!res.ok || d.error) {
-      setError(d.error || 'Gagal menghapus rekening');
-      return;
+    const message = 'Gagal menghapus rekening';
+    try {
+      await requestBankAccounts(message, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
+      });
+      void load();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : message);
+    } finally {
+      setDeleting(current => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
     }
-    load();
   }
 
-  async function toggleActive(acc: BankAccount) {
+  async function toggleActive(account: BankAccount) {
     setError('');
-    const res = await fetch('/api/bank-accounts', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: acc.id, is_active: !acc.is_active }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok || d.error) {
-      setError(d.error || 'Gagal memperbarui status rekening');
-      return;
+    const message = 'Gagal memperbarui status rekening';
+    try {
+      await requestBankAccounts(message, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: account.id, is_active: !account.is_active }),
+      });
+      void load();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : message);
     }
-    load();
   }
 
   const filtered = accounts.filter(a => {
@@ -270,10 +318,11 @@ export default function FinancialSettingsPage() {
   });
 
   // Group by business_name
-  const byBusiness: Record<string, BankAccount[]> = {};
-  for (const a of filtered) {
-    if (!byBusiness[a.business_name]) byBusiness[a.business_name] = [];
-    byBusiness[a.business_name].push(a);
+  const byBusiness = new Map<string, BankAccount[]>();
+  for (const account of filtered) {
+    const group = byBusiness.get(account.business_name);
+    if (group) group.push(account);
+    else byBusiness.set(account.business_name, [account]);
   }
 
   return (
@@ -320,7 +369,7 @@ export default function FinancialSettingsPage() {
       {/* ── Loading / Error ── */}
       {loading && <div style={{ textAlign: 'center', padding: 40, color: 'var(--dim)', fontSize: 12 }}>Memuat…</div>}
       {!loading && error && (
-        <div style={{ background: 'rgba(127,29,29,0.15)', border: '1px solid #991b1b', borderRadius: 8, padding: 16, color: 'var(--tone-red)', fontSize: 13 }}>{error}</div>
+        <div role="alert" style={{ background: 'rgba(127,29,29,0.15)', border: '1px solid #991b1b', borderRadius: 8, padding: 16, color: 'var(--tone-red)', fontSize: 13 }}>{error}</div>
       )}
 
       {/* ── Empty state ── */}
@@ -339,7 +388,7 @@ export default function FinancialSettingsPage() {
       )}
 
       {/* ── Account list grouped by business ── */}
-      {!loading && filtered.length > 0 && Object.entries(byBusiness).map(([biz, accs]) => (
+      {!loading && filtered.length > 0 && [...byBusiness].map(([biz, accs]) => (
         <div key={biz} style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, overflow: 'hidden' }}>
           {/* Business header */}
           <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--border)', background: 'var(--bg-deep)', display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -388,17 +437,24 @@ export default function FinancialSettingsPage() {
                     <td style={{ padding: '10px 14px', whiteSpace: 'nowrap' }}>
                       <div style={{ display: 'flex', gap: 6 }}>
                         <button
-                          onClick={() => setModal({ mode: 'edit', data: { id: acc.id, bank: acc.bank, account_no: acc.account_no, account_name: acc.account_name, business_name: acc.business_name, description: acc.description || '', is_active: acc.is_active } })}
+                          onClick={() => setModal({
+                            mode: 'edit',
+                            id: acc.id,
+                            data: {
+                              bank: acc.bank, account_no: acc.account_no, account_name: acc.account_name,
+                              business_name: acc.business_name, description: acc.description ?? '', is_active: acc.is_active,
+                            },
+                          })}
                           style={{ padding: '4px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--accent)', fontSize: 12, cursor: 'pointer', fontWeight: 600 }}
                         >
                           Edit
                         </button>
                         <button
                           onClick={() => handleDelete(acc.id, `${acc.bank} ${acc.account_no}`)}
-                          disabled={deleting === acc.id}
-                          style={{ padding: '4px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--red)', fontSize: 12, cursor: 'pointer', opacity: deleting === acc.id ? 0.5 : 1 }}
+                          disabled={deleting.has(acc.id)}
+                          style={{ padding: '4px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--red)', fontSize: 12, cursor: 'pointer', opacity: deleting.has(acc.id) ? 0.5 : 1 }}
                         >
-                          {deleting === acc.id ? '…' : 'Hapus'}
+                          {deleting.has(acc.id) ? '…' : 'Hapus'}
                         </button>
                       </div>
                     </td>
