@@ -44,10 +44,13 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: {
     '@/lib/actions': { getCurrentProfile: async () => ({ role: 'owner' }) },
     '@/lib/PermissionsContext': { usePermissions: () => ({ can: () => true }) },
     '@/lib/warehouse-actions': {}, '@/lib/ppic-actions': {},
+    '@/lib/warehouse-product-actions': {},
     '@/lib/warehouse-ledger-actions': {
+      getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
+    },
+    '@/lib/warehouse-stock-read-actions': {
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
       getDailyMovementSummary: async () => [],
-      getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
       getStockByBatch: async () => { requests.push({ action: 'batch' }); return data.batches; },
       getLedgerHistory: async (filters: Record<string, unknown>) => {
         requests.push({ action: 'ledger', ...filters });

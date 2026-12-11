@@ -64,7 +64,7 @@
     "test:mcp-dimensions": "node --import tsx --test tests/marketing-dimensions-mcp.test.ts tests/meta-funnel-mcp.test.ts",
     "test:marketplace-parser": "node --import tsx --test tests/marketplace-data-parser.test.ts tests/marketplace-parser-interaction.test.ts tests/marketplace-parser-actions.test.ts tests/marketplace-parser-catalog.test.ts tests/marketplace-parser-diagnosis.test.ts tests/marketplace-parser-case-actions.test.ts tests/marketplace-parser-diagnosis-ui.test.tsx tests/marketplace-parser-cached-diagnosis.test.ts tests/scalev-catalog-lease.test.ts tests/scalev-request-budget.test.ts tests/marketplace-parser-routing.test.ts tests/marketplace-parser-archive.test.ts tests/marketplace-parser-archive-route.test.ts",
     "test:sales-channel-chart": "node --import tsx --test tests/sales-channel-revenue-chart.test.tsx",
-    "test:warehouse": "node --import tsx --test tests/warehouse-ledger-actions.test.ts tests/warehouse-tabs.test.tsx tests/warehouse-domain-helpers.test.ts tests/warehouse-item-resolution.test.ts tests/warehouse-mapping-targets.test.ts tests/workspace-warehouse-reconcile.test.ts"
+    "test:warehouse": "node --import tsx --test tests/warehouse-ledger-actions.test.ts tests/warehouse-read-actions.test.ts tests/warehouse-master-actions.test.ts tests/warehouse-tabs.test.tsx tests/warehouse-domain-helpers.test.ts tests/warehouse-item-resolution.test.ts tests/warehouse-mapping-targets.test.ts tests/workspace-warehouse-reconcile.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.0",

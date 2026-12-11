@@ -113,3 +113,7 @@ export function formatWarehouseTargets(
     .map((target) => `${normalizeCode(target.deduct_entity)} • ${normalizeCode(target.deduct_warehouse) || 'semua gudang'}`)
     .join(', ');
 }
+
+export function normalizeBusinessTargetWarehouse(value: string | null | undefined) {
+  return value || 'BTN';
+}
