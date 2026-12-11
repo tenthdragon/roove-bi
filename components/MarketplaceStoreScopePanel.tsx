@@ -1,9 +1,74 @@
-// @ts-nocheck
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type {
+  MarketplaceIntakeStoreScope,
+  MarketplaceIntakeStoreScopeStoreItem,
+} from '@/lib/marketplace-intake-source-store-scopes';
+import { isMarketplaceIntakePlatform, type MarketplaceIntakePlatform } from '@/lib/marketplace-intake-sources';
 import { useMarketplaceIntakeSources } from '@/lib/use-marketplace-intake-sources';
 import { toneText } from '@/lib/theme-tones';
+
+const scopeEndpoint = '/api/marketplace-intake/source-store-scopes';
+const loadError = 'Gagal memuat store scope marketplace.';
+const saveError = 'Gagal menyimpan store scope marketplace.';
+const createError = 'Gagal menambahkan source marketplace.';
+
+type Store = Pick<MarketplaceIntakeStoreScopeStoreItem, 'storeName' | 'storeType' | 'isActive' | 'scalevWarehouseName'>;
+type Scope = Pick<MarketplaceIntakeStoreScope, 'sourceKey' | 'sourceLabel' | 'businessCode' | 'selectedStoreNames'> & {
+  availableStores: Store[];
+};
+
+type ScopeEditor = {
+  scope: Scope;
+  selectedStoreNames: string[];
+  warehouseNames: Record<string, string>;
+};
+
+type ScopeState = { sourceKey: string } & (
+  | { status: 'loading' }
+  | { status: 'error'; error: string }
+  | { status: 'ready'; editor: ScopeEditor; error?: string; message?: string }
+);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isStore(value: unknown): value is Store {
+  return isRecord(value) && isString(value.storeName) && typeof value.isActive === 'boolean'
+    && (value.storeType === null || isString(value.storeType))
+    && (value.scalevWarehouseName === null || isString(value.scalevWarehouseName));
+}
+
+function isScope(value: Record<string, unknown>, sourceKey: string): value is Scope {
+  return value.sourceKey === sourceKey && isString(value.sourceLabel) && isString(value.businessCode)
+    && Array.isArray(value.availableStores) && value.availableStores.every(isStore)
+    && Array.isArray(value.selectedStoreNames) && value.selectedStoreNames.every(isString);
+}
+
+function editorFromScope(scope: Scope): ScopeEditor {
+  return {
+    scope,
+    selectedStoreNames: scope.selectedStoreNames,
+    warehouseNames: Object.fromEntries(scope.availableStores.map(store => [
+      store.storeName, store.scalevWarehouseName ?? '',
+    ])),
+  };
+}
+
+async function requestJson(url: string, fallback: string, init?: RequestInit) {
+  const response = await fetch(url, init).catch(() => { throw new Error(fallback); });
+  const value: unknown = await response.json().catch(() => null);
+  if (!isRecord(value)) throw new Error(fallback);
+  if (isString(value.error) && value.error) throw new Error(value.error);
+  if (!response.ok) throw new Error(fallback);
+  return value;
+}
 
 const panelStyle = {
   background: 'var(--card)',
@@ -13,18 +78,23 @@ const panelStyle = {
   boxShadow: 'var(--shadow)',
 };
 
-function fmtNumber(value) {
-  return new Intl.NumberFormat('id-ID').format(Number(value || 0));
+function fmtNumber(value: number) {
+  return new Intl.NumberFormat('id-ID').format(value);
 }
 
-function ActionButton({ children, onClick, tone = 'default', disabled = false, type = 'button' }) {
+function ActionButton({ children, onClick, tone = 'default', disabled = false }: {
+  children: ReactNode;
+  onClick: () => void;
+  tone?: 'default' | 'primary';
+  disabled?: boolean;
+}) {
   const palette = tone === 'primary'
     ? { bg: '#2563eb', color: '#fff', border: '#2563eb' }
     : { bg: 'var(--bg)', color: 'var(--text-secondary)', border: 'var(--border)' };
 
   return (
     <button
-      type={type}
+      type="button"
       onClick={onClick}
       disabled={disabled}
       style={{
@@ -51,112 +121,106 @@ export default function MarketplaceStoreScopePanel() {
     error: sourcesError,
     refresh: refreshSources,
   } = useMarketplaceIntakeSources();
-  const [sourceKey, setSourceKey] = useState('');
-  const [newPlatform, setNewPlatform] = useState('shopee');
+  const [preferredSourceKey, setPreferredSourceKey] = useState('');
+  const [newPlatform, setNewPlatform] = useState<MarketplaceIntakePlatform>('shopee');
   const [newBusinessId, setNewBusinessId] = useState('');
   const [creatingSource, setCreatingSource] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [createNotice, setCreateNotice] = useState<{ error?: string; message?: string }>({});
+  const [scopeState, setScopeState] = useState<ScopeState | null>(null);
+  const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
-  const [scope, setScope] = useState(null);
-  const [draft, setDraft] = useState([]);
-  const [warehouseDraft, setWarehouseDraft] = useState({});
-
-  const activeSource = useMemo(
-    () => sources.find((source) => source.sourceKey === sourceKey) || sources[0] || null,
-    [sourceKey, sources],
-  );
+  const savePending = useRef(false);
+  const scopeRequest = useRef<AbortController | null>(null);
+  const activeSource = sources.find(source => source.sourceKey === preferredSourceKey) ?? sources[0];
+  const sourceKey = activeSource?.sourceKey ?? '';
+  const current = scopeState?.sourceKey === sourceKey ? scopeState : null;
+  const ready = current?.status === 'ready' ? current : null;
+  const loading = Boolean(sourceKey && (!current || current.status === 'loading'));
+  const error = sourcesError || (current?.status !== 'loading' && current?.error) || createNotice.error;
+  const message = ready?.message || createNotice.message;
 
   useEffect(() => {
-    if (sources.length === 0) {
-      setSourceKey('');
-      setScope(null);
-      setDraft([]);
-      setWarehouseDraft({});
-      setLoading(false);
-      return;
-    }
-    if (!sources.some((source) => source.sourceKey === sourceKey)) {
-      setSourceKey(sources[0].sourceKey);
-    }
-  }, [sourceKey, sources]);
+    if (!sourceKey) return;
+    const controller = new AbortController();
+    scopeRequest.current = controller;
+    setScopeState({ sourceKey, status: 'loading' });
+    const query = new URLSearchParams({ sourceKey });
 
-  async function loadScope(nextSourceKey = sourceKey) {
-    if (!nextSourceKey) return;
-    setLoading(true);
-    setError('');
-    try {
-      const res = await fetch(`/api/marketplace-intake/source-store-scopes?sourceKey=${encodeURIComponent(nextSourceKey)}`);
-      const next = await res.json();
-      if (!res.ok) throw new Error(next.error || 'Gagal memuat store scope marketplace.');
-      setScope(next);
-      setDraft(next.selectedStoreNames || []);
-      setWarehouseDraft(Object.fromEntries(
-        (next.availableStores || []).map((store) => [store.storeName, store.scalevWarehouseName || '']),
-      ));
-    } catch (err) {
-      console.error(err);
-      setScope(null);
-      setDraft([]);
-      setWarehouseDraft({});
-      setError(err?.message || 'Gagal memuat store scope marketplace.');
-    } finally {
-      setLoading(false);
+    async function loadScope() {
+      try {
+        const value = await requestJson(`${scopeEndpoint}?${query}`, loadError, { signal: controller.signal });
+        if (!isScope(value, sourceKey)) throw new Error(loadError);
+        if (!controller.signal.aborted) {
+          setScopeState({ sourceKey, status: 'ready', editor: editorFromScope(value) });
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setScopeState({ sourceKey, status: 'error', error: error instanceof Error ? error.message : loadError });
+        }
+      }
     }
+
+    void loadScope();
+    return () => controller.abort();
+  }, [sourceKey, revision]);
+
+  function updateEditor(update: (editor: ScopeEditor) => ScopeEditor) {
+    if (savePending.current) return;
+    setScopeState(previous => previous?.sourceKey === sourceKey && previous.status === 'ready'
+      ? { ...previous, editor: update(previous.editor), message: undefined }
+      : previous);
   }
 
-  useEffect(() => {
-    loadScope(sourceKey);
-  }, [sourceKey]);
-
   async function saveScope() {
+    const signal = scopeRequest.current?.signal;
+    if (!ready || !ready.editor.selectedStoreNames.length || !signal || signal.aborted || savePending.current) return;
+    savePending.current = true;
     setSaving(true);
-    setError('');
-    setMessage('');
+    setCreateNotice({});
+    setScopeState({ ...ready, error: undefined, message: undefined });
+    const { selectedStoreNames, warehouseNames } = ready.editor;
     try {
-      const res = await fetch('/api/marketplace-intake/source-store-scopes', {
+      const value = await requestJson(scopeEndpoint, saveError, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           sourceKey,
-          selectedStoreNames: draft,
-          scalevWarehouseNames: warehouseDraft,
+          selectedStoreNames,
+          scalevWarehouseNames: warehouseNames,
         }),
       });
-      const next = await res.json();
-      if (!res.ok) throw new Error(next.error || 'Gagal menyimpan store scope marketplace.');
-      setScope(next);
-      setDraft(next.selectedStoreNames || []);
-      setWarehouseDraft(Object.fromEntries(
-        (next.availableStores || []).map((store) => [store.storeName, store.scalevWarehouseName || '']),
-      ));
-      setMessage(`Whitelist store untuk ${next.sourceLabel} berhasil disimpan.`);
-    } catch (err) {
-      console.error(err);
-      setError(err?.message || 'Gagal menyimpan store scope marketplace.');
+      if (!isScope(value, sourceKey)) throw new Error(saveError);
+      if (!signal.aborted) {
+        setScopeState({
+          sourceKey, status: 'ready', editor: editorFromScope(value),
+          message: `Whitelist store untuk ${value.sourceLabel} berhasil disimpan.`,
+        });
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        setScopeState({ ...ready, message: undefined, error: error instanceof Error ? error.message : saveError });
+      }
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   }
 
   async function createSource() {
-    if (!newBusinessId) return;
+    if (!newBusinessId || creatingSource) return;
     setCreatingSource(true);
-    setError('');
-    setMessage('');
+    setCreateNotice({});
     try {
-      const response = await fetch('/api/marketplace-intake/sources', {
+      const payload = await requestJson('/api/marketplace-intake/sources', createError, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ platform: newPlatform, businessId: Number(newBusinessId) }),
       });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload?.error || 'Gagal menambahkan source marketplace.');
+      if (payload.success !== true) throw new Error(createError);
       await refreshSources();
-      setMessage('Source marketplace workspace berhasil ditambahkan.');
-    } catch (nextError) {
-      setError(nextError?.message || 'Gagal menambahkan source marketplace.');
+      setCreateNotice({ message: 'Source marketplace workspace berhasil ditambahkan.' });
+    } catch (error) {
+      setCreateNotice({ error: error instanceof Error ? error.message : createError });
     } finally {
       setCreatingSource(false);
     }
@@ -174,8 +238,13 @@ export default function MarketplaceStoreScopePanel() {
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <select
+              aria-label="Source marketplace"
               value={sourceKey}
-              onChange={(event) => setSourceKey(event.target.value)}
+              onChange={(event) => {
+                setPreferredSourceKey(event.target.value);
+                setCreateNotice({});
+              }}
+              disabled={saving}
               style={{
                 minWidth: 180,
                 padding: '9px 12px',
@@ -194,18 +263,13 @@ export default function MarketplaceStoreScopePanel() {
                 </option>
               ))}
             </select>
-            <ActionButton onClick={() => loadScope(sourceKey)} disabled={loading || saving}>
+            <ActionButton onClick={() => setRevision(previous => previous + 1)} disabled={!sourceKey || loading || saving || sourcesLoading}>
               {loading ? 'Memuat…' : 'Refresh'}
             </ActionButton>
-            <ActionButton onClick={() => {
-              setDraft(scope?.selectedStoreNames || []);
-              setWarehouseDraft(Object.fromEntries(
-                (scope?.availableStores || []).map((store) => [store.storeName, store.scalevWarehouseName || '']),
-              ));
-            }} disabled={loading || saving}>
+            <ActionButton onClick={() => updateEditor(editor => editorFromScope(editor.scope))} disabled={!ready || saving || sourcesLoading}>
               Reset
             </ActionButton>
-            <ActionButton onClick={saveScope} tone="primary" disabled={loading || saving || draft.length === 0}>
+            <ActionButton onClick={saveScope} tone="primary" disabled={!ready?.editor.selectedStoreNames.length || saving || sourcesLoading}>
               {saving ? 'Menyimpan…' : 'Simpan Store Scope'}
             </ActionButton>
           </div>
@@ -214,7 +278,10 @@ export default function MarketplaceStoreScopePanel() {
         <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap', marginBottom: 14, padding: 12, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--bg)' }}>
           <label style={{ display: 'grid', gap: 5, fontSize: 11, color: 'var(--dim)' }}>
             Platform baru
-            <select value={newPlatform} onChange={(event) => setNewPlatform(event.target.value)} style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--text)' }}>
+            <select value={newPlatform} onChange={(event) => {
+              const value = event.target.value;
+              if (isMarketplaceIntakePlatform(value)) setNewPlatform(value);
+            }} style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--text)' }}>
               <option value="shopee">Shopee</option>
               <option value="tiktok">TikTok</option>
               <option value="blibli">Blibli</option>
@@ -240,13 +307,13 @@ export default function MarketplaceStoreScopePanel() {
           </div>
         </div>
 
-        {sourcesError || error ? (
-          <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.08)', color: 'var(--tone-red)', fontSize: 13 }}>
-            {sourcesError || error}
+        {error ? (
+          <div role="alert" style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(239,68,68,0.3)', background: 'rgba(239,68,68,0.08)', color: 'var(--tone-red)', fontSize: 13 }}>
+            {error}
           </div>
         ) : null}
         {message ? (
-          <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(34,197,94,0.3)', background: 'rgba(34,197,94,0.08)', color: 'var(--tone-green)', fontSize: 13 }}>
+          <div role="status" style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(34,197,94,0.3)', background: 'rgba(34,197,94,0.08)', color: 'var(--tone-green)', fontSize: 13 }}>
             {message}
           </div>
         ) : null}
@@ -257,16 +324,16 @@ export default function MarketplaceStoreScopePanel() {
           </div>
         ) : loading || sourcesLoading ? (
           <div style={{ fontSize: 12, color: 'var(--dim)' }}>Memuat daftar store business…</div>
-        ) : (
+        ) : ready ? (
           <>
             <div style={{ fontSize: 12, color: 'var(--dim)', marginBottom: 10 }}>
               Source <strong style={{ color: 'var(--text-secondary)' }}>{activeSource?.sourceLabel}</strong>
               {' • '}
-              Business <strong style={{ color: 'var(--text-secondary)' }}>{scope?.businessCode || activeSource?.businessCode}</strong>
+              Business <strong style={{ color: 'var(--text-secondary)' }}>{ready.editor.scope.businessCode}</strong>
               {' • '}
-              {fmtNumber(scope?.availableStores?.length || 0)} store tersedia
+              {fmtNumber(ready.editor.scope.availableStores.length)} store tersedia
               {' • '}
-              {fmtNumber(draft.length)} store dipilih
+              {fmtNumber(ready.editor.selectedStoreNames.length)} store dipilih
             </div>
 
             <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: 12 }}>
@@ -281,8 +348,8 @@ export default function MarketplaceStoreScopePanel() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(scope?.availableStores || []).map((store) => {
-                    const checked = draft.includes(store.storeName);
+                  {ready.editor.scope.availableStores.map((store) => {
+                    const checked = ready.editor.selectedStoreNames.includes(store.storeName);
                     return (
                       <tr
                         key={store.storeName}
@@ -301,11 +368,15 @@ export default function MarketplaceStoreScopePanel() {
                         </td>
                         <td style={{ padding: '10px 12px', borderBottom: '1px solid var(--border)' }}>
                           <input
-                            value={warehouseDraft[store.storeName] || ''}
-                            onChange={(event) => setWarehouseDraft((current) => ({
-                              ...current,
-                              [store.storeName]: event.target.value,
-                            }))}
+                            value={ready.editor.warehouseNames[store.storeName] ?? ''}
+                            disabled={saving}
+                            onChange={(event) => {
+                              const warehouseName = event.target.value;
+                              updateEditor(editor => ({
+                                ...editor,
+                                warehouseNames: { ...editor.warehouseNames, [store.storeName]: warehouseName },
+                              }));
+                            }}
                             placeholder="Nama persis gudang ScaleV"
                             style={{ minWidth: 230, padding: '7px 9px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)', fontSize: 12 }}
                           />
@@ -314,12 +385,15 @@ export default function MarketplaceStoreScopePanel() {
                           <input
                             type="checkbox"
                             checked={checked}
+                            disabled={saving}
                             onChange={(event) => {
-                              setDraft((current) => (
-                                event.target.checked
-                                  ? Array.from(new Set([...current, store.storeName])).sort((left, right) => left.localeCompare(right))
-                                  : current.filter((name) => name !== store.storeName)
-                              ));
+                              const selected = event.target.checked;
+                              updateEditor(editor => ({
+                                ...editor,
+                                selectedStoreNames: selected
+                                  ? [...new Set([...editor.selectedStoreNames, store.storeName])].sort((left, right) => left.localeCompare(right))
+                                  : editor.selectedStoreNames.filter(name => name !== store.storeName),
+                              }));
                             }}
                           />
                         </td>
@@ -330,7 +404,7 @@ export default function MarketplaceStoreScopePanel() {
               </table>
             </div>
           </>
-        )}
+        ) : null}
       </div>
     </div>
   );
