@@ -60,6 +60,7 @@ jobs:
           tests/marketplace-intake-app-promote.test.ts
           tests/marketplace-intake-fee.test.ts
           tests/marketplace-intake-shipping.test.ts
+          tests/marketplace-store-scope-panel.test.tsx
           tests/marketplace-tracking.test.ts
           tests/shipment-count-data.test.ts
           tests/shipment-status-actions.test.ts
