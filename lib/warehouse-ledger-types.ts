@@ -33,3 +33,9 @@ export interface WarehouseLedgerRow {
   reference_id?: string | null;
   scalev_order_id?: number | null;
 }
+
+export interface ConversionSource {
+  productId: number;
+  batchId?: number | null;
+  quantity: number;
+}
