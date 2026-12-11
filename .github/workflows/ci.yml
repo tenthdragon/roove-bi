@@ -50,6 +50,7 @@ jobs:
           tests/date-range-presets.test.ts
           tests/dashboard-date-range.test.tsx
           tests/financial-targets.test.ts
+          tests/financial-settings-bank-accounts.test.tsx
           tests/theme-contrast.test.ts
           tests/theme-preference.test.ts
 
