@@ -71,6 +71,13 @@ export function formatWarehouseLedgerNote(row: WarehouseLedgerNote) {
   return base;
 }
 
+export function buildJakartaDayRange(date: string) {
+  return {
+    from: new Date(`${date}T00:00:00+07:00`).toISOString(),
+    to: new Date(`${date}T23:59:59.999+07:00`).toISOString(),
+  };
+}
+
 export function formatJakartaDateValue(value?: string | Date | null) {
   if (!value) return null;
   const parsed = value instanceof Date ? value : new Date(value);
