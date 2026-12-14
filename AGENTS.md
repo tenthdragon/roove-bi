@@ -26,3 +26,12 @@ requested production release. Read `docs/runbooks/development-staging-production
   `codex/archive-staging-20261018` preserve the combined source. Its database,
   Storage, releases and backups are retained. Do not reactivate or delete them
   unless requested; staging is optional for external integration/reviewer tests.
+
+## Large-module refactoring
+
+For work on oversized modules, read [MODULE_REFACTOR_MASTERPLAN.md](MODULE_REFACTOR_MASTERPLAN.md)
+before choosing the next step. Check the latest `main`, open PRs and local changes
+against the recorded progress. Update the plan when a stage changes, including
+the relevant PR, verification results, remaining risks and next step. Track
+merges and production releases separately. Follow the user's current scope
+and release authorization.
