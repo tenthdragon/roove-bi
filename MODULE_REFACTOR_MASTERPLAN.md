@@ -1,20 +1,91 @@
-# Masterplan refaktor modul besar Roove BI
+# Masterplan teknis Roove BI
 
-**Terakhir diaudit 15 Desember 2026 WIB** · [main 8326ece](https://github.com/tenthdragon/roove-bi/commit/8326ece241ea09b97c3d1266b8f1ead806d2cfaf) · [CI lulus](https://github.com/tenthdragon/roove-bi/actions/runs/49415132174)
+**Pembaruan 15 Desember 2026 WIB** · [main 2637540](https://github.com/tenthdragon/roove-bi/commit/26375407f6ac736b85fea357d95cf5e881c114da) · [CI main](https://github.com/tenthdragon/roove-bi/actions/runs/49418799920)
 
 ## Mulai di sini
 
-**Status** — Audit selesai. Tahap 1 belum dimulai. Belum ada persetujuan implementasi atau rilis untuk tahapan di bawah.
+**Posisi saat penyusunan** — [PR #117](https://github.com/tenthdragon/roove-bi/pull/117) masih draft, [CI PR lulus](https://github.com/tenthdragon/roove-bi/actions/runs/49420545790), dan perubahan belum masuk main maupun produksi. Ukuran halaman pada main adalah 5.200 baris. Angka 4.576 baris berlaku di cabang 1A.
 
-**Langkah berikut yang diusulkan** — Mulai dengan tes perilaku untuk Audit Produk. Pisahkan tampilan Audit Produk terlebih dahulu, lalu tampilan Stock Opname. Keduanya masih berada di [halaman Warehouse](app/dashboard/warehouse/page.tsx). Aksi server Stock Opname sudah dipisahkan di PR #107.
+[Prioritas](#lima-pilar-dan-prioritas) · [Fase A–E](#tahapan-lintas-pilar) · [Tiga pekerjaan terdekat](#antrean-terdekat) · [Refaktor 1A–10](#urutan-yang-diusulkan) · [Catatan progres](#cara-menjaga-konteks)
 
-**Tujuan** — Satu perubahan bisnis bisa ditelusuri, diuji dan ditinjau tanpa membaca ribuan baris alur lain. Pertahankan izin, isolasi workspace, perilaku antarmuka, hasil perhitungan, dan kontrak pemanggil.
+### Catatan tahap Warehouse
+
+**Status** — Tahap 1A sudah diimplementasikan di [PR #117](https://github.com/tenthdragon/roove-bi/pull/117). Tab [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [perhitungan saldo periode](components/warehouse/product-audit.ts) sudah dipisahkan. Lihat PR untuk status review dan merge terbaru. Rilis produksi dicatat terpisah.
+
+**Langkah berikut yang diusulkan** — Periksa CI dan hasil review tahap 1A sebelum melanjutkan ke tes perilaku serta pemisahan tampilan Stock Opname (1B). Tampilan Stock Opname masih berada di [halaman Warehouse](app/dashboard/warehouse/page.tsx). Aksi servernya sudah dipisahkan di PR #107.
+
+**Tujuan** — Lindungi stok dan nilai transaksi, percepat deteksi gangguan, dan mudahkan perubahan tanpa mengubah izin, isolasi workspace, hasil perhitungan atau perilaku pengguna.
 
 **Untuk melanjutkan di sesi baru**
 
-> Baca MODULE_REFACTOR_MASTERPLAN.md dan AGENTS.md. Cocokkan status terakhir dengan main terbaru, PR terbuka, serta perubahan lokal. Ringkas apa yang sudah selesai, tahap berikutnya, dan risikonya. Ikuti ruang lingkup permintaan saya saat ini sebelum melakukan perubahan.
+> Baca MODULE_REFACTOR_MASTERPLAN.md dan AGENTS.md. Cocokkan status terakhir dengan main terbaru, PR terbuka, serta perubahan lokal. Ringkas fase, pilar, tahap berikutnya, dan risikonya. Ikuti ruang lingkup permintaan saya saat ini sebelum melakukan perubahan.
 
 “Isu 3” merujuk pada temuan ketiga audit tech debt. [PR GitHub #3](https://github.com/tenthdragon/roove-bi/pull/3) membahas topik lain. [Checklist logika aplikasi](APP_LOGIC_REVIEW_MASTER_CHECKLIST.md) tetap menjadi rujukan terpisah untuk audit fungsi bisnis.
+
+## Lima pilar dan prioritas
+
+**Keputusan arsitektur yang diusulkan** — Pertahankan TypeScript, Next.js dan PostgreSQL. Pisahkan tampilan, aturan bisnis, akses data dan pekerjaan latar di dalam aplikasi yang sama. Evaluasi layanan atau bahasa tambahan hanya jika pengukuran menunjukkan kendala yang belum teratasi.
+
+| Urutan saat kapasitas terbatas | Pilar | Hasil yang dituju | Ukuran kemajuan |
+|---|---|---|---|
+| 1 | Integritas data | Satu transaksi sah berdampak tepat satu kali, sekalipun permintaan diulang atau gagal di tengah jalan. | Jumlah mutasi ganda, perubahan parsial dan akses lintas workspace pada skenario uji. Target nol. |
+| 2 | Observabilitas dan keandalan | Tim bisa membedakan data sehat, data kedaluwarsa dan pemeriksaan gagal, lalu memulihkan layanan. | Usia laporan per workspace, kegagalan pekerjaan, waktu deteksi dan pemulihan, hasil uji pemulihan arsip. |
+| 3 | Modularisasi | Tiap perubahan bisnis memiliki batas dan pengujian yang jelas. | Perilaku sebelum dan sesudah identik, jumlah berkas besar turun, pemanggil lama tercatat. |
+| 4 | Keamanan tipe | Data dari UI, API dan database memiliki bentuk jelas dan divalidasi sebelum dipakai. | Jumlah berkas dengan `@ts-nocheck`, penggunaan `any` di modul yang disentuh, serta kasus input tidak valid yang tertangani. |
+| 5 | Performa dan skalabilitas | Penyimpanan dan laporan tetap andal saat volume naik. | Durasi p95, proporsi timeout, umur pekerjaan tertua dan kesamaan hasil untuk beban yang setara. |
+
+**Aturan keputusan** — Prioritas di atas berlaku untuk pekerjaan terencana. Jika ada bukti stok atau nilai uang salah, akses lintas workspace, atau kegagalan berulang yang menghambat operasi, dahulukan penanganan alur itu. Catat bukti, batasi dampak dan verifikasi pemulihan sebelum melanjutkan perubahan terkait. Selisih Batch–Ledger perlu dikonfirmasi karena pemindaian bisa bertepatan dengan transaksi.
+
+Modularisasi dan keamanan tipe berjalan bersama pada setiap PR. Pengukuran performa dimulai sejak awal. Urutan optimasi ditentukan setelah terlihat bagian yang lambat. PR yang sudah berjalan dapat ditinjau sambil menyiapkan pengujian risiko.
+
+## Tahapan lintas pilar
+
+Huruf A–E menunjukkan urutan pekerjaan lintas pilar. Nomor 1A–10 di bagian Warehouse dan integrasi tetap merujuk pada daftar refaktor lama. Semua pekerjaan teknis di bawah merupakan usulan. Dokumen ini tidak memberi izin untuk mengubah data, menggabungkan PR atau merilis ke produksi.
+
+| Fase | Pekerjaan dan urutan | Kapan bisa berlanjut |
+|---|---|---|
+| **A · Tetapkan titik awal** | Tinjau PR #117. Periksa status monitor stok dan pengarsipan yang sudah ada. Tentukan sampel pembanding untuk simpan pesanan, ITO dan ongkir. | Ada keputusan review, daftar risiko terbuka, serta catatan sumber dan cara mengukur tiap indikator. Tandai data yang belum tersedia. |
+| **B · Uji integritas Warehouse** | Uji reklasifikasi dahulu, lalu retur (RTS). Simulasikan dua persetujuan bersamaan, pengulangan dan kegagalan antarpenulisan. Uji jalur web dan Telegram sesuai kewenangannya. | Setiap risiko memiliki bukti uji. Bila ada cacat, selesaikan perbaikan terpisah dan tes regresinya sebelum memindahkan alur tulis tersebut. |
+| **C · Selesaikan Warehouse** | Setelah review 1A, lanjutkan UI Stock Opname (1B) dan saldo/WIP (2). Keduanya bisa berjalan selama B bila kontrak tulis tetap sama. Kerjakan 3–4 setelah B, lalu 5–8. | Perilaku, izin, saldo dan urutan mutasi tetap benar. Halaman Warehouse lolos pemeriksaan tipe tanpa pengecualian. Setiap pemanggil lama sudah dimigrasikan atau alasan kompatibilitas dicatat. |
+| **D · Perluas ke integrasi** | Terapkan pola yang teruji ke Marketplace (9), lalu webhook ScaleV (10). Uji efeknya pada stok dan angka keuangan. Optimalkan penyimpanan atau laporan yang terbukti bermasalah dalam PR tersendiri. | Impor dan webhook berulang menghasilkan satu dampak bisnis. Jumlah pesanan, ongkir, stok dan nilai uang cocok per workspace. Ada perbandingan kinerja sebelum dan sesudah. |
+| **E · Evaluasi dan ulangi** | Setelah tiap rilis yang diizinkan, periksa indikator terkait dan catat selisih terhadap kondisi awal. Setelah D, nilai kembali Admin, Marketing, PPIC, Meta dan WABA. | Ada bukti kesehatan atau catatan pemulihan, sisa risiko, serta satu prioritas berikutnya berdasarkan dampak dan frekuensi perubahan. |
+
+### Antrean terdekat
+
+1. **Review 1A** — Periksa [PR #117](https://github.com/tenthdragon/roove-bi/pull/117), khususnya pembacaan saldo awal, tanggal Jakarta, filter lokal dan respons yang datang terlambat. Tinjau tiga peringatan React yang ikut berpindah.
+2. **Buktikan risiko sebelum memperbesar perubahan** — Siapkan dua paket tes terpisah untuk reklasifikasi dan RTS. Mulai dengan data sintetis dan dua workspace. Catat jumlah baris ledger, kuantitas per batch, status permintaan dan identitas pelaku sebelum dan sesudah. Uji pengulangan pada database terisolasi.
+3. **Lanjutkan modularisasi 1B** — Setelah 1A ditinjau, tulis tes tab Stock Opname pada versi lama. Pisahkan UI dengan tipe eksplisit, lalu ulangi tes yang sama. Perubahan transaksi dan SQL keluar dari lingkup 1B.
+
+### Bukti dan kriteria selesai per pilar
+
+#### Integritas data
+
+- Untuk persetujuan serentak dan pengiriman ulang, satu permintaan hanya boleh menghasilkan satu rangkaian mutasi yang sah. Periksa juga kegagalan di antara pembaruan batch, ledger dan status. Pemulihan harus dapat diselesaikan tanpa mengulang mutasi yang sudah tercatat.
+- Untuk operasi tanpa izin atau lintas workspace, harapkan nol perubahan. Bandingkan stok per produk, satuan dan workspace. Gunakan [uji FIFO](tests/warehouse-fifo-database.mjs) dan [uji pemeriksaan stok](tests/warehouse-stock-check-database.mjs) sebagai acuan.
+- Pada jalur Finance dan ScaleV, bandingkan nilai per baris dan total setelah pembulatan. Uji bahwa sinkronisasi ulang mempertahankan [koreksi keuangan yang sah](docs/runbooks/scalev-financial-corrections.md). Konfirmasi aturan tiap bidang sebelum mengubah presisi.
+
+#### Observabilitas dan keandalan
+
+- [Pemeriksaan stok](docs/runbooks/warehouse-stock-checks.md) dijadwalkan setiap 15 menit. Laporan berumur lebih dari 35 menit ditandai usang. Periksa ketepatan waktu per workspace, termasuk saat satu workspace gagal. Catat selisih baru dan yang berubah, lalu periksa lagi setelah pemindaian berikutnya. Tidak ada koreksi stok otomatis.
+- Untuk kasus gagal, catat waktu kejadian, deteksi, pemulihan dan penanggung jawab tindak lanjut. Gunakan identitas transaksi seperlunya tanpa menyimpan rahasia atau data pelanggan dalam masterplan. Usulkan kanal notifikasi dan ambang eskalasi setelah pola kegagalan diketahui.
+- [Pengarsipan rilis](docs/runbooks/production-release-archive.md) sudah memiliki timer. Verifikasi hasil jadwal pertama, lalu pantau kapasitas disk, pekerjaan yang dilewati dan pertumbuhan arsip. Bedakan hasil simulasi, eksekusi terjadwal dan uji ekstraksi. Uji pemulihan di lokasi terisolasi, termasuk kecocokan checksum dan izin berkas.
+
+#### Modularisasi
+
+- Catat pemanggil dan perilaku lama sebelum pemisahan. Buat tes pada versi awal, ulangi setelah pemisahan, lalu bandingkan hasil. Pisahkan kalkulasi yang dapat diuji dari render dan akses data.
+- Gunakan ukuran berkas sebagai petunjuk. Lihat tabel ukuran dan tahapan 1A–10 di bawah. Pantau juga apakah perubahan kecil masih menyentuh banyak bagian yang tidak terkait.
+
+#### Keamanan tipe
+
+- Pada [main 2637540](https://github.com/tenthdragon/roove-bi/commit/26375407f6ac736b85fea357d95cf5e881c114da), pemeriksaan ketat TypeScript aktif dan 16 berkas aplikasi masih memuat `@ts-nocheck`. Hitung berkas terlacak di `app`, `components` dan `lib` dengan cakupan yang sama pada audit berikutnya.
+- Mulai dari tipe baris ledger, batch, sesi opname, payload mutasi dan hasil aksi server. Hindari `any` baru dan pengecualian pemeriksaan pada modul hasil ekstraksi. Bedakan input kosong, angka nol, nilai yang dilewati dan respons gagal.
+- Verifikasi data eksternal saat aplikasi berjalan sebelum menulis ke database. Tambahkan contoh payload rusak, data wajib hilang dan kombinasi nilai tidak sah. Hapus pengecualian per berkas setelah typecheck dan tes perilaku lulus. Koordinasikan pekerjaan pengaturan katalog dengan [PR #103](https://github.com/tenthdragon/roove-bi/pull/103).
+
+#### Performa dan skalabilitas
+
+- Ambil titik awal dari penyimpanan [baris pesanan ScaleV](tests/scalev-order-line-parent-database.mjs), [laporan ITO](tests/ppic-ito-database.mjs), [ongkir](tests/shipping-fee-database.mjs) dan [antrean sinkronisasi](tests/sync-queue-database.mjs). Gunakan rentang tanggal, volume, konkurensi dan kondisi cache yang sebanding.
+- Catat jumlah sampel, durasi yang mencakup 95% permintaan (p95), jumlah timeout dibagi total percobaan dan usia pekerjaan tertua yang masih menunggu. Pisahkan metrik per alur. Nilai awal dan target waktu belum ditetapkan. Tentukan target setelah pengukuran awal dan sebelum optimasi.
+- Periksa rencana eksekusi database, jumlah kueri dan pekerjaan berulang. Terima optimasi setelah hasil bisnis cocok, metrik sasaran membaik dan tingkat kegagalan tidak naik. Gunakan CI untuk menguji kebenaran dan bentuk kueri. Ukur waktu pada beban terkendali. Data lokal yang berupa sampel tidak mewakili total produksi.
 
 ## Progres yang sudah masuk main
 
@@ -25,12 +96,12 @@
 | [#107](https://github.com/tenthdragon/roove-bi/pull/107) | Aksi server Stock Opname | Tampilan masih berada di halaman utama |
 | [#108](https://github.com/tenthdragon/roove-bi/pull/108) | Aksi mutasi stok | Modal dan alur konversi masih berada di halaman utama |
 | [#112](https://github.com/tenthdragon/roove-bi/pull/112), [#114](https://github.com/tenthdragon/roove-bi/pull/114) | Saldo berjalan FIFO dan deteksi selisih Batch–Ledger | Pertahankan tes database dan pemeriksaan stok |
-
-PR #115 adalah pemeliharaan arsip server. Jangan menghitungnya sebagai progres pemisahan modul aplikasi.
+| [#109](https://github.com/tenthdragon/roove-bi/pull/109), [#111](https://github.com/tenthdragon/roove-bi/pull/111), [#113](https://github.com/tenthdragon/roove-bi/pull/113) | Optimasi penyimpanan pesanan, ITO dan ongkir | Bandingkan durasi dan hasil pada beban setara |
+| [#115](https://github.com/tenthdragon/roove-bi/pull/115) | Pengarsipan dependensi rilis lama | Pantau jadwal, ruang disk dan kemampuan pemulihan |
 
 ## Ukuran awal dan hasil audit
 
-Perbandingan [sebelum PR #104](https://github.com/tenthdragon/roove-bi/commit/83b02054e5d2c1f901ac9ab0d210e155cd4628a6) dengan main saat audit. Hitung baris fisik termasuk komentar dan baris kosong pada berkas .ts dan .tsx terlacak di app, components, dan lib.
+Perbandingan [sebelum PR #104](https://github.com/tenthdragon/roove-bi/commit/83b02054e5d2c1f901ac9ab0d210e155cd4628a6) dengan [commit audit 8326ece](https://github.com/tenthdragon/roove-bi/commit/8326ece241ea09b97c3d1266b8f1ead806d2cfaf). Hitung baris fisik termasuk komentar dan baris kosong pada berkas .ts dan .tsx terlacak di app, components, dan lib.
 
 | Ukuran | Sebelum | 15 Desember 2026 |
 |---|---:|---:|
@@ -45,11 +116,11 @@ Dua berkas utama menyusut 21,9%. Sebagian logika berpindah ke modul baru. Angka 
 
 ## Urutan yang diusulkan
 
-Semua tahap berikut masih berupa usulan. Satu tahap bisa mencakup beberapa PR kecil. Tinjau ulang urutan jika ditemukan risiko integritas stok.
+Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa PR kecil. Tinjau ulang urutan jika ditemukan risiko integritas stok.
 
 | Tahap | Status | Lingkup | Bukti yang perlu diperiksa |
 |---|---|---|---|
-| 1A | Berikutnya | Pisahkan ProductAuditTab | Saldo awal, filter, batas waktu Jakarta, urutan mutasi dan pergantian produk |
+| 1A | Implementasi [#117](https://github.com/tenthdragon/roove-bi/pull/117) | Pisahkan ProductAuditTab | Saldo awal, filter, batas waktu Jakarta, urutan mutasi dan pergantian produk |
 | 1B | Belum mulai | Pisahkan StockOpnameTab | Nilai kosong, nol, lewati, simpan, tinjau, kembalikan, setujui dan batalkan |
 | 2 | Belum mulai | Saldo Stock, WIP, modal mutasi dan konversi | Izin, pilihan batch, jumlah, pembatalan dan pemuatan ulang |
 | 3 | Belum mulai | Reklasifikasi, pisahkan UI dan aksi server dalam PR berbeda | Hak akses web dan Telegram, persetujuan bersamaan, kegagalan sebagian |
@@ -88,7 +159,11 @@ Kedua catatan ini merupakan hipotesis dari pembacaan kode. Belum ada bukti insid
 
 ## Cara menjaga konteks
 
-Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singkat di bawah. Catat secara terpisah pekerjaan yang sudah masuk main dan yang benar-benar aktif di produksi. Jika terjadi pekerjaan mendesak di luar urutan, catat titik untuk kembali ke rencana.
+**Catatan per 15 Desember 2026** — Rencana lima pilar disusun pada fase A. Pengukuran p95 dan tingkat timeout belum tersedia. Dua risiko pada fase B belum diuji dalam rencana ini. Tidak ada perubahan operasional untuk perluasan dokumen ini.
+
+Untuk setiap pembaruan, tulis fase, pilar, nomor tahap jika ada, commit atau PR, indikator sebelum dan sesudah, hasil tes, status di main, status produksi, risiko tersisa dan satu tindakan berikutnya. Gunakan “belum diukur” untuk nilai yang belum diketahui. Pertahankan tabel audit awal sebagai pembanding.
+
+Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singkat di bawah. Jika terjadi pekerjaan mendesak di luar urutan, catat titik untuk kembali ke rencana.
 
 - **Sebelum mulai** — Periksa main dan PR yang relevan. Catat perilaku lama, pemanggil, izin serta batas pekerjaan.
 - **Sebelum merge** — Periksa perubahan dengan tes yang relevan, typecheck aplikasi, lint, build dan CI. Catat hasil review serta risiko yang masih terbuka. Ikuti [AGENTS.md](AGENTS.md) dan [runbook rilis](docs/runbooks/development-staging-production.md).
@@ -97,3 +172,4 @@ Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singka
 | Tanggal WIB | Tahap | Bukti dan hasil | Status rilis | Lanjut |
 |---|---|---|---|---|
 | 15 Des 2026 | Audit ulang | main 8326ece, CI lulus, dua risiko perlu pengujian | Dokumentasi saja | 1A, tes perilaku Audit Produk |
+| 15 Des 2026 | 1A | [#117](https://github.com/tenthdragon/roove-bi/pull/117) · Halaman Warehouse 5.200 → 4.576 baris. 15 tes tab lulus sebelum dan sesudah, termasuk 5 tes baru. 170 tes Warehouse, typecheck, lint dan build lokal lulus. Tiga peringatan React terkait pembaruan state di effect tetap ada di tab hasil pemisahan. | Belum dirilis saat PR dibuka | Tinjau urutan mutasi, filter dan respons saat berganti produk. Berikutnya 1B. |
