@@ -1091,11 +1091,16 @@ export async function getITOData(months: number = 6, source: 'warehouse' | 'scal
 
   // Get monthly movements (from warehouse ledger or Scalev orders)
   const rpcName = source === 'scalev' ? 'ppic_monthly_movements_scalev' : 'ppic_monthly_movements';
-  const { data: movements, error: movErr } = await svc.rpc(rpcName, {
-    p_workspace_id: workspaceId,
-    p_months: months,
-  });
-  if (movErr) throw movErr;
+  const params = { p_workspace_id: workspaceId, p_months: months };
+  let movementResult = await svc.rpc(rpcName, params);
+  // A cold Scalev report can time out on its first read. Retry the same
+  // read once, never a user cancellation or another database error.
+  if (source === 'scalev' && movementResult.error?.code === '57014'
+      && /statement timeout/i.test(movementResult.error.message)) {
+    movementResult = await svc.rpc(rpcName, params);
+  }
+  if (movementResult.error) throw movementResult.error;
+  const movements = movementResult.data;
 
   // Get current stock balance
   const { data: stockData } = await svc.from('v_warehouse_stock_balance').select('*').eq('workspace_id', workspaceId);

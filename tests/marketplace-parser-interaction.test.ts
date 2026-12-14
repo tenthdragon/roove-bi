@@ -165,3 +165,24 @@ test('catalog reload revalidates every order while preserving archived source an
  try{await upload(rendered.root);assert.match(content(rendered.root),/1 perlu diselesaikan/);await click(rendered.root,'Muat ulang katalog');assert.match(content(rendered.root),/1 order valid/);assert.equal(rendered.root.findByProps({'aria-label':'Konfirmasi hasil parsing'}).props.checked,false);assert.match(content(rendered.root),/pembeli-test/);assert.match(content(rendered.root),/00012345/);}
  finally{act(() => rendered.unmount());}
 });
+
+test('an outdated download action requires a fresh review and never retries the archived export', async () => {
+  const { UnrecognizedActionError } = require('next/dist/client/components/unrecognized-action-error');
+  const p = props();
+  let attempts = 0;
+  p.prepareDownload = async () => { attempts++; throw new UnrecognizedActionError('stale action'); };
+  const intercepted = interceptDownload(), rendered = mountTool(p);
+  try {
+    await upload(rendered.root);
+    await review(rendered.root);
+    await click(rendered.root, 'Download CSV');
+    assert.equal(attempts, 1);
+    assert.equal(intercepted.blob(), undefined);
+    assert.match(content(rendered.root.findByProps({ role: 'alert' })), /Riwayat batch/);
+    assert.equal(buttons(rendered.root, 'Muat ulang halaman')[0].props.disabled, false);
+    const checkbox = rendered.root.findByProps({ 'aria-label': 'Konfirmasi hasil parsing' });
+    assert.equal(checkbox.props.checked, false);
+    assert.equal(checkbox.props.disabled, true);
+    assert.equal(buttons(rendered.root, 'Download CSV')[0].props.disabled, true);
+  } finally { act(() => rendered.unmount()); intercepted.restore(); }
+});

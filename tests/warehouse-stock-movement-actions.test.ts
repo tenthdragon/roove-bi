@@ -316,7 +316,7 @@ for (const mode of ['same_product', 'decompose'] as const) {
       warehouse_rts_verifications: [{ id: 5, workspace_id: W, status: 'pending', order_id: 123 }],
       warehouse_rts_verification_items: [{ id: 9, workspace_id: W, verification_id: 5, expected_qty: 2, warehouse_product_id: 1, warehouse_products: product() }],
     }));
-    const payload = { items: [{ itemId: 9, mode, restockQty: 2, targetBatchId: 1, allocations: [{ targetProductId: 2, targetBatchId: 2, quantity: 2 }] }] };
+    const payload = { notes: '  approved  ', items: [{ itemId: 9, mode, restockQty: 2, targetBatchId: 1, allocations: [{ targetProductId: 2, targetBatchId: 2, quantity: 2 }] }] };
     h.control.denyPermission = true;
     assert.equal((await h.actions.completeWarehouseRTSVerification(5, payload)).success, false);
     assert.deepEqual(h.permissions, ['warehouse', 'wh:stock_masuk']);
@@ -329,5 +329,51 @@ for (const mode of ['same_product', 'decompose'] as const) {
     assert.deepEqual([row.warehouse_product_id, row.batch_id], [targetId, targetId]);
     assert.deepEqual(h.db.warehouse_batches.map(b => b.current_qty), mode === 'decompose' ? [10, 12] : [12, 10]);
     assert.equal(h.db.warehouse_rts_verifications[0].status, 'completed');
+    assert.equal(h.db.warehouse_rts_verifications[0].notes, 'approved');
   });
 }
+
+for (const [reason, quantity, targetBatchId, expected] of [
+  ['excess total', 2, 1, /Total alokasi/],
+  ['negative quantity', -1, 1, /negatif/],
+  ['non-finite quantity', NaN, 1, /tidak valid/],
+  ['missing batch', 1, 999, /batch/i],
+] as const) {
+  test(`RTS rejects ${reason} on the last allocation before writing any item`, async () => {
+    const h = harness(stock({
+      warehouse_rts_verifications: [{ id: 5, workspace_id: W, status: 'pending', order_id: 123 }],
+      warehouse_rts_verification_items: [8, 9].map(id => ({
+        id, workspace_id: W, verification_id: 5, expected_qty: 2, warehouse_product_id: 1, warehouse_products: product(),
+      })),
+    }));
+    const result = await h.actions.completeWarehouseRTSVerification(5, { items: [
+      { itemId: 8, mode: 'same_product', restockQty: 1, targetBatchId: 1 },
+      { itemId: 9, mode: 'decompose', allocations: [
+        { targetProductId: 1, targetBatchId: 1, quantity: 1 },
+        { targetProductId: 1, targetBatchId, quantity },
+      ] },
+    ] });
+    assert.equal(result.success, false);
+    if (!result.success) assert.match(result.error, expected);
+    assert.deepEqual(writes(h), []);
+    assert.equal(h.db.warehouse_batches[0].current_qty, 10);
+    assert.equal(h.db.warehouse_rts_verifications[0].status, 'pending');
+    assert.deepEqual(h.notifications, []);
+  });
+}
+
+test('RTS rejects a malformed header note before a valid receipt can change stock', async () => {
+  const h = harness(stock({
+    warehouse_rts_verifications: [{ id: 5, workspace_id: W, status: 'pending', order_id: 123 }],
+    warehouse_rts_verification_items: [{ id: 9, workspace_id: W, verification_id: 5, expected_qty: 2, warehouse_product_id: 1, warehouse_products: product() }],
+  }));
+  const result = await h.actions.completeWarehouseRTSVerification(5, {
+    // @ts-expect-error Server Action requests can carry invalid runtime values.
+    notes: 42,
+    items: [{ itemId: 9, mode: 'same_product', restockQty: 2, targetBatchId: 1 }],
+  });
+  assert.equal(result.success, false);
+  if (!result.success) assert.match(result.error, /Catatan verifikasi RTS/);
+  assert.deepEqual(writes(h), []);
+  assert.deepEqual(h.notifications, []);
+});
