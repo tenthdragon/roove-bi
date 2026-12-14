@@ -140,6 +140,8 @@ jobs:
           exit 1
       - name: Check approval, rejection and tenant isolation
         run: node tests/workspace-access-requests-database.mjs --ci
+      - name: Check ScaleV order-line parent lookup and tenant isolation
+        run: node tests/scalev-order-line-parent-database.mjs --ci
       - name: Check ScaleV financial corrections survive synchronization
         run: node tests/scalev-financial-corrections-database.mjs --ci
       - name: Check sync queue fairness and concurrent claims
