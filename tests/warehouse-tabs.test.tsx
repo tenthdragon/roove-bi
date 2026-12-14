@@ -33,9 +33,24 @@ function text(node: any): string {
   return (node.children ?? []).map(text).join('');
 }
 
-async function mount(t: { after: (fn: () => Promise<void>) => void }, options: { state?: typeof goLive | { goLiveAt: null }; empty?: boolean; ledgerError?: string; check?: () => Promise<unknown> } = {}) {
+const auditProducts = [
+  { id: 10, name: 'Produk A', category: 'fg', warehouse: 'BTN', entity: 'RLB', unit: 'pcs' },
+  { id: 20, name: 'Produk B', category: 'sachet', warehouse: 'BTN', entity: 'JHN', unit: 'box' },
+];
+
+type AuditData = { stock: number; opening: number; rows: typeof ledgerRows };
+type MountOptions = {
+  state?: typeof goLive | { goLiveAt: null };
+  empty?: boolean;
+  ledgerError?: string;
+  check?: () => Promise<unknown>;
+  audit?: (productId: number) => Promise<AuditData>;
+};
+
+async function mount(t: { after: (fn: () => Promise<void>) => void }, options: MountOptions = {}) {
   const data = { ledger: structuredClone(options.empty ? [] : ledgerRows), batches: structuredClone(options.empty ? [] : batches) };
   const requests: Record<string, any>[] = [];
+  const audit = options.audit ?? (async () => ({ stock: 19, opening: 10, rows: data.ledger }));
   const stubs: Record<string, any> = {
     react: React,
     'react/jsx-runtime': require('react/jsx-runtime'),
@@ -45,7 +60,12 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: {
     '@/lib/WorkspaceContext': { useWorkspace: () => ({ activeWorkspace: { id: 'workspace' } }) },
     '@/lib/PermissionsContext': { usePermissions: () => ({ can: () => true }) },
     '@/lib/warehouse-actions': {}, '@/lib/ppic-actions': {},
-    '@/lib/warehouse-product-actions': {},
+    '@/lib/warehouse-product-actions': {
+      getProducts: async (filters: Record<string, unknown>) => {
+        requests.push({ action: 'products', ...filters });
+        return auditProducts;
+      },
+    },
     '@/lib/warehouse-stock-opname-actions': {},
     '@/lib/warehouse-stock-movement-actions': {},
     '@/lib/warehouse-ledger-actions': {
@@ -56,10 +76,18 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: {
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
       getDailyMovementSummary: async () => [],
       getStockByBatch: async () => { requests.push({ action: 'batch' }); return data.batches; },
+      getStockBalance: async (productId: number) => {
+        requests.push({ action: 'balance', productId });
+        return [{ current_stock: (await audit(productId)).stock }];
+      },
+      getLedgerQuantitySum: async (filters: { productId: number }) => {
+        requests.push({ action: 'opening', ...filters });
+        return (await audit(filters.productId)).opening;
+      },
       getLedgerHistory: async (filters: Record<string, unknown>) => {
         requests.push({ action: 'ledger', ...filters });
         if (options.ledgerError) throw new Error(options.ledgerError);
-        return data.ledger;
+        return typeof filters.productId === 'number' ? (await audit(filters.productId)).rows : data.ledger;
       },
     },
     recharts: Object.fromEntries(['BarChart', 'Bar', 'XAxis', 'YAxis', 'Tooltip', 'ResponsiveContainer', 'Legend', 'CartesianGrid'].map(name => [name, ({ children }: any) => <div>{children}</div>])),
@@ -92,8 +120,11 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: {
     content: () => text(renderer.root),
     rows: () => renderer.root.findByType('tbody').findAllByType('tr').map((row: any) => row.findAllByType('td').map(text)),
     click: async (label: string) => { await act(async () => button(label).props.onClick()); },
-    change: async (type: string, value: string) => {
-      const input = renderer.root.findAllByType('input').find((node: any) => node.props.type === type);
+    select: async (value: string) => {
+      await act(async () => renderer.root.findByType('select').props.onChange({ target: { value } }));
+    },
+    change: async (type: string, value: string, index = 0) => {
+      const input = renderer.root.findAllByType('input').filter((node: any) => node.props.type === type)[index];
       assert.ok(input, `Missing input: ${type}`);
       await act(async () => input.props.onChange({ target: { value } }));
     },
@@ -234,4 +265,122 @@ test('failed, missing and mismatched workspace checks never indicate healthy sto
   await page.click('Muat ulang');
   assert.match(page.content(), /Tidak ada selisih/);
   assert.doesNotMatch(page.content(), /lebih dari 35 menit/);
+});
+
+test('Audit Produk requests active products, Jakarta day boundaries and an exclusive opening balance', async t => {
+  const page = await mount(t);
+  await page.click('Audit Produk');
+  assert.deepEqual(page.requests, [{ action: 'products', activeOnly: true }]);
+  assert.match(page.content(), /Pilih satu produk untuk mulai audit/);
+  await page.change('date', '2020-04-23', 1);
+  await page.change('date', '2020-04-22');
+  await page.select('10');
+  const dateFrom = '2020-04-21T17:00:00.000Z';
+  assert.deepEqual(page.requests.slice(1), [
+    { action: 'balance', productId: 10 },
+    { action: 'ledger', productId: 10, dateFrom, dateTo: '2020-04-23T16:59:59.999Z', limit: 10000, shipmentGoLiveAt: goLive.goLiveAt },
+    { action: 'opening', productId: 10, beforeDateExclusive: dateFrom, shipmentGoLiveAt: goLive.goLiveAt },
+  ]);
+  assert.match(page.content(), /Saldo Awal Periode10Sejak/);
+  assert.match(page.content(), /Saldo Akhir Periode11Net/);
+  assert.match(page.content(), /Saldo Sekarang19/);
+  await page.change('date', '2020-04-24');
+  assert.match(page.content(), /Tanggal awal tidak boleh lebih besar/);
+  assert.equal(page.requests.length, 4);
+  assert.match(page.content(), /Saldo Awal Periode0Sejak/);
+  await page.change('date', '');
+  assert.equal(page.requests.length, 5);
+  assert.equal(page.requests.at(-1)!.action, 'ledger');
+  assert.equal(page.requests.at(-1)!.dateFrom, undefined);
+  assert.match(page.content(), /Saldo Awal Periode0Awal data/);
+});
+
+test('Audit Produk computes balances oldest first with ID tie-break and filters only the displayed rows', async t => {
+  const rows = [
+    { ...ledgerRows[1], id: 12, quantity: -5, running_balance: 123 },
+    { ...ledgerRows[2], id: 1, quantity: 4, running_balance: 3 },
+    { ...ledgerRows[0], id: 9, created_at: ledgerRows[1].created_at, running_balance: 4 },
+  ];
+  const page = await mount(t, { audit: async () => ({ stock: 19, opening: 1, rows }) });
+  await page.click('Audit Produk');
+  await page.change('date', '2020-04-22', 1);
+  await page.change('date', '2020-04-22');
+  await page.select('10');
+  const expected = [['Adjust', '+4', '3'], ['Keluar', '-5', '-1'], ['Masuk', '+3', '4']];
+  const balances = () => page.rows().map((row: string[]) => row.slice(1, 4));
+  assert.deepEqual(balances(), expected);
+  assert.match(page.content(), /Terdeteksi 1 row/);
+  assert.match(page.content(), /1 movement yang membuat running balance sempat minus/);
+  const requestCount = page.requests.length;
+  await page.change('text', 'jHn');
+  assert.equal(page.renderer.root.findByType('select').props.value, '10');
+  assert.deepEqual(page.renderer.root.findAllByType('option').map((n: any) => n.props.value), ['', 10, 20]);
+  await page.click('Keluar (1)');
+  for (const q of ['order-two', 'OPERATOR@', 'deduction lama']) {
+    await page.change('text', q, 1);
+    assert.deepEqual(balances(), [expected[1]]);
+  }
+  assert.match(page.content(), /Menampilkan 1 dari 3 row ledger/);
+  assert.match(page.content(), /Total Masuk73 row ledger/);
+  assert.match(page.content(), /Total Keluar5Sampai/);
+  assert.match(page.content(), /Saldo Akhir Periode3Net \+2/);
+  assert.match(page.content(), /Saldo Terendah-1/);
+  await page.change('text', 'lot-1', 1);
+  assert.match(page.content(), /Tidak ditemukan row ledger/);
+  await page.click('Reset Filter Lokal');
+  assert.deepEqual(balances(), expected);
+  assert.equal(page.requests.length, requestCount);
+  assert.deepEqual(rows.map(r => r.id), [12, 1, 9]);
+});
+
+test('Audit Produk suppresses mismatches before and on go-live and while activation is pending', async t => {
+  for (const state of [goLive, { goLiveAt: null }]) {
+    const page = await mount(t, { state, audit: async () => ({ stock: -2, opening: 0, rows: ledgerRows }) });
+    await page.click('Audit Produk');
+    await page.select('10');
+    assert.equal(page.requests.at(-1)!.shipmentGoLiveAt, state.goLiveAt);
+    assert.match(page.content(), /Saldo saat ini untuk Produk A sedang minus 2 unit/);
+    for (const day of ['2020-04-21', '2020-04-20']) {
+      await page.change('date', day);
+      assert.match(page.content(), /Mode Operasional Pra-SO/);
+      assert.doesNotMatch(page.content(), /Terdeteksi/);
+      assert.equal(page.rows()[0][3], '1');
+    }
+    await page.change('date', '2020-04-22', 1);
+    await page.change('date', '2020-04-22');
+    assert.equal(page.content().includes('Terdeteksi 3 row'), state.goLiveAt !== null);
+  }
+});
+
+test('Audit Produk ignores late balances and history after switching products', async t => {
+  let finish!: (data: AuditData) => void;
+  const pending = new Promise<AuditData>(resolve => { finish = resolve; });
+  const page = await mount(t, {
+    audit: async id => id === 10 ? pending : { stock: 25, opening: 7, rows: [] },
+  });
+  await page.click('Audit Produk');
+  await page.select('10');
+  assert.match(page.content(), /Memuat history ledger/);
+  await page.select('20');
+  assert.match(page.content(), /Saldo Sekarang25/);
+  await act(async () => finish({ stock: -9, opening: 50, rows: ledgerRows }));
+  assert.match(page.content(), /Saldo Sekarang25/);
+  assert.match(page.content(), /Saldo Awal Periode7Sejak/);
+  assert.match(page.content(), /Saldo Akhir Periode7Net/);
+  assert.match(page.content(), /Tidak ada movement/);
+  assert.doesNotMatch(page.content(), /ORDER-TWO|sedang minus|Memuat history ledger/);
+});
+
+test('Audit Produk clears previous history and opening balance when a new ledger request fails', async t => {
+  const page = await mount(t, { audit: async id => {
+    if (id === 20) throw new Error('Pembacaan gagal');
+    return { opening: 10, stock: 15, rows: ledgerRows };
+  } });
+  await page.click('Audit Produk');
+  await page.select('10');
+  assert.match(page.content(), /ORDER-TWO/);
+  await page.select('20');
+  assert.match(page.content(), /Pembacaan gagal/);
+  assert.match(page.content(), /Saldo Awal Periode0Sejak/);
+  assert.doesNotMatch(page.content(), /ORDER-TWO|Memuat history ledger/);
 });
