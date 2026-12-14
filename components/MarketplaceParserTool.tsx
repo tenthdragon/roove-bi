@@ -1,5 +1,6 @@
 'use client';
 
+import { unstable_isUnrecognizedActionError as isUnrecognizedActionError } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, ChevronDown, Download, FileSpreadsheet, RefreshCw, Settings2, Upload } from 'lucide-react';
 import { projectMarketplace, exportBusinessCsv, orderReady } from '@/lib/marketplace-parser/project';
@@ -46,6 +47,7 @@ export default function MarketplaceParserTool({ context,saveConfig,loadCatalog,s
   const [error,setError] = useState(''), [notice,setNotice] = useState(''), [catalogError,setCatalogError] = useState(false);
   const [search,setSearch] = useState(''), [status,setStatus] = useState('all'), [page,setPage] = useState(0), [expanded,setExpanded] = useState<string | null>(null);
   const [showCsv,setShowCsv] = useState(false), [reviewed,setReviewed] = useState(false), [downloaded,setDownloaded] = useState(false);
+  const [needsReload, setNeedsReload] = useState(false);
   const [repairing,setRepairing] = useState(false);
   const request = useRef(0), catalogRequest = useRef(0), mounted = useRef(true);
   const errorSummary = useRef<HTMLDivElement>(null);
@@ -93,14 +95,14 @@ export default function MarketplaceParserTool({ context,saveConfig,loadCatalog,s
     catch (e) { return { projection: null,error: e instanceof Error ? e.message : 'Parsing gagal.' }; }
   },[file,account,date,config,revision,catalog,edits,batch]);
   useEffect(() => {
-    if (!error && !result.error) return;
+    if (!needsReload && !error && !result.error) return;
     errorSummary.current?.focus({ preventScroll: true });
     errorSummary.current?.scrollIntoView({ block: 'center',behavior: 'auto' });
-  },[error,result.error]);
+  },[needsReload,error,result.error]);
   const projection = result.projection, orders = projection?.orders || [], ready = orders.filter(orderReady), blocked = orders.length - ready.length;
   const selectedAccount = config.accounts.find(a => a.id === account);
   const configurationReady = revision > 0 && !migrationNotes.length;
-  const canReview = !!orders.length && !blocked && !busy && !dirty && !catalogError && configurationReady;
+  const canReview = !needsReload && !!orders.length && !blocked && !busy && !dirty && !catalogError && configurationReady;
   const visible = orders.filter(o => (status !== 'blocked' || !orderReady(o)) && (status !== 'ready' || orderReady(o)) && `${o.source.externalId} ${o.source.username} ${o.source.tracking} ${o.courier} ${o.store} ${o.business} ${o.lines.map(l => `${l.sku} ${l.source.name} ${l.bundleName}`).join(' ')}`.toLowerCase().includes(search.toLowerCase()));
   const currentPage = Math.min(page,Math.max(0,Math.ceil(visible.length / 25) - 1)), shown = visible.slice(currentPage * 25,currentPage * 25 + 25);
   function changeDraft(next: ParserConfig) { setDraft(next); changed(); }
@@ -161,7 +163,17 @@ export default function MarketplaceParserTool({ context,saveConfig,loadCatalog,s
       if (prepared.business !== selectedAccount.business || prepared.csv !== exportBusinessCsv(projection,selectedAccount.business)) throw new Error('Hasil validasi berubah dari preview. Muat ulang katalog dan periksa kembali.');
       saveText(prepared.csv,`scalev-${selectedAccount.label.replace(/[^a-z0-9_-]/gi,'_')}-${prepared.business}-${date}.csv`,'text/csv;charset=utf-8');
       setDownloaded(true);setLastExport(prepared.exportId||''); setNotice(`CSV ${prepared.business} diunduh setelah validasi ulang. Upload ke Business ${prepared.business} di Scalev.`);
-    } catch (e) { if (mounted.current) { setReviewed(false); setError(e instanceof Error ? e.message : 'Download belum dapat diproses.'); } }
+    } catch (e) {
+      if (!mounted.current) return;
+      setReviewed(false);
+      // Preparing an export writes its archive. Never silently replay it after a deploy.
+      if (isUnrecognizedActionError(e)) {
+        setNeedsReload(true);
+        changed();
+      } else {
+        setError(e instanceof Error ? e.message : 'Download belum dapat diproses.');
+      }
+    }
     finally { if (mounted.current) setDownloading(false); }
   }
   async function loadBatch(id:string){
@@ -178,7 +190,13 @@ export default function MarketplaceParserTool({ context,saveConfig,loadCatalog,s
     <header className={styles.header}><div><h1>Marketplace Data Parser</h1><p>File marketplace tetap utuh. Cocokkan bundle, tetapkan Store, lalu download CSV Scalev.</p></div><button className={styles.secondary} disabled={busy} onClick={() => setConfigOpen(v => !v)} aria-expanded={configOpen}><Settings2 size={16}/>Aturan parsing</button><button className={styles.secondary} onClick={()=>setArchiveOpen(v=>!v)} aria-expanded={archiveOpen}>Riwayat batch</button></header>
     {archiveOpen&&<MarketplaceParserArchive key={batch?.id||'history'} workspace={context.workspaceId} busy={busy} list={listBatches} listExports={listExports} open={loadBatch}/>}
     <ol className={styles.steps} aria-label="Alur parsing"><li aria-current={!file ? 'step' : undefined}>Upload XLSX</li><li aria-current={file && !reviewed ? 'step' : undefined}>Validasi hasil</li><li aria-current={reviewed ? 'step' : undefined}>Download CSV Scalev</li></ol>
-    {(error || result.error) && <div ref={errorSummary} tabIndex={-1} className={styles.error} role="alert"><AlertCircle size={18}/><span>{error || result.error}</span></div>}
+    {(needsReload || error || result.error) && <div ref={errorSummary} tabIndex={-1} className={styles.error} role="alert">
+      <AlertCircle size={18}/>
+      {needsReload ? <>
+        <span>Aplikasi sudah diperbarui. Muat ulang halaman, lalu buka file dari Riwayat batch dan periksa kembali sebelum mengunduh CSV.</span>
+        <button className={styles.secondary} disabled={busy || dirty} onClick={() => window.location.reload()}>Muat ulang halaman</button>
+      </> : <span>{error || result.error}</span>}
+    </div>}
     {notice && <div className={styles.notice} role="status">{notice}</div>}
     {!!migrationNotes.length && <div className={styles.hint}><AlertCircle size={18}/><div>{migrationNotes.map(note => <p key={note}>{note}</p>)}</div></div>}
     {dirty && <div className={styles.hint} role="status">Ada perubahan aturan yang belum disimpan. Simpan untuk tim sebelum melanjutkan download.</div>}
