@@ -3854,6 +3854,10 @@ export async function completeWarehouseRTSVerification(
       workspaceId,
     );
     // Validate the entire verification before any batch, ledger or review writes.
+    if (payload.notes != null && typeof payload.notes !== 'string') {
+      throw new Error('Catatan verifikasi RTS harus berupa teks.');
+    }
+    const verificationNotes = payload.notes?.trim() || null;
     const plans = [];
     for (const item of verificationItems) {
       const receipts: Parameters<typeof recordStockInInternal>[] = [];
@@ -4009,7 +4013,7 @@ export async function completeWarehouseRTSVerification(
       .from('warehouse_rts_verifications')
       .update({
         status: 'completed',
-        notes: payload.notes?.trim() || null,
+        notes: verificationNotes,
         reviewed_by: userId,
         completed_at: now,
         updated_at: now,
