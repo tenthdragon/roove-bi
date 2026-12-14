@@ -4,9 +4,9 @@
 
 ## Mulai di sini
 
-**Status** — Audit selesai. Tahap 1 belum dimulai. Belum ada persetujuan implementasi atau rilis untuk tahapan di bawah.
+**Status** — Tahap 1A sudah diimplementasikan di [PR #117](https://github.com/tenthdragon/roove-bi/pull/117). Tab [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [perhitungan saldo periode](components/warehouse/product-audit.ts) sudah dipisahkan. Lihat PR untuk status review dan merge terbaru. Rilis produksi dicatat terpisah.
 
-**Langkah berikut yang diusulkan** — Mulai dengan tes perilaku untuk Audit Produk. Pisahkan tampilan Audit Produk terlebih dahulu, lalu tampilan Stock Opname. Keduanya masih berada di [halaman Warehouse](app/dashboard/warehouse/page.tsx). Aksi server Stock Opname sudah dipisahkan di PR #107.
+**Langkah berikut yang diusulkan** — Periksa CI dan hasil review tahap 1A sebelum melanjutkan ke tes perilaku serta pemisahan tampilan Stock Opname (1B). Tampilan Stock Opname masih berada di [halaman Warehouse](app/dashboard/warehouse/page.tsx). Aksi servernya sudah dipisahkan di PR #107.
 
 **Tujuan** — Satu perubahan bisnis bisa ditelusuri, diuji dan ditinjau tanpa membaca ribuan baris alur lain. Pertahankan izin, isolasi workspace, perilaku antarmuka, hasil perhitungan, dan kontrak pemanggil.
 
@@ -45,11 +45,11 @@ Dua berkas utama menyusut 21,9%. Sebagian logika berpindah ke modul baru. Angka 
 
 ## Urutan yang diusulkan
 
-Semua tahap berikut masih berupa usulan. Satu tahap bisa mencakup beberapa PR kecil. Tinjau ulang urutan jika ditemukan risiko integritas stok.
+Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa PR kecil. Tinjau ulang urutan jika ditemukan risiko integritas stok.
 
 | Tahap | Status | Lingkup | Bukti yang perlu diperiksa |
 |---|---|---|---|
-| 1A | Berikutnya | Pisahkan ProductAuditTab | Saldo awal, filter, batas waktu Jakarta, urutan mutasi dan pergantian produk |
+| 1A | Implementasi [#117](https://github.com/tenthdragon/roove-bi/pull/117) | Pisahkan ProductAuditTab | Saldo awal, filter, batas waktu Jakarta, urutan mutasi dan pergantian produk |
 | 1B | Belum mulai | Pisahkan StockOpnameTab | Nilai kosong, nol, lewati, simpan, tinjau, kembalikan, setujui dan batalkan |
 | 2 | Belum mulai | Saldo Stock, WIP, modal mutasi dan konversi | Izin, pilihan batch, jumlah, pembatalan dan pemuatan ulang |
 | 3 | Belum mulai | Reklasifikasi, pisahkan UI dan aksi server dalam PR berbeda | Hak akses web dan Telegram, persetujuan bersamaan, kegagalan sebagian |
@@ -97,3 +97,4 @@ Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singka
 | Tanggal WIB | Tahap | Bukti dan hasil | Status rilis | Lanjut |
 |---|---|---|---|---|
 | 15 Des 2026 | Audit ulang | main 8326ece, CI lulus, dua risiko perlu pengujian | Dokumentasi saja | 1A, tes perilaku Audit Produk |
+| 15 Des 2026 | 1A | [#117](https://github.com/tenthdragon/roove-bi/pull/117) · Halaman Warehouse 5.200 → 4.576 baris. 15 tes tab lulus sebelum dan sesudah, termasuk 5 tes baru. 170 tes Warehouse, typecheck, lint dan build lokal lulus. Tiga peringatan React terkait pembaruan state di effect tetap ada di tab hasil pemisahan. | Belum dirilis saat PR dibuka | Tinjau urutan mutasi, filter dan respons saat berganti produk. Berikutnya 1B. |
