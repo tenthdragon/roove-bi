@@ -2,13 +2,11 @@
 
 **Pembaruan 15 Desember 2026 WIB** · [main 2637540](https://github.com/tenthdragon/roove-bi/commit/26375407f6ac736b85fea357d95cf5e881c114da) · [CI main](https://github.com/tenthdragon/roove-bi/actions/runs/49418799920)
 
-## Mulai di sini
-
 **Posisi saat penyusunan** — [PR #117](https://github.com/tenthdragon/roove-bi/pull/117) masih draft, [CI PR lulus](https://github.com/tenthdragon/roove-bi/actions/runs/49420545790), dan perubahan belum masuk main maupun produksi. Ukuran halaman pada main adalah 5.200 baris. Angka 4.576 baris berlaku di cabang 1A.
 
 [Prioritas](#lima-pilar-dan-prioritas) · [Fase A–E](#tahapan-lintas-pilar) · [Tiga pekerjaan terdekat](#antrean-terdekat) · [Refaktor 1A–10](#urutan-yang-diusulkan) · [Catatan progres](#cara-menjaga-konteks)
 
-### Catatan tahap Warehouse
+## Mulai di sini
 
 **Status** — Tahap 1A sudah diimplementasikan di [PR #117](https://github.com/tenthdragon/roove-bi/pull/117). Tab [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [perhitungan saldo periode](components/warehouse/product-audit.ts) sudah dipisahkan. Lihat PR untuk status review dan merge terbaru. Rilis produksi dicatat terpisah.
 
