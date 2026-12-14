@@ -1,5 +1,6 @@
 import { unstable_cache } from 'next/cache';
 
+import { runWithConcurrency } from './run-with-concurrency';
 import { createServiceSupabase } from './supabase-server';
 
 export interface ShippingFeeRow {
@@ -16,7 +17,22 @@ interface DateRangeChunk {
 
 const DEFAULT_CHUNK_DAYS = 7;
 const DIRECT_QUERY_DAY_THRESHOLD = 14;
-const CHUNK_CONCURRENCY = 4;
+const RPC_CONCURRENCY = 4;
+
+// Share one FIFO across server bundles in this process. A range can split
+// recursively, so only an actual RPC may hold a slot.
+interface ShippingPool {
+  active: number;
+  waiting: Array<() => void>;
+  pending: Map<string, Promise<ShippingFeeRow[]>>;
+}
+
+const server = globalThis as typeof globalThis & { shippingFeePool?: ShippingPool };
+const pool: ShippingPool = server.shippingFeePool ??= {
+  active: 0,
+  waiting: [],
+  pending: new Map(),
+};
 
 function parseIsoDate(value: string) {
   return new Date(`${value}T00:00:00Z`);
@@ -91,81 +107,85 @@ export function mergeShippingFeeRows(groups: ShippingFeeRow[][]) {
   );
 }
 
-async function runWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T) => Promise<R>,
-) {
-  const results: R[] = new Array(items.length);
-  let nextIndex = 0;
-
-  async function consume() {
-    while (true) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      if (currentIndex >= items.length) return;
-      results[currentIndex] = await worker(items[currentIndex]);
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, () => consume()),
-  );
-
-  return results;
-}
-
 function isStatementTimeoutError(error: unknown) {
   if (!(error instanceof Error)) return false;
   return /statement timeout|canceling statement due to statement timeout/i.test(error.message);
 }
 
-async function fetchShippingFeeChunk(workspaceId: string, from: string, to: string) {
-  const svc = createServiceSupabase();
-  const result = await svc.rpc('get_workspace_daily_shipping_charge_data', {
-    p_workspace_id: workspaceId,
-    p_from: from,
-    p_to: to,
-  });
+async function fetchShippingFeeChunk(workspaceId: string, from: string, to: string, revision: number) {
+  const key = JSON.stringify([workspaceId, from, to, revision]);
+  const pending = pool.pending.get(key);
+  if (pending) return pending;
 
-  if (result.error) {
-    throw new Error(result.error.message);
+  const request = queryShippingFees(workspaceId, from, to);
+  pool.pending.set(key, request);
+  try {
+    return await request;
+  } finally {
+    pool.pending.delete(key);
+  }
+}
+
+async function queryShippingFees(workspaceId: string, from: string, to: string) {
+  if (pool.active < RPC_CONCURRENCY) {
+    pool.active++;
+  } else {
+    await new Promise<void>((resolve) => pool.waiting.push(resolve));
   }
 
-  return (result.data ?? []) as ShippingFeeRow[];
+  try {
+    const svc = createServiceSupabase();
+    const result = await svc.rpc('get_workspace_daily_shipping_charge_data', {
+      p_workspace_id: workspaceId,
+      p_from: from,
+      p_to: to,
+    });
+
+    if (result.error) {
+      throw new Error(result.error.message);
+    }
+
+    return (result.data ?? []) as ShippingFeeRow[];
+  } finally {
+    const next = pool.waiting.shift();
+    if (next) next(); // Transfer the slot directly to the oldest waiter.
+    else pool.active--;
+  }
 }
 
 async function fetchShippingFeeRangeUncached(
   workspaceId: string,
   from: string,
   to: string,
+  revision: number,
 ): Promise<ShippingFeeRow[]> {
   const totalDays = countDaysInclusive(from, to);
   if (totalDays <= 0) return [];
 
   if (totalDays <= DIRECT_QUERY_DAY_THRESHOLD) {
     try {
-      return await fetchShippingFeeChunk(workspaceId, from, to);
+      return await fetchShippingFeeChunk(workspaceId, from, to, revision);
     } catch (error) {
       if (!isStatementTimeoutError(error) || totalDays === 1) throw error;
     }
   }
 
-  const chunkSize = totalDays > DEFAULT_CHUNK_DAYS ? DEFAULT_CHUNK_DAYS : Math.max(1, Math.floor(totalDays / 2));
+  // A timed-out chunk retries as two disjoint halves (7 days -> 4 + 3).
+  const chunkSize = totalDays > DIRECT_QUERY_DAY_THRESHOLD ? DEFAULT_CHUNK_DAYS : Math.ceil(totalDays / 2);
   const chunks = splitIsoDateRange(from, to, chunkSize);
   const chunkRows = await runWithConcurrency(
     chunks,
-    CHUNK_CONCURRENCY,
+    RPC_CONCURRENCY,
     async (chunk) =>
-      fetchShippingFeeRangeUncached(workspaceId, chunk.from, chunk.to),
+      fetchShippingFeeRangeUncached(workspaceId, chunk.from, chunk.to, revision),
   );
 
   return mergeShippingFeeRows(chunkRows);
 }
 
 const getCachedShippingFeeRange = unstable_cache(
-  async (workspaceId: string, from: string, to: string, _financialRevision: number) =>
-    fetchShippingFeeRangeUncached(workspaceId, from, to),
+  async (workspaceId: string, from: string, to: string, financialRevision: number) =>
+    fetchShippingFeeRangeUncached(workspaceId, from, to, financialRevision),
   ['shipping-fee-range-v2-workspace'],
   {
     revalidate: 300,

@@ -237,7 +237,7 @@ export default function OverviewPage() {
     const { prevFrom, prevTo } = prevRange;
     const cacheExtra = `${activeWorkspace.id}|${prevFrom}|${prevTo}`;
     const cached = getCached<any>('overview_page_data_v8_workspace', dateRange.from, dateRange.to, cacheExtra);
-    if (cached) {
+    if (cached && !cached.shippingError && !cached.prevShippingError) {
       setCm3HistoryData(null);
       setDailyData(cached.daily || []);
       setShipmentData(cached.shipment || []);
@@ -278,7 +278,7 @@ export default function OverviewPage() {
     })
       .then((data) => {
         if (cancelled) return;
-        if (!data.shipmentError) {
+        if (!data.shipmentError && !data.shippingError && !data.prevShippingError) {
           setCache('overview_page_data_v8_workspace', dateRange.from, dateRange.to, data, cacheExtra);
         }
         setDailyData(data.daily || []);
@@ -337,7 +337,7 @@ export default function OverviewPage() {
       dateRange.to,
       cacheExtra,
     );
-    if (cached) {
+    if (cached && !cached.error) {
       setCm3HistoryData(cached);
       return;
     }
@@ -347,13 +347,15 @@ export default function OverviewPage() {
       getOverviewCm3HistoryData({ to: dateRange.to })
         .then((data) => {
           if (cancelled) return;
-          setCache(
-            'overview_cm3_history_v1_workspace',
-            dateRange.to,
-            dateRange.to,
-            data,
-            cacheExtra,
-          );
+          if (!data.error) {
+            setCache(
+              'overview_cm3_history_v1_workspace',
+              dateRange.to,
+              dateRange.to,
+              data,
+              cacheExtra,
+            );
+          }
           setCm3HistoryData(data);
         })
         .catch((error) => {
