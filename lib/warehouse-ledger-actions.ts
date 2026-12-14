@@ -4199,20 +4199,6 @@ async function getIndependentWorkspaceOrderLedgerRows(
   })) as WarehouseLedgerRow[];
 }
 
-async function getIndependentWorkspaceBalance(
-  svc: ReturnType<typeof createServiceSupabase>,
-  workspaceId: string,
-  productId: number,
-) {
-  const { data, error } = await svc
-    .from('warehouse_stock_ledger')
-    .select('quantity')
-    .eq('workspace_id', workspaceId)
-    .eq('warehouse_product_id', productId);
-  if (error) throw error;
-  return (data || []).reduce((sum, row) => sum + Number(row.quantity || 0), 0);
-}
-
 async function reverseIndependentWorkspaceDeductions(
   svc: ReturnType<typeof createServiceSupabase>,
   workspaceId: string,
@@ -4251,26 +4237,17 @@ async function reverseIndependentWorkspaceDeductions(
       if (updateError) throw updateError;
     }
 
-    const runningBalance = await getIndependentWorkspaceBalance(
-      svc,
-      workspaceId,
-      group.warehouse_product_id,
-    ) + Number(group.quantity);
-    const { error: ledgerError } = await svc
-      .from('warehouse_stock_ledger')
-      .insert({
-        workspace_id: workspaceId,
-        warehouse_product_id: group.warehouse_product_id,
-        batch_id: group.batch_id,
-        movement_type: 'IN',
-        quantity: Number(group.quantity),
-        running_balance: runningBalance,
-        reference_type: 'scalev_order',
-        reference_id: order.order_id,
-        scalev_order_id: order.id,
-        notes: `Reversal workspace: ${reason}`,
-      });
-    if (ledgerError) throw ledgerError;
+    await insertLedgerEntry(svc, {
+      workspace_id: workspaceId,
+      warehouse_product_id: group.warehouse_product_id,
+      batch_id: group.batch_id,
+      movement_type: 'IN',
+      quantity: Number(group.quantity),
+      reference_type: 'scalev_order',
+      reference_id: order.order_id,
+      scalev_order_id: order.id,
+      notes: `Reversal workspace: ${reason}`,
+    });
     reversed += 1;
   }
 

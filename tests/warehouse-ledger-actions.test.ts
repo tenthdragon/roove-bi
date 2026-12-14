@@ -167,6 +167,8 @@ test('cancelled order reverses only its workspace deduction once and restores it
   assert.equal(h.db.warehouse_batches[1].current_qty, 10);
   assert.equal(h.db.warehouse_stock_ledger.at(-1)!.quantity, 2);
   assert.equal(h.db.warehouse_stock_ledger.at(-1)!.workspace_id, W);
+  assert.equal(h.db.warehouse_stock_ledger.at(-1)!.running_balance, 10);
+  assert.ok(!('running_balance' in writes(h).find(c => c.table === 'warehouse_stock_ledger')!.payload!));
   assert.equal((await h.actions.reconcileScalevOrderWarehouse('ORDER-20', 20, W)).action, 'unchanged');
   assert.deepEqual(h.rpcCalls, []);
 });
@@ -203,4 +205,32 @@ test('ledger history fills the requested page after hiding pre-go-live system ro
   assert.deepEqual((await h.actions.getLedgerHistory({ limit: 3 })).map(row => row.id), [3, 4]);
   const dated = await h.actions.getLedgerHistory({ limit: 3, shipmentGoLiveAt: GO_LIVE, dateFrom: '2026-05-01T00:00:00Z', dateTo: '2026-05-03T00:00:00Z', movementType: 'IN', productId: 1 });
   assert.deepEqual(dated.map(row => row.id), [6]);
+});
+
+test('ledger postings use the database balance, even beyond the API row limit', async () => {
+  const h = warehouseHarness({
+    ...stock(),
+    warehouse_stock_ledger: [
+      ...Array.from({ length: 1050 }, (_, i) => ledger(i + 1, { quantity: 1 })),
+      ledger(1051, { workspace_id: B, quantity: 5000 }),
+      ledger(1052, { warehouse_product_id: 2, quantity: 2000 }),
+    ],
+  });
+  const result = await h.actions.recordStockIn(1, null, 2);
+  assert.equal(result.running_balance, 1052);
+  const calls = h.calls.filter(c => c.table === 'warehouse_stock_ledger');
+  assert.deepEqual(calls.map(c => c.operation), ['insert']);
+  assert.ok(!('running_balance' in calls[0].payload!));
+});
+
+test('reclassification reads a single aggregate for the exact workspace and product', async () => {
+  const h = warehouseHarness({ v_warehouse_stock_balance: [
+    { workspace_id: B, product_id: 1, current_stock: 11000 },
+    { workspace_id: W, product_id: 2, current_stock: 5000 },
+    { workspace_id: W, product_id: 1, current_stock: '3001.25' },
+  ] });
+  const { getCurrentBalance } = h.load('warehouse-ledger-internal');
+  assert.equal(await getCurrentBalance(h.client, W, 1), 3001.25);
+  await assert.rejects(getCurrentBalance(h.client, W, 3));
+  assert.ok(h.calls.every(c => c.table === 'v_warehouse_stock_balance'));
 });

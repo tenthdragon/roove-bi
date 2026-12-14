@@ -156,6 +156,8 @@ jobs:
         run: node tests/tax-withholding-access-database.mjs --ci
       - name: Check Shipment Status pagination on PostgreSQL
         run: node tests/shipment-overdue-index-database.mjs --ci
+      - name: Check Warehouse FIFO concurrency and ledger balances
+        run: node tests/warehouse-fifo-database.mjs --ci
       - name: Check ITO ScaleV date range, workspace isolation, and index use
         run: node tests/ppic-ito-database.mjs --ci
       - name: Check Tax Manager migration and workspace boundaries
