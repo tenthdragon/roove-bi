@@ -100,7 +100,16 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
             const defaults = table === 'warehouse_stock_opname_sessions' ? { status: 'counting' }
               : table === 'warehouse_batches' ? { is_active: true } : {};
             rows = (Array.isArray(payload) ? payload : [payload]).map((row, index) => ({ id: nextId + index, ...defaults, ...row }));
-            db[table].push(...rows);
+            for (const row of rows) {
+              // Model the BEFORE INSERT trigger. SQL and locking are covered
+              // separately by warehouse-fifo-database.mjs.
+              if (table === 'warehouse_stock_ledger') {
+                row.running_balance = db[table].reduce((total, entry) =>
+                  entry.workspace_id === row.workspace_id && entry.warehouse_product_id === row.warehouse_product_id
+                    ? total + Number(entry.quantity) : total, Number(row.quantity));
+              }
+              db[table].push(row);
+            }
           } else if (operation === 'update') rows.forEach(row => Object.assign(row, payload));
           rows.sort((a, b) => {
             for (const order of orders) {
@@ -175,6 +184,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
     modules.set(name, exports); return exports;
   }
   return {
+    client,
     reads: load('warehouse-stock-read-actions') as typeof import('../../lib/warehouse-stock-read-actions'),
     masters: {
       ...load('warehouse-product-actions') as typeof import('../../lib/warehouse-product-actions'),

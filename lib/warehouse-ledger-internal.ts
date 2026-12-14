@@ -31,24 +31,24 @@ export async function getCurrentBalance(
   workspaceId: string,
   productId: number,
 ): Promise<number> {
+  // Reclassification preflight only. Read the database aggregate, never a
+  // PostgREST page of ledger rows (large products exceed the row limit).
   const { data, error } = await svc
-    .from('warehouse_stock_ledger')
-    .select('quantity')
+    .from('v_warehouse_stock_balance')
+    .select('current_stock')
     .eq('workspace_id', workspaceId)
-    .eq('warehouse_product_id', productId);
+    .eq('product_id', productId)
+    .single();
   if (error) throw error;
-  return (data || []).reduce((sum, r) => sum + Number(r.quantity), 0);
+  return Number(data.current_stock);
 }
 
 export async function insertLedgerEntry(svc: ReturnType<typeof createServiceSupabase>, entry: LedgerEntry) {
-  const runningBalance = await getCurrentBalance(svc, entry.workspace_id, entry.warehouse_product_id) + entry.quantity;
-
+  // PostgreSQL serializes postings per product and sets running_balance in
+  // the insert transaction, including for reversals and backdated entries.
   const { data, error } = await svc
     .from('warehouse_stock_ledger')
-    .insert({
-      ...entry,
-      running_balance: runningBalance,
-    })
+    .insert(entry)
     .select()
     .single();
   if (error) throw error;
