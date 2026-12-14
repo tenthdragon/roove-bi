@@ -246,15 +246,13 @@ test('all movement compatibility wrappers preserve results, queries, permissions
     ['recordTransfer', [1, 1, 2, 'RLB', 'JHN']],
     ['recordConversion', [[{ productId: 1, batchId: 1, quantity: 2 }], 2, 1, 'FG']],
     ['recordDispose', [1, 1, 2, 'Damaged']], ['createBatch', [1, 'NEW', null, 2]],
-    ['recordStockInInternal', [B, 3, 3, 2]], ['createBatchInternal', [B, 3, 'NEW', null, 2]],
   ];
   const comparable = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, entry) =>
     typeof entry === 'string' && /^conv-\d+$/.test(entry) ? '<conversion reference>' : entry));
   for (const [name, args] of cases) {
     const legacy = harness(), focused = harness();
-    const target = name.endsWith('Internal') ? focused.load('warehouse-stock-movement-internal') : focused.movements;
     const actual = await (legacy.actions as any)[name](...args);
-    const expected = await (target as any)[name](...args);
+    const expected = await (focused.movements as any)[name](...args);
     await flushNotifications();
     assert.deepEqual(comparable(actual), comparable(expected), `${name} result`);
     assert.deepEqual(comparable(legacy.db), comparable(focused.db), `${name} persistence`);
@@ -263,3 +261,73 @@ test('all movement compatibility wrappers preserve results, queries, permissions
     assert.deepEqual(legacy.rpcCalls, focused.rpcCalls, `${name} RPC`);
   }
 });
+
+test('internal receipt helpers are absent from all three public action modules', () => {
+  const h = harness();
+  for (const actions of [h.actions, h.movements, h.load('ppic-actions')]) {
+    for (const name of ['recordStockInInternal', 'createBatchInternal']) {
+      assert.equal(name in actions, false, name);
+    }
+  }
+});
+
+const receipt = [{ poItemId: 7, quantityReceived: 2, batchCode: 'LOT-A' }];
+function purchaseOrder(productId = 1) {
+  const item = { id: 7, workspace_id: W, po_id: 4, warehouse_product_id: productId, quantity_requested: 2, quantity_received: 0, unit_price: 120 };
+  const h = harness(stock({
+    warehouse_purchase_orders: [{ id: 4, workspace_id: W, status: 'submitted', po_number: 'PO-4', warehouse_po_items: [item] }],
+    warehouse_po_items: [{ ...item }],
+  }));
+  const ppic = h.load('ppic-actions') as typeof import('../lib/ppic-actions');
+  return { ...h, ppic };
+}
+
+test('PPIC-only access can receive a PO through the internal batch and receipt helpers once', async () => {
+  const h = purchaseOrder();
+  h.control.allowedTabs = new Set(['ppic']);
+  h.control.denyPermission = true;
+  const result = await h.ppic.receivePOItems(4, receipt);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(h.permissions, ['ppic']);
+  assert.equal(h.db.warehouse_po_items[0].quantity_received, 2);
+  assert.equal(h.db.warehouse_batches[0].current_qty, 12);
+  assert.equal(h.db.warehouse_products[0].hpp, 120);
+  assert.equal(h.db.warehouse_stock_ledger.length, 3);
+  const row = h.db.warehouse_stock_ledger[2];
+  assert.deepEqual([row.workspace_id, row.batch_id, row.quantity, row.reference_type, row.reference_id], [W, 1, 2, 'purchase_order', '4']);
+});
+
+test('PPIC rejects missing access, foreign orders and foreign products before receipt writes', async () => {
+  const denied = purchaseOrder(), foreignOrder = purchaseOrder(), foreignProduct = purchaseOrder(3);
+  denied.control.allowedTabs = new Set(['warehouse']);
+  foreignOrder.control.workspaceId = B;
+  await assert.rejects(denied.ppic.receivePOItems(4, receipt), /Forbidden/);
+  await assert.rejects(foreignOrder.ppic.receivePOItems(4, receipt), /PO tidak ditemukan/);
+  await assert.rejects(foreignProduct.ppic.receivePOItems(4, receipt), /Produk PO tidak ditemukan/);
+  for (const h of [denied, foreignOrder, foreignProduct]) assert.deepEqual(writes(h), []);
+});
+
+for (const mode of ['same_product', 'decompose'] as const) {
+  test(`RTS verification requires stock-in access and records one internal receipt for ${mode}`, async () => {
+    const targetId = mode === 'decompose' ? 2 : 1;
+    const h = harness(stock({
+      warehouse_products: [product(), product(2)],
+      warehouse_batches: [batch(), batch(2, { warehouse_product_id: 2 })],
+      warehouse_rts_verifications: [{ id: 5, workspace_id: W, status: 'pending', order_id: 123 }],
+      warehouse_rts_verification_items: [{ id: 9, workspace_id: W, verification_id: 5, expected_qty: 2, warehouse_product_id: 1, warehouse_products: product() }],
+    }));
+    const payload = { items: [{ itemId: 9, mode, restockQty: 2, targetBatchId: 1, allocations: [{ targetProductId: 2, targetBatchId: 2, quantity: 2 }] }] };
+    h.control.denyPermission = true;
+    assert.equal((await h.actions.completeWarehouseRTSVerification(5, payload)).success, false);
+    assert.deepEqual(h.permissions, ['warehouse', 'wh:stock_masuk']);
+    assert.deepEqual(writes(h), []);
+    h.control.denyPermission = false;
+    assert.deepEqual(await h.actions.completeWarehouseRTSVerification(5, payload), { success: true, data: { verificationId: 5 } });
+    assert.equal(h.db.warehouse_stock_ledger.length, 3);
+    const row = h.db.warehouse_stock_ledger[2];
+    assert.deepEqual([row.workspace_id, row.quantity, row.reference_type, row.reference_id], [W, 2, 'rts', '123']);
+    assert.deepEqual([row.warehouse_product_id, row.batch_id], [targetId, targetId]);
+    assert.deepEqual(h.db.warehouse_batches.map(b => b.current_qty), mode === 'decompose' ? [10, 12] : [12, 10]);
+    assert.equal(h.db.warehouse_rts_verifications[0].status, 'completed');
+  });
+}

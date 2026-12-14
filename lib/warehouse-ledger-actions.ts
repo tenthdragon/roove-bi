@@ -10,10 +10,7 @@ import {
   recordDispose as recordDisposeAction,
   createBatch as createBatchAction,
 } from './warehouse-stock-movement-actions';
-import {
-  recordStockInInternal as recordStockInInternalAction,
-  createBatchInternal as createBatchInternalAction,
-} from './warehouse-stock-movement-internal';
+import { recordStockInInternal } from './warehouse-stock-movement-internal';
 import {
   getCurrentUserName,
   notifyDirekturs,
@@ -5369,12 +5366,4 @@ export async function recordDispose(...args: Parameters<typeof recordDisposeActi
 
 export async function createBatch(...args: Parameters<typeof createBatchAction>) {
   return createBatchAction(...args);
-}
-
-export async function recordStockInInternal(...args: Parameters<typeof recordStockInInternalAction>) {
-  return recordStockInInternalAction(...args);
-}
-
-export async function createBatchInternal(...args: Parameters<typeof createBatchInternalAction>) {
-  return createBatchInternalAction(...args);
 }
