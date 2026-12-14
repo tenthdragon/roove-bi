@@ -35,6 +35,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
     auditError: null as string | null,
     fail: (_table: string, _operation: Operation, _payload?: Row): string | null => null,
     rpcError: null as string | null,
+    rpcFailures: [] as { code: string; message: string }[],
   };
   const scalar = (value: any) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : value;
   function from(table: string) {
@@ -125,8 +126,9 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const client = {
     from,
     async rpc(name: string, args: Row) {
-      assert.ok(['warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
+      assert.ok(['ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
       rpcCalls.push({ name, args });
+      if (control.rpcFailures.length) return { data: null, error: control.rpcFailures.shift() };
       if (control.rpcThrows) throw new Error('RPC transport failed');
       return { data: structuredClone(control.rpcData[name] ?? null), error: control.rpcError ? { message: control.rpcError } : null };
     },
