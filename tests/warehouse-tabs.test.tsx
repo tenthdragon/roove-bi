@@ -46,6 +46,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: {
     '@/lib/warehouse-actions': {}, '@/lib/ppic-actions': {},
     '@/lib/warehouse-product-actions': {},
     '@/lib/warehouse-stock-opname-actions': {},
+    '@/lib/warehouse-stock-movement-actions': {},
     '@/lib/warehouse-ledger-actions': {
       getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
     },

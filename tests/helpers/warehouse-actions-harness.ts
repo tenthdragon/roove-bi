@@ -61,6 +61,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
         assert.ok(value.endsWith('%') && !value.slice(0, -1).includes('%'));
         return add('like', key, value, row => String(row[key] ?? '').startsWith(value.slice(0, -1)));
       },
+      gt: (key: string, value: any) => add('gt', key, value, row => scalar(row[key]) > scalar(value)),
       gte: (key: string, value: any) => add('gte', key, value, row => scalar(row[key]) >= scalar(value)),
       lte: (key: string, value: any) => add('lte', key, value, row => scalar(row[key]) <= scalar(value)),
       lt: (key: string, value: any) => add('lt', key, value, row => scalar(row[key]) < scalar(value)),
@@ -124,7 +125,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const client = {
     from,
     async rpc(name: string, args: Row) {
-      assert.ok(['warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
+      assert.ok(['warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
       rpcCalls.push({ name, args });
       if (control.rpcThrows) throw new Error('RPC transport failed');
       return { data: structuredClone(control.rpcData[name] ?? null), error: control.rpcError ? { message: control.rpcError } : null };
@@ -160,7 +161,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
       auditLogs.push(structuredClone(entry));
     } },
   };
-  const allowed = new Set(['warehouse-stock-opname-actions', 'warehouse-ledger-internal', 'warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
+  const allowed = new Set(['ppic-actions', 'warehouse-stock-movement-actions', 'warehouse-stock-movement-internal', 'warehouse-notifications', 'warehouse-stock-opname-actions', 'warehouse-ledger-internal', 'warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
   const modules = new Map<string, any>();
   function load(name: string): any {
     assert.ok(allowed.has(name), `Unexpected dependency: ${name}`);
