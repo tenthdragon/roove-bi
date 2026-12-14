@@ -4,6 +4,7 @@ import { unstable_cache } from 'next/cache';
 import { createServiceSupabase } from './supabase-server';
 import { requireDashboardTabAccess } from './dashboard-access';
 import { getDailyShipmentCounts } from './shipment-count-data';
+import { runWithConcurrency } from './run-with-concurrency';
 import { getShippingFeeRange } from './shipping-fee-data';
 
 interface OverviewFeeDataParams {
@@ -125,15 +126,39 @@ async function loadOverviewCm3Month(workspaceId: string, from: string, to: strin
   };
 }
 
+type Cm3Month = Awaited<ReturnType<typeof loadOverviewCm3Month>>;
+
+class PartialCm3MonthError extends Error {
+  // Background revalidation can log the error. Keep financial rows private.
+  readonly #month: Cm3Month;
+
+  constructor(month: Cm3Month) {
+    super('Incomplete CM3 history');
+    this.#month = month;
+  }
+
+  get month() {
+    return this.#month;
+  }
+}
+
+// Return partial data with its warnings to the caller, but keep it out of
+// the daily cache so the next request can recover after a transient timeout.
+async function loadCompleteCm3Month(...args: Parameters<typeof loadOverviewCm3Month>) {
+  const month = await loadOverviewCm3Month(...args);
+  if (month.errors.length) throw new PartialCm3MonthError(month);
+  return month;
+}
+
 const getCompletedOverviewCm3Month = unstable_cache(
-  loadOverviewCm3Month,
-  ['overview-cm3-month-completed-v3'],
+  loadCompleteCm3Month,
+  ['overview-cm3-month-completed-v4'],
   { revalidate: 86400, tags: ['overview-cm3-history'] },
 );
 
 const getActiveOverviewCm3Month = unstable_cache(
-  loadOverviewCm3Month,
-  ['overview-cm3-month-active-v2'],
+  loadCompleteCm3Month,
+  ['overview-cm3-month-active-v3'],
   { revalidate: 300, tags: ['overview-cm3-history-active'] },
 );
 
@@ -178,11 +203,17 @@ export async function getOverviewCm3HistoryData({
     historyCursor.setUTCMonth(historyCursor.getUTCMonth() + 1);
   }
 
-  const historyMonthResults = await Promise.all(historyMonths.map((range) =>
-    range.active
-      ? getActiveOverviewCm3Month(workspaceId, range.from, range.to, financialRevision)
-      : getCompletedOverviewCm3Month(workspaceId, range.from, range.to, financialRevision)
-  ));
+  // Each cold month also launches four non-shipping reads. Bound those
+  // alongside the shared RPC pool without changing chronological order.
+  const historyMonthResults = await runWithConcurrency(historyMonths, 2, async (range) => {
+    const load = range.active ? getActiveOverviewCm3Month : getCompletedOverviewCm3Month;
+    try {
+      return await load(workspaceId, range.from, range.to, financialRevision);
+    } catch (error) {
+      if (error instanceof PartialCm3MonthError) return error.month;
+      throw error;
+    }
+  });
 
   return {
     from: historyFrom,
