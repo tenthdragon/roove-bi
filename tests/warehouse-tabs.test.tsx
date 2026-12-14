@@ -33,7 +33,7 @@ function text(node: any): string {
   return (node.children ?? []).map(text).join('');
 }
 
-async function mount(t: { after: (fn: () => Promise<void>) => void }, options: { state?: typeof goLive | { goLiveAt: null }; empty?: boolean; ledgerError?: string } = {}) {
+async function mount(t: { after: (fn: () => Promise<void>) => void }, options: { state?: typeof goLive | { goLiveAt: null }; empty?: boolean; ledgerError?: string; check?: () => Promise<unknown> } = {}) {
   const data = { ledger: structuredClone(options.empty ? [] : ledgerRows), batches: structuredClone(options.empty ? [] : batches) };
   const requests: Record<string, any>[] = [];
   const stubs: Record<string, any> = {
@@ -42,6 +42,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: {
     '@/lib/utils': utils,
     '@/lib/theme-tones': tones,
     '@/lib/actions': { getCurrentProfile: async () => ({ role: 'owner' }) },
+    '@/lib/WorkspaceContext': { useWorkspace: () => ({ activeWorkspace: { id: 'workspace' } }) },
     '@/lib/PermissionsContext': { usePermissions: () => ({ can: () => true }) },
     '@/lib/warehouse-actions': {}, '@/lib/ppic-actions': {},
     '@/lib/warehouse-product-actions': {},
@@ -51,6 +52,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: {
       getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
     },
     '@/lib/warehouse-stock-read-actions': {
+      getWarehouseStockCheck: options.check ?? (async () => null),
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
       getDailyMovementSummary: async () => [],
       getStockByBatch: async () => { requests.push({ action: 'batch' }); return data.batches; },
@@ -188,4 +190,48 @@ test('empty Ledger and Batch retain their existing messages', async t => {
   await page.click('Movement Log'); assert.match(page.rows()[0][0], /Belum ada movement tercatat/);
   await page.change('text', 'missing'); assert.match(page.rows()[0][0], /Tidak ditemukan hasil untuk "missing"/);
   await page.click('Batch & Expiry'); assert.match(page.rows()[0][0], /Belum ada batch tercatat/);
+});
+
+const stockCheck = {
+  workspace_id: 'workspace', checked_at: '2026-01-01T01:00:00Z', baseline_at: '2026-01-01T00:00:00Z',
+  products_checked: 108,
+  issues: [{ product_id: 10, product_name: 'Test SKU', warehouse: 'BTN', entity: 'A', unit: 'pcs',
+    batch_qty: 12, ledger_qty: 10, gap: 2, has_gap: true, negative_count: 1, negative_qty: -4,
+    status: 'changed', changed_at: '2026-01-01T01:00:00Z' }],
+};
+
+test('Warehouse distinguishes visible stock gaps from negative batches and warns about stale results', async t => {
+  const page = await mount(t, { check: async () => stockCheck });
+  assert.match(page.content(), /1 produk berselisih · 1 batch negatif/);
+  assert.match(page.content(), /lebih dari 35 menit/);
+  assert.doesNotMatch(page.content(), /Test SKU/);
+  await page.click('Lihat rincian');
+  assert.match(page.content(), /Test SKU · #10/);
+  assert.match(page.content(), /\+2/);
+  assert.match(page.content(), /1 \(-4\)/);
+  assert.match(page.content(), /Berubah/);
+  await page.click('Tutup rincian');
+  assert.doesNotMatch(page.content(), /Test SKU/);
+});
+
+test('failed, missing and mismatched workspace checks never indicate healthy stock or prevent Ledger reads', async t => {
+  let calls = 0;
+  const page = await mount(t, { check: async () => {
+    calls++;
+    if (calls === 1) throw new Error('Unavailable');
+    if (calls === 2) return { ...stockCheck, workspace_id: 'foreign' };
+    if (calls === 3) return null;
+    return { ...stockCheck, issues: [], checked_at: new Date().toISOString() };
+  } });
+  assert.match(page.content(), /tidak dapat dimuat/);
+  await page.click('Muat ulang');
+  assert.match(page.content(), /tidak dapat dimuat/);
+  assert.doesNotMatch(page.content(), /produk berselisih|Tidak ada selisih/);
+  await page.click('Muat ulang');
+  assert.match(page.content(), /Belum ada hasil pemeriksaan/);
+  await page.click('Movement Log');
+  assert.match(page.content(), /LOT-1/);
+  await page.click('Muat ulang');
+  assert.match(page.content(), /Tidak ada selisih/);
+  assert.doesNotMatch(page.content(), /lebih dari 35 menit/);
 });

@@ -1,0 +1,11 @@
+[Unit]
+Description=Compare active Warehouse batches and ledger totals
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=roove
+WorkingDirectory=/var/www/releases/roove-bi/current
+ExecStart=/usr/bin/node --import tsx scripts/warehouse-stock-check.ts
+TimeoutStartSec=10min

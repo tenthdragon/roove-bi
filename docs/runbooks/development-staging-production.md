@@ -68,6 +68,10 @@ Production data stays in production. Do not restore development/staging fixtures
 or a staging dump into production. `main` may contain approved tooling changes
 ahead of the deployed app; report both commit IDs accurately.
 
+For the first release with automatic Warehouse stock checks, install and
+verify the [stock check timer](warehouse-stock-checks.md) before final sign-off.
+Stop that timer before rolling back to a build without the script.
+
 ## Suspended staging
 
 On 18 October 2026, `staging-app.rti-hq.com` was changed to an HTTPS 503 response.

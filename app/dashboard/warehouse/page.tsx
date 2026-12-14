@@ -2,6 +2,7 @@
 // @ts-nocheck
 'use client';
 
+import { WarehouseStockCheckPanel } from '@/components/warehouse/WarehouseStockCheckPanel';
 import { Fragment, useState, useEffect, useMemo } from 'react';
 import {
   getWarehouseStockOpname,
@@ -471,6 +472,8 @@ function WarehousePageContent() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
         <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Gudang</h1>
       </div>
+
+      <WarehouseStockCheckPanel />
 
       {/* Sub-tab navigation */}
       <div style={{

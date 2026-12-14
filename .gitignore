@@ -44,6 +44,7 @@ supabase/migrations/007_validation_queries.sql
 scripts/*
 !scripts/sync-jobs-worker.ts
 !scripts/scheduled-sync.ts
+!scripts/warehouse-stock-check.ts
 !scripts/backfill-marketplace-tracking.ts
 !scripts/ops/
 !scripts/ops/backfill-marketplace-tracking.ts
@@ -82,6 +83,7 @@ supabase/.branches/
 __pycache__/
 *.py[cod]
 !docs/runbooks/production-build-cache-cleanup.md
+!docs/runbooks/warehouse-stock-checks.md
 
 # Cloudflare Worker (mcp-server)
 .dev.vars
