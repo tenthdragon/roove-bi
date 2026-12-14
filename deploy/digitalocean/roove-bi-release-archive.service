@@ -1,0 +1,29 @@
+[Unit]
+Description=Archive one inactive Roove BI production dependency tree
+After=local-fs.target roove-bi.service
+Requisite=roove-bi.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/
+ExecStart=/usr/bin/python3 -E -s -B /usr/local/lib/roove-bi-maintenance/archive_release_dependencies.py --apply
+TimeoutStartSec=8min
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=50%
+IOWeight=10
+MemoryMax=384M
+TasksMax=16
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/www/releases/roove-bi /var/backups/roove-bi-dependencies /run/lock
+ReadOnlyPaths=/var/www/releases/roove-bi/current /var/www/releases/roove-bi/previous
+RestrictAddressFamilies=AF_UNIX

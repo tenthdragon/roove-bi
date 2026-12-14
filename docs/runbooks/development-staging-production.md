@@ -48,6 +48,11 @@ The hourly [build-cache cleanup](production-build-cache-cleanup.md) skips a run
 when this lock is held; do not bypass it when reusing an old release for a build
 or changing release links.
 
+The [overnight dependency archiver](production-release-archive.md) uses the
+same lock. Before rolling back to an older release, check for node_modules
+and restore its verified archive first if necessary. Pin any older release
+that must stay immediately runnable with a .keep-node-modules file.
+
 1. Review the feature diff against current `main`, including dependencies and
    migrations. Run relevant tests, typecheck, lint and production build.
 2. Merge only the approved feature into `main`; check CI for that commit.
