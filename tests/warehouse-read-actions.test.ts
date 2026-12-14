@@ -8,7 +8,7 @@ const ledger = (id: number, extra = {}) => ({ id, workspace_id: W, warehouse_pro
 const workspace = (extra = {}) => ({ id: W, settings: { warehouse_go_live_at: GO_LIVE, warehouse_baseline_date: '2026-04-30', ...extra } });
 
 for (const [name, args] of [
-  ['getWarehouseGoLiveState', []], ['getStockBalance', []], ['getWipEventHistory', []],
+  ['getWarehouseStockCheck', []], ['getWarehouseGoLiveState', []], ['getStockBalance', []], ['getWipEventHistory', []],
   ['getStockByBatch', []], ['getLedgerHistory', []], ['getLedgerQuantitySum', [{ productId: 1 }]],
   ['getDailyMovementSummary', ['2026-05-01']], ['getBatches', [1]],
 ] as const) {
@@ -178,4 +178,14 @@ test('legacy Warehouse exports preserve the extracted read and master action con
     await assert.rejects(wrapper(...args), /Forbidden/);
     assert.equal(legacy.calls.length, count, name + ' rejected before persistence');
   }
+});
+
+test('stock check reads only the last report for the active workspace and cannot trigger scans', async () => {
+  const h = warehouseHarness({ warehouse_stock_checks: [{ workspace_id: W, products_checked: 42, issues: [] }] });
+  assert.equal((await h.reads.getWarehouseStockCheck())?.products_checked, 42);
+  h.control.workspaceId = B;
+  assert.equal(await h.reads.getWarehouseStockCheck(), null);
+  h.control.fail = () => 'Report unavailable';
+  await assert.rejects(h.reads.getWarehouseStockCheck(), { message: 'Report unavailable' });
+  assert.deepEqual(h.rpcCalls, []);
 });

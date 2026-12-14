@@ -102,6 +102,9 @@ jobs:
       - name: Check tax withholding domain rules and master import parser
         run: npm run test:tax-withholding
 
+      - name: Validate Warehouse stock check timer
+        run: |
+          systemd-analyze calendar --iterations=4 "$(sed -n 's/^OnCalendar=//p' deploy/digitalocean/roove-bi-warehouse-stock-check.timer)"
       - name: Check Warehouse behavior and Ledger/Batch interactions
         run: npm run test:warehouse
 
@@ -158,6 +161,8 @@ jobs:
         run: node tests/tax-withholding-access-database.mjs --ci
       - name: Check Shipment Status pagination on PostgreSQL
         run: node tests/shipment-overdue-index-database.mjs --ci
+      - name: Check automatic Batch and Ledger comparisons and workspace boundaries
+        run: node tests/warehouse-stock-check-database.mjs --ci
       - name: Check Warehouse FIFO concurrency and ledger balances
         run: node tests/warehouse-fifo-database.mjs --ci
       - name: Check ITO ScaleV date range, workspace isolation, and index use

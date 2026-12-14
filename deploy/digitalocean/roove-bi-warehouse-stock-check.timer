@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Warehouse stock checks every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:04,19,34,49:20 Asia/Jakarta
+AccuracySec=5s
+Persistent=true
+Unit=roove-bi-warehouse-stock-check.service
+
+[Install]
+WantedBy=timers.target

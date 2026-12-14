@@ -11,6 +11,7 @@ import {
   isWarehouseGoLiveActive,
   isWarehouseGoLiveDate,
 } from './warehouse-go-live';
+import type { WarehouseStockCheck } from './warehouse-stock-check';
 import { type MovementType } from './warehouse-ledger-types';
 
 export async function getWarehouseGoLiveState() {
@@ -93,6 +94,17 @@ async function fetchDailyMovementRows(
   }
 
   return rows;
+}
+
+export async function getWarehouseStockCheck(): Promise<WarehouseStockCheck | null> {
+  const { workspaceId } = await requireWarehouseAccess('Saldo Stock');
+  const { data, error } = await createServiceSupabase()
+    .from('warehouse_stock_checks')
+    .select('workspace_id, checked_at, baseline_at, products_checked, issues')
+    .eq('workspace_id', workspaceId)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
 }
 
 export async function getStockBalance(productId?: number) {
