@@ -27,6 +27,15 @@ jobs:
       - name: Check production cache cleanup safety
         run: python3 -m unittest discover -s tests -p 'test_build_cache_cleanup.py' -v
 
+      - name: Check release archiving and recovery on Linux
+        run: |
+          command -v zstd
+          python3 -m unittest discover -s tests -p 'test_release_archive.py' -v
+          mkdir -p "$RUNNER_TEMP/units"
+          printf '[Service]\nExecStart=/bin/true\n' > "$RUNNER_TEMP/units/roove-bi.service"
+          SYSTEMD_UNIT_PATH="$RUNNER_TEMP/units:" systemd-analyze verify \
+            deploy/digitalocean/roove-bi-release-archive.{service,timer}
+
       - name: Check isolated local development helpers
         run: npm run test:local-supabase
 

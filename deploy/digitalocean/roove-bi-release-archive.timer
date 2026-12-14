@@ -1,0 +1,12 @@
+[Unit]
+Description=Check inactive Roove BI releases overnight
+
+[Timer]
+OnCalendar=*-*-* 01,03,05:35:00 Asia/Jakarta
+RandomizedDelaySec=2min
+AccuracySec=30s
+Persistent=false
+Unit=roove-bi-release-archive.service
+
+[Install]
+WantedBy=timers.target

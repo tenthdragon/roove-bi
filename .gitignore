@@ -83,6 +83,7 @@ supabase/.branches/
 __pycache__/
 *.py[cod]
 !docs/runbooks/production-build-cache-cleanup.md
+!docs/runbooks/production-release-archive.md
 !docs/runbooks/warehouse-stock-checks.md
 
 # Cloudflare Worker (mcp-server)
