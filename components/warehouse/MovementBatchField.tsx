@@ -1,11 +1,12 @@
 'use client';
 
 import { useEffect, useState, type CSSProperties } from 'react';
-import { getDisposeBatchOptions } from '@/lib/warehouse-stock-movement-actions';
+import { getDisposeBatchOptions, getTransferBatchOptions } from '@/lib/warehouse-stock-movement-actions';
 
 type Choices = Awaited<ReturnType<typeof getDisposeBatchOptions>>;
 
-export function DisposeBatchField({ productId, value, onChange, inputStyle, labelStyle }: {
+export function MovementBatchField({ mode, productId, value, onChange, inputStyle, labelStyle }: {
+  mode: 'dispose' | 'transfer';
   productId: number;
   value: string;
   onChange: (value: string) => void;
@@ -18,7 +19,8 @@ export function DisposeBatchField({ productId, value, onChange, inputStyle, labe
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    getDisposeBatchOptions(productId).then(result => {
+    const getOptions = mode === 'transfer' ? getTransferBatchOptions : getDisposeBatchOptions;
+    getOptions(productId).then(result => {
       if (!active) return;
       setChoices(result);
       if (!result.requiresBatch) onChange('ledger');
@@ -26,7 +28,7 @@ export function DisposeBatchField({ productId, value, onChange, inputStyle, labe
       if (active) setChoices(null);
     });
     return () => { active = false; };
-  }, [productId, attempt, onChange]);
+  }, [mode, productId, attempt, onChange]);
 
   if (choices === undefined) return <p role="status">Memeriksa stok batch…</p>;
   if (choices === null) return (
@@ -35,13 +37,17 @@ export function DisposeBatchField({ productId, value, onChange, inputStyle, labe
       setAttempt(a => a + 1);
     }}>Coba lagi</button></p>
   );
-  if (!choices.requiresBatch) return <p role="status">Produk tanpa batch. Dispose akan mengurangi saldo Ledger.</p>;
-  if (!choices.options.length) return <p role="alert">Tidak ada batch aktif dengan stok tersedia. Periksa saldo sebelum Dispose.</p>;
+  if (!choices.requiresBatch) return (
+    <p role="status">{mode === 'transfer'
+      ? 'Produk asal tanpa batch. Transfer lewat Ledger hanya bisa dilakukan jika tujuan juga tidak memiliki riwayat batch.'
+      : 'Produk tanpa batch. Dispose akan mengurangi saldo Ledger.'}</p>
+  );
+  if (!choices.options.length) return <p role="alert">Tidak ada batch aktif dengan stok tersedia. Periksa saldo sebelum {mode === 'transfer' ? 'Transfer' : 'Dispose'}.</p>;
   return (
     <div style={{ marginBottom: 14 }}>
-      <label htmlFor="dispose-batch" style={labelStyle}>Batch wajib dipilih</label>
-      <select id="dispose-batch" required value={value} onChange={e => onChange(e.target.value)} style={inputStyle}>
-        <option value="">Pilih batch yang dibuang</option>
+      <label htmlFor={mode + "-batch"} style={labelStyle}>Batch wajib dipilih</label>
+      <select id={mode + "-batch"} required value={value} onChange={e => onChange(e.target.value)} style={inputStyle}>
+        <option value="">{mode === 'transfer' ? 'Pilih batch asal' : 'Pilih batch yang dibuang'}</option>
         {choices.options.map(b => (
           <option key={b.id} value={b.id}>
             {b.batch_code} (qty: {b.current_qty}{b.expired_date ? ', exp: ' + b.expired_date : ''})

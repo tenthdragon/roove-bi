@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createBatch, recordDispose, recordStockOut, recordTransfer } from '@/lib/warehouse-stock-movement-actions';
 import { getPurchaseOrders as getPOs, receivePOItems } from '@/lib/ppic-actions';
 import { toneFill, toneText } from '@/lib/theme-tones';
-import { DisposeBatchField } from './DisposeBatchField';
+import { MovementBatchField } from './MovementBatchField';
 import { ConvertModal } from './ConvertModal';
 import { getProducts } from '@/lib/warehouse-product-actions';
 import { getBatches } from '@/lib/warehouse-stock-read-actions';
@@ -43,7 +43,9 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
   mode: 'in' | 'out' | 'transfer' | 'dispose'; onClose: () => void; onSuccess: () => void;
 }) {
   // One key for the lifetime of this modal, including retries after a lost response.
-  const [disposeOperationId] = useState(() => mode === 'dispose' ? crypto.randomUUID() : '');
+  const checkedBatch = mode === 'dispose' || mode === 'transfer';
+  const [operationId] = useState(() => checkedBatch ? crypto.randomUUID() : '');
+  const transferLocked = useRef(false);
   const [products, setProducts] = useState<StockProduct[]>([]);
   const [batches, setBatchList] = useState<StockBatch[]>([]);
   const [pos, setPos] = useState<PendingReceipt[]>([]);
@@ -107,14 +109,14 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
   }, [mode]);
 
   useEffect(() => {
-    if (mode === 'dispose' || !selectedProduct) return;
+    if (checkedBatch || !selectedProduct) return;
     let active = true;
     void getBatches(Number(selectedProduct)).then(
       rows => { if (active) setBatchList(rows); },
       () => { if (active) setBatchList([]); },
     );
     return () => { active = false; };
-  }, [mode, selectedProduct]);
+  }, [checkedBatch, selectedProduct]);
 
   const sourceProduct = products.find(p => String(p.id) === selectedProduct);
   const entities = ['RTI', 'RLB', 'RLT', 'JHN'].filter(e => e !== sourceProduct?.entity);
@@ -134,9 +136,10 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
     }
   };
 
-  const blocked = submitting || (mode === 'dispose' && (!selectedProduct || !selectedBatch || !!success));
+  const transferBusy = mode === 'transfer' && (submitting || !!success);
+  const blocked = submitting || (checkedBatch && (!selectedProduct || !selectedBatch || !!success));
   const handleSubmit = async () => {
-    if (blocked) return;
+    if (blocked || transferLocked.current) return;
     setError(''); setSuccess('');
     const qty = Number(quantity); const pid = Number(selectedProduct);
     if (!pid) { setError('Pilih produk'); return; }
@@ -169,30 +172,34 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
         await recordStockOut(pid, selectedBatch ? Number(selectedBatch) : null, qty, 'manual', undefined, notes || undefined);
         setSuccess(`Stock keluar: ${qty} unit${selectedBatch ? '' : ' (FIFO)'}`);
       } else if (mode === 'transfer') {
-        if (!targetEntity) { setError('Pilih entity tujuan'); setSubmitting(false); return; }
         if (!sourceProduct) { setError('Pilih produk'); setSubmitting(false); return; }
-        await recordTransfer(pid, selectedBatch ? Number(selectedBatch) : null, qty, sourceProduct.entity, targetEntity, sourceProduct.warehouse, sourceProduct.warehouse, notes || undefined);
+        if (!entities.includes(targetEntity)) { setError('Pilih entity tujuan yang berbeda dari asal'); setSubmitting(false); return; }
+        transferLocked.current = true;
+        await recordTransfer(pid, selectedBatch === 'ledger' ? null : Number(selectedBatch), qty,
+          sourceProduct.entity, targetEntity, sourceProduct.warehouse, sourceProduct.warehouse, notes || undefined, operationId);
         setSuccess(`Transfer: ${qty} unit → ${targetEntity}`);
       } else if (mode === 'dispose') {
-        await recordDispose(pid, selectedBatch === 'ledger' ? null : Number(selectedBatch), qty, notes || undefined, disposeOperationId);
+        await recordDispose(pid, selectedBatch === 'ledger' ? null : Number(selectedBatch), qty, notes || undefined, operationId);
         setSuccess(`Dispose: ${qty} unit`);
       }
       setTimeout(onSuccess, 800);
-    } catch (e) { setError(stockErrorMessage(e, 'Gagal menyimpan')); }
+    } catch (e) {
+      transferLocked.current = false;
+      setError(stockErrorMessage(e, 'Gagal menyimpan'));
+    }
     setSubmitting(false);
   };
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      onClick={(e) => { if (!transferBusy && e.target === e.currentTarget) onClose(); }}>
       <div style={{ background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 16, padding: 24, width: '100%', maxWidth: 480, maxHeight: '90vh', overflowY: 'auto' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
           <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: toneText(cfg.color) }}>{cfg.title}</h3>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', color: 'var(--dim)', fontSize: 18, cursor: 'pointer', padding: 4 }}>&#10005;</button>
+          <button disabled={transferBusy} onClick={onClose} style={{ background: 'none', border: 'none', color: 'var(--dim)', fontSize: 18, cursor: 'pointer', padding: 4 }}>&#10005;</button>
         </div>
 
-        {(
-          <>
+        <fieldset disabled={transferBusy} style={{ margin: 0, padding: 0, border: 0, minWidth: 0 }}>
             {mode === 'in' && <div style={{ fontSize: 11, color: 'var(--dim)', marginBottom: 16 }}>Barang baru dari vendor/produksi — batch wajib</div>}
             {mode !== 'in' && cfg.desc && <div style={{ fontSize: 11, color: 'var(--dim)', marginBottom: 16 }}>{cfg.desc}</div>}
 
@@ -222,7 +229,8 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
                 onChange={(e) => {
                   setProductSearch(e.target.value);
                   setProductDropdownOpen(true);
-                  if (mode === 'dispose' || !e.target.value) {
+                  if (mode === 'transfer') setTargetEntity('');
+                  if (checkedBatch || !e.target.value) {
                     setSelectedProduct('');
                     setSelectedBatch('');
                     setBatchList([]);
@@ -246,7 +254,8 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
                         key={p.id}
                         onMouseDown={() => {
                           if (selectedProduct !== String(p.id)) setBatchList([]);
-                          if (mode !== 'dispose' || selectedProduct !== String(p.id)) setSelectedBatch('');
+                          if (mode === 'transfer' && selectedProduct !== String(p.id)) setTargetEntity('');
+                          if (!checkedBatch || selectedProduct !== String(p.id)) setSelectedBatch('');
                           setSelectedProduct(String(p.id));
                           setProductSearch(p.name);
                           setProductDropdownOpen(false);
@@ -275,15 +284,15 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
               </div>
             )}
 
-            {mode === 'dispose' && selectedProduct && (
-              <DisposeBatchField key={selectedProduct} productId={Number(selectedProduct)}
+            {checkedBatch && selectedProduct && (
+              <MovementBatchField key={selectedProduct} mode={mode} productId={Number(selectedProduct)}
                 value={selectedBatch} onChange={setSelectedBatch} inputStyle={inputStyle} labelStyle={labelStyle} />
             )}
-            {['out', 'transfer'].includes(mode) && batches.length > 0 && (
+            {mode === 'out' && batches.length > 0 && (
               <div style={{ marginBottom: 14 }}>
-                <label style={labelStyle}>Batch {mode === 'out' ? '(kosongkan untuk FIFO otomatis)' : ''}</label>
+                <label style={labelStyle}>Batch (kosongkan untuk FIFO otomatis)</label>
                 <select value={selectedBatch} onChange={(e) => setSelectedBatch(e.target.value)} style={inputStyle}>
-                  <option value="">{mode === 'out' ? '-- FIFO (batch terlama duluan) --' : '-- Tanpa Batch --'}</option>
+                  <option value="">-- FIFO (batch terlama duluan) --</option>
                   {batches.map(b => <option key={b.id} value={b.id}>{b.batch_code} (qty: {b.current_qty}{b.expired_date ? `, exp: ${b.expired_date}` : ''})</option>)}
                 </select>
               </div>
@@ -319,8 +328,7 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
               style={{ width: '100%', padding: '10px 16px', borderRadius: 8, border: 'none', cursor: submitting ? 'wait' : blocked ? 'not-allowed' : 'pointer', fontSize: 13, fontWeight: 700, background: toneFill(cfg.color), color: '#fff', opacity: blocked ? 0.6 : 1 }}>
               {submitting ? 'Menyimpan...' : `Simpan ${cfg.label}`}
             </button>
-          </>
-        )}
+        </fieldset>
       </div>
     </div>
   );

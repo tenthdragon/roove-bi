@@ -1,4 +1,4 @@
-TRUNCATE warehouse_stock_opname, warehouse_stock_opname_sessions, profiles, workspace_memberships, workspace_role_permissions, warehouse_products, warehouse_batches,
+TRUNCATE warehouse_transfers, warehouse_stock_opname, warehouse_stock_opname_sessions, profiles, workspace_memberships, workspace_role_permissions, warehouse_products, warehouse_batches,
   warehouse_stock_ledger, warehouse_stock_reclass_requests, warehouse_rts_verifications, warehouse_rts_verification_items;
 INSERT INTO profiles VALUES ('00000000-0000-4000-8000-000000000011','Web',NULL,'staff',NULL), ('00000000-0000-4000-8000-000000000012','Telegram',NULL,'staff','chat');
 INSERT INTO workspace_memberships VALUES (:'a','00000000-0000-4000-8000-000000000012','active','reviewer');

@@ -149,108 +149,41 @@ export async function recordTransfer(
   toEntity: string,
   fromWarehouse: string = 'BTN',
   toWarehouse: string = 'BTN',
-  notes?: string,
+  notes: string | undefined,
+  operationId: string,
 ) {
   const { workspaceId } = await requireWarehousePermission('wh:transfer', 'Transfer Stock');
-  if (quantity <= 0) throw new Error('Transfer quantity must be positive');
-  const svc = createServiceSupabase();
+  if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('Transfer quantity must be positive');
+  if (!fromEntity || !toEntity || !fromWarehouse || !toWarehouse ||
+      (fromEntity === toEntity && fromWarehouse === toWarehouse)) {
+    throw new Error('Pilih tujuan Transfer yang berbeda dari asal.');
+  }
+  if (typeof operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId)) {
+    throw new Error('Muat ulang halaman untuk memulai Transfer.');
+  }
   const userId = await getCurrentUserId();
-
-  const { data: sourceProduct, error: sourceErr } = await svc
-    .from('warehouse_products')
-    .select('id, name, warehouse, entity')
-    .eq('id', productId)
-    .eq('owner_workspace_id', workspaceId)
-    .single();
-  if (sourceErr || !sourceProduct) throw new Error('Produk sumber tidak ditemukan');
-
-  const { data: targetProduct, error: targetErr } = await svc
-    .from('warehouse_products')
-    .select('id, name')
-    .eq('name', sourceProduct.name)
-    .eq('entity', toEntity)
-    .eq('warehouse', toWarehouse)
-    .eq('owner_workspace_id', workspaceId)
-    .maybeSingle();
-  if (targetErr) throw targetErr;
-  if (!targetProduct) {
-    throw new Error(`Produk ${sourceProduct.name} belum tersedia di ${toWarehouse} - ${toEntity}`);
-  }
-
-  // Create transfer record
-  const { data: transfer, error: tErr } = await svc
-    .from('warehouse_transfers')
-    .insert({
-      workspace_id: workspaceId,
-      from_entity: fromEntity,
-      to_entity: toEntity,
-      from_warehouse: fromWarehouse,
-      to_warehouse: toWarehouse,
-      warehouse_product_id: productId,
-      batch_id: batchId,
-      quantity,
-      notes,
-    })
-    .select()
-    .single();
-  if (tErr) throw tErr;
-
-  let targetBatchId: number | null = null;
-  let sourceBatchLabel = '';
-
-  // Update batch qty (deduct from source) and mirror batch to target when available
-  if (batchId) {
-    const sourceBatch = await deductBatchQuantityOrThrow(svc, batchId, productId, quantity);
-    sourceBatchLabel = sourceBatch.batch_code || '';
-
-    const targetBatch = await findOrCreateTargetBatch(
-      svc,
-      targetProduct.id,
-      sourceBatch.batch_code,
-      sourceBatch.expired_date || null,
-      sourceBatch.cost_per_unit ?? null,
-    );
-    targetBatchId = targetBatch.id;
-
-    const { error: targetBatchErr } = await svc
-      .from('warehouse_batches')
-      .update({ current_qty: Number(targetBatch.current_qty || 0) + quantity })
-      .eq('id', targetBatch.id);
-    if (targetBatchErr) throw targetBatchErr;
-  }
-
-  // Ledger: OUT from source
-  await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: productId,
-    batch_id: batchId,
-    movement_type: 'TRANSFER_OUT',
-    quantity: -quantity,
-    reference_type: 'transfer',
-    reference_id: String(transfer.id),
-    notes: `Transfer to ${toEntity} (${toWarehouse})`,
-    created_by: userId,
+  if (!userId) throw new Error('Pengguna tidak ditemukan.');
+  const svc = createServiceSupabase();
+  const { data: result, error } = await svc.rpc('warehouse_transfer_stock', {
+    p_workspace_id: workspaceId,
+    p_actor_id: userId,
+    p_operation_id: operationId,
+    p_product_id: productId,
+    p_batch_id: batchId ?? null,
+    p_quantity: quantity,
+    p_from_entity: fromEntity,
+    p_to_entity: toEntity,
+    p_from_warehouse: fromWarehouse,
+    p_to_warehouse: toWarehouse,
+    p_notes: notes ?? null,
   });
-
-  // Ledger: IN to target
-  await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: targetProduct.id,
-    batch_id: targetBatchId,
-    movement_type: 'TRANSFER_IN',
-    quantity,
-    reference_type: 'transfer',
-    reference_id: String(transfer.id),
-    notes: `Transfer from ${fromEntity} (${fromWarehouse})${sourceBatchLabel ? ` — batch ${sourceBatchLabel}` : ''}`,
-    created_by: userId,
-  });
-
-  if (sourceProduct) {
+  if (error) throw new Error(error.message);
+  if (!result?.transfer?.id) throw new Error('Hasil Transfer tidak tersedia. Periksa Ledger sebelum mencoba lagi.');
+  if (!result.replayed) {
     const userName = await getCurrentUserName();
-    notifyDirekturs(workspaceId, formatNotification('Transfer', sourceProduct.name, quantity, `${fromEntity} → ${toEntity}`, userName, `Dari: ${fromWarehouse} - ${fromEntity}\nKe: ${toWarehouse} - ${toEntity}`));
+    notifyDirekturs(workspaceId, formatNotification('Transfer', result.product_name, quantity, `${fromEntity} → ${toEntity}`, userName, `Dari: ${fromWarehouse} - ${fromEntity}\nKe: ${toWarehouse} - ${toEntity}`));
   }
-
-  return transfer;
+  return result.transfer;
 }
 
 export async function recordConversion(
@@ -335,6 +268,15 @@ export async function recordConversion(
 
 export async function getDisposeBatchOptions(productId: number) {
   const { workspaceId } = await requireWarehousePermission('wh:dispose', 'Dispose Stock');
+  return getMovementBatches(workspaceId, productId);
+}
+
+export async function getTransferBatchOptions(productId: number) {
+  const { workspaceId } = await requireWarehousePermission('wh:transfer', 'Transfer Stock');
+  return getMovementBatches(workspaceId, productId);
+}
+
+async function getMovementBatches(workspaceId: string, productId: number) {
   const svc = createServiceSupabase();
   await assertWarehouseProductOwnership(svc, workspaceId, productId);
   const options: { id: number; batch_code: string; current_qty: number; expired_date: string | null }[] = [];

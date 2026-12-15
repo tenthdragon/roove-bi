@@ -22,7 +22,7 @@ const operations = (h: Harness) => [
   ['in', 'wh:stock_masuk', () => h.movements.recordStockIn(1, 1, 2)],
   ['out', 'wh:stock_keluar', () => h.movements.recordStockOut(1, 1, 2)],
   ['rts', 'wh:stock_masuk', () => h.movements.recordStockRTS(1, 1, 2, 'RESI')],
-  ['transfer', 'wh:transfer', () => h.movements.recordTransfer(1, 1, 2, 'RLB', 'JHN')],
+  ['transfer', 'wh:transfer', () => h.movements.recordTransfer(1, 1, 2, 'RLB', 'JHN', 'BTN', 'BTN', undefined, operationId)],
   ['convert', 'wh:konversi', () => h.movements.recordConversion([{ productId: 1, batchId: 1, quantity: 2 }], 2, 1)],
   ['dispose', 'wh:dispose', () => h.movements.recordDispose(1, 1, 2,undefined,operationId)],
   ['batch', 'wh:stock_masuk', () => h.movements.createBatch(1, 'NEW', null)],
@@ -53,7 +53,7 @@ test('adjust retains tab-only access and rejects missing Warehouse access', asyn
 
 for (const name of ['in', 'out', 'rts', 'adjust', 'dispose', 'batch'] as const) {
   test(`${name} rejects foreign product/batch before writes`, async () => {
-    for (const [pid, bid] of [[3, null], [1, 3]]) {
+    for (const [pid, bid] of [[3, null], [1, 3]] as const) {
       if (name === 'batch' && pid === 1) continue;
       const h = harness();
       const action = {
@@ -107,7 +107,7 @@ test('stock mutations reject non-positive quantities and missing RTS metadata wi
     await assert.rejects(h.movements.recordStockIn(1, 1, quantity), /positive/);
     await assert.rejects(h.movements.recordStockOut(1, 1, quantity), /positive/);
     await assert.rejects(h.movements.recordStockRTS(1, 1, quantity, 'RESI'), /positive/);
-    await assert.rejects(h.movements.recordTransfer(1, 1, quantity, 'RLB', 'JHN'), /positive/);
+    await assert.rejects(h.movements.recordTransfer(1, 1, quantity, 'RLB', 'JHN', 'BTN', 'BTN', undefined, operationId), /positive/);
     await assert.rejects(h.movements.recordDispose(1, 1, quantity,undefined,operationId), /positive/);
   }
   await assert.rejects(h.movements.recordStockRTS(1, 1, 1, '  '), /resi wajib/);
@@ -170,21 +170,48 @@ test('Dispose never falls back to independent writes when the RPC is unavailable
   assert.equal(h.db.warehouse_batches[0].current_qty, 10);
 });
 
-test('transfer without a batch preserves both ledger legs and default warehouse', async () => {
-  const h = harness(); const transfer = await h.movements.recordTransfer(1, null, 3, 'RLB', 'JHN');
-  assert.deepEqual([transfer.from_warehouse, transfer.to_warehouse, transfer.workspace_id], ['BTN', 'BTN', W]);
-  assert.deepEqual(h.db.warehouse_stock_ledger.slice(2).map(r => [r.warehouse_product_id, r.batch_id, r.quantity, r.running_balance]), [[1, null, -3, 7], [2, null, 3, 3]]);
-  assert.equal(h.db.warehouse_batches[0].current_qty, 10);
+test('Transfer rejects an invalid location, quantity, operation ID or missing actor before RPC', async () => {
+  const h = harness();
+  const transfer = (qty: number, target = 'JHN', id: string = operationId) =>
+    h.movements.recordTransfer(1, 1, qty, 'RLB', target, 'BTN', 'BTN', undefined, id);
+  await assert.rejects(transfer(1, 'RLB'), /berbeda/);
+  await assert.rejects(transfer(1, 'JHN', ''), /Muat ulang/);
+  for (const qty of [NaN, Infinity]) await assert.rejects(transfer(qty), /positive/);
+  h.control.userId = '';
+  await assert.rejects(transfer(1), /Pengguna/);
+  assert.deepEqual(h.rpcCalls, []);
 });
 
-test('transfer reuses the target batch and keeps existing positive cost', async () => {
-  const h = harness(stock({ warehouse_batches: [batch(), batch(2, { warehouse_product_id: 2, current_qty: 5, cost_per_unit: 200, expired_date: null })] }));
-  await h.movements.recordTransfer(1, 1, 3, 'RLB', 'JHN');
-  assert.equal(h.db.warehouse_batches.length, 2);
-  assert.equal(h.db.warehouse_batches[1].current_qty, 8);
-  assert.equal(h.db.warehouse_batches[1].cost_per_unit, 200);
-  assert.equal(h.db.warehouse_batches[1].expired_date, '2027-01-01');
-  assert.equal(h.db.warehouse_stock_ledger.at(-1)!.notes, 'Transfer from RLB (BTN) — batch LOT-A');
+test('Transfer lot lookup uses transfer permission and distinguishes depleted stock from Ledger-only products', async () => {
+  const h = harness();
+  h.control.allowedPermissions = new Set(['wh:transfer']);
+  await assert.rejects(h.movements.getDisposeBatchOptions(1), /Forbidden/);
+  await assert.rejects(h.movements.getTransferBatchOptions(3), /workspace aktif/);
+  const options = await h.movements.getTransferBatchOptions(1);
+  assert.deepEqual(options.options.map(row => row.id), [1]);
+  h.db.warehouse_batches[0].is_active = false;
+  assert.deepEqual(await h.movements.getTransferBatchOptions(1), { requiresBatch: true, options: [] });
+  assert.deepEqual(await h.movements.getTransferBatchOptions(2), { requiresBatch: false, options: [] });
+  h.control.denyPermission = true;
+  await assert.rejects(h.movements.getTransferBatchOptions(1), /Forbidden/);
+});
+
+test('A replay of a successful Transfer returns the receipt without a duplicate notification', async () => {
+  const h = harness(stock({
+    profiles: [{ id: 'actor', full_name: 'Operator' }, { id: 'director', telegram_chat_id: 'allowed' }],
+    workspace_memberships: [{ user_id: 'director', workspace_id: W, role: 'direktur_ops', status: 'active' }],
+  }));
+  const send = () => h.movements.recordTransfer(1, null, 3, 'RLB', 'JHN', 'BTN', 'BTN', undefined, operationId);
+  h.control.rpcData.warehouse_transfer_stock = { transfer: { id: 1 }, product_name: 'Sample', replayed: false };
+  assert.equal((await send()).id, 1);
+  await flushNotifications();
+  assert.equal(h.notifications.length, 1);
+  h.control.rpcData.warehouse_transfer_stock = { transfer: { id: 1 }, product_name: 'Sample', replayed: true };
+  assert.equal((await send()).id, 1);
+  await flushNotifications();
+  assert.equal(h.notifications.length, 1);
+  assert.deepEqual(h.rpcCalls[0], h.rpcCalls[1]);
+  assert.equal(h.rpcCalls[0].args.p_batch_id, null);
 });
 
 test('conversion validates all source/target ownership and quantities before writing', async () => {
@@ -272,7 +299,7 @@ test('all movement compatibility wrappers preserve results, queries, permissions
   const cases: [string, unknown[]][] = [
     ['recordStockIn', [1, 1, 2]], ['recordStockOut', [1, 1, 2]],
     ['recordStockRTS', [1, 1, 2, ' RESI ']], ['recordStockAdjust', [1, 1, -2]],
-    ['recordTransfer', [1, 1, 2, 'RLB', 'JHN']],
+    ['recordTransfer', [1, 1, 2, 'RLB', 'JHN', 'BTN', 'BTN', undefined, operationId]],
     ['recordConversion', [[{ productId: 1, batchId: 1, quantity: 2 }], 2, 1, 'FG']],
     ['recordDispose', [1, 1, 2, 'Damaged', operationId]], ['createBatch', [1, 'NEW', null, 2]],
   ];
@@ -280,6 +307,9 @@ test('all movement compatibility wrappers preserve results, queries, permissions
     typeof entry === 'string' && /^conv-\d+$/.test(entry) ? '<conversion reference>' : entry));
   for (const [name, args] of cases) {
     const legacy = harness(), focused = harness();
+    if (name === 'recordTransfer') {
+      for (const h of [legacy, focused]) h.control.rpcData.warehouse_transfer_stock = { replayed: false, transfer: { id: 2 }, product_name: 'Sample' };
+    }
     if (name === 'recordDispose') {
       for (const h of [legacy,focused]) h.control.rpcData.warehouse_dispose_stock = {replayed:false, entry:{id: 3, quantity: -2}};
     }
@@ -353,7 +383,7 @@ for (const mode of ['same_product', 'decompose'] as const) {
     assert.equal((await h.actions.completeWarehouseRTSVerification(5, payload)).success, false);
     assert.deepEqual(h.permissions, ['warehouse', 'wh:stock_masuk']);
     assert.deepEqual(writes(h), []);
-    assert.deepEqual(h.rpcCalls, []);
+    assert.equal(h.rpcCalls.length, 0);
     h.control.denyPermission = false;
     h.control.rpcData.warehouse_complete_rts = { verificationId: 5, receipts: [] };
     assert.deepEqual(await h.actions.completeWarehouseRTSVerification(5, payload), { success: true, data: { verificationId: 5 } });

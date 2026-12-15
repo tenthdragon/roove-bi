@@ -13,6 +13,11 @@ CREATE TABLE warehouse_products(id int PRIMARY KEY, owner_workspace_id uuid NOT 
 CREATE TABLE warehouse_batches(id serial PRIMARY KEY, warehouse_product_id int REFERENCES warehouse_products,
   workspace_id uuid NOT NULL, current_qty numeric, batch_code text NOT NULL, initial_qty numeric, is_active boolean DEFAULT true,
   expired_date date, cost_per_unit numeric, UNIQUE(warehouse_product_id, batch_code));
+CREATE TABLE warehouse_transfers(id serial PRIMARY KEY, workspace_id uuid NOT NULL,
+  from_entity text NOT NULL, to_entity text NOT NULL, from_warehouse text NOT NULL, to_warehouse text NOT NULL,
+  warehouse_product_id int NOT NULL REFERENCES warehouse_products, batch_id int REFERENCES warehouse_batches,
+  quantity numeric NOT NULL, transfer_date date NOT NULL DEFAULT CURRENT_DATE, notes text, created_by uuid REFERENCES profiles,
+  created_at timestamptz DEFAULT now());
 CREATE TABLE warehouse_stock_ledger(id bigserial PRIMARY KEY, warehouse_product_id int REFERENCES warehouse_products,
   batch_id int REFERENCES warehouse_batches, workspace_id uuid NOT NULL, movement_type text, quantity numeric NOT NULL,
   reference_type text, reference_id text, running_balance numeric NOT NULL, created_by uuid, notes text);
