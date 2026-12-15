@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OTHER_WORKSPACE, WORKSPACE } from '../helpers/warehouse-actions-harness';
-import { WEB, TELEGRAM, installMigration, startDatabase, failWrite, fixture, overlap, sql, state } from './database';
+import { WEB, TELEGRAM, installMigration, startDatabase, failWrite, fixture, duringBatchReceipt, overlap, sql, state } from './database';
 
 startDatabase(() => {
   const signature = 'warehouse_apply_reclassification(uuid,bigint,uuid)';
@@ -240,3 +240,32 @@ test('concurrent web and Telegram attempts both reject a conflicting destination
   }
   assert.equal(approvalSnapshot(), before);
 });
+
+for (const [label, change, message] of [
+  ['blank source code', "UPDATE warehouse_batches SET batch_code='  ' WHERE id=1", /kode batch/i],
+  ['empty source code', "UPDATE warehouse_batches SET batch_code='' WHERE id=1", /kode batch/i],
+  ['negative target', 'UPDATE warehouse_batches SET current_qty=-2 WHERE id=2', /negatif/i],
+  ['missing destination quantity', 'UPDATE warehouse_batches SET current_qty=NULL WHERE id=2', /saldo/i],
+  ['missing selected quantity', 'UPDATE warehouse_batches SET current_qty=NULL WHERE id=1', /saldo/i],
+] as const) {
+  test('approval rejects ' + label + ' without a partial posting', async () => {
+    const { actions } = setup();
+    sql(change);
+    const before = approvalSnapshot();
+    await assert.rejects(actions.approveStockReclassRequest(7), message);
+    assert.equal(approvalSnapshot(), before);
+  });
+}
+
+for (const initial of [10, 0]) {
+  test('FIFO rechecks a reactivated batch after waiting for a concurrent receipt from ' + initial, async () => {
+    const { actions } = setup();
+    sql(`UPDATE warehouse_stock_reclass_requests SET source_batch_id=NULL;
+      UPDATE warehouse_batches SET is_active=false, current_qty=${initial} WHERE id=1`);
+    const before = state();
+    const [result] = await duringBatchReceipt(() => actions.approveStockReclassRequest(7));
+    assert.equal(result.status, 'rejected');
+    assert.match(String(result.reason), /berubah/i);
+    assert.deepEqual(state(), { ...before, batches: [initial + 1, 0, 40] });
+  });
+}

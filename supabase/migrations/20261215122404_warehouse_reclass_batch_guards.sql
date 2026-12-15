@@ -70,6 +70,12 @@ BEGIN
     IF lot.is_active IS NOT TRUE THEN
       RAISE EXCEPTION 'Batch sumber % nonaktif. Periksa kembali permintaan reklasifikasi.', lot.batch_code;
     END IF;
+    IF nullif(btrim(lot.batch_code), '') IS NULL THEN
+      RAISE EXCEPTION 'Kode batch sumber kosong. Periksa batch sebelum menyetujui reklasifikasi.';
+    END IF;
+    IF lot.current_qty IS NULL OR lot.current_qty >= 'Infinity'::numeric THEN
+      RAISE EXCEPTION 'Saldo batch sumber tidak valid.';
+    END IF;
     IF req.source_batch_id IS NOT NULL AND lot.current_qty < remaining THEN
       RAISE EXCEPTION 'Qty melebihi stok batch % (%).', lot.batch_code, lot.current_qty;
     END IF;
@@ -77,23 +83,21 @@ BEGIN
     available := available + qty;
     UPDATE public.warehouse_batches SET current_qty = current_qty - qty
       WHERE id = lot.id AND workspace_id = p_workspace_id;
-    target_batch := NULL;
-    IF req.source_batch_id IS NULL OR nullif(lot.batch_code, '') IS NOT NULL THEN
-      INSERT INTO public.warehouse_batches AS b
-        (workspace_id, warehouse_product_id, batch_code, expired_date, cost_per_unit, initial_qty, current_qty)
-      VALUES (p_workspace_id, dst.id, lot.batch_code, lot.expired_date, coalesce(lot.cost_per_unit,0), 0, qty)
-      ON CONFLICT (warehouse_product_id, batch_code) DO UPDATE
-        SET current_qty = b.current_qty + EXCLUDED.current_qty,
-            expired_date = coalesce(b.expired_date, EXCLUDED.expired_date),
-            cost_per_unit = CASE WHEN coalesce(b.cost_per_unit,0) <= 0
-              THEN coalesce(lot.cost_per_unit, b.cost_per_unit) ELSE b.cost_per_unit END
-        -- Check the locked conflict row, including a destination created concurrently.
-        WHERE b.workspace_id = p_workspace_id AND b.is_active IS TRUE
-          AND (b.expired_date IS NULL OR EXCLUDED.expired_date IS NULL OR b.expired_date = EXCLUDED.expired_date)
-      RETURNING id INTO target_batch;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'Batch tujuan % tidak tersedia, nonaktif, atau tanggal kedaluwarsa berbeda.', lot.batch_code;
-      END IF;
+    INSERT INTO public.warehouse_batches AS b
+      (workspace_id, warehouse_product_id, batch_code, expired_date, cost_per_unit, initial_qty, current_qty)
+    VALUES (p_workspace_id, dst.id, lot.batch_code, lot.expired_date, coalesce(lot.cost_per_unit,0), 0, qty)
+    ON CONFLICT (warehouse_product_id, batch_code) DO UPDATE
+      SET current_qty = b.current_qty + EXCLUDED.current_qty,
+          expired_date = coalesce(b.expired_date, EXCLUDED.expired_date),
+          cost_per_unit = CASE WHEN coalesce(b.cost_per_unit,0) <= 0
+            THEN coalesce(lot.cost_per_unit, b.cost_per_unit) ELSE b.cost_per_unit END
+      -- Check the locked conflict row, including a destination created concurrently.
+      WHERE b.workspace_id = p_workspace_id AND b.is_active IS TRUE
+        AND b.current_qty >= 0 AND b.current_qty < 'Infinity'::numeric
+        AND (b.expired_date IS NULL OR EXCLUDED.expired_date IS NULL OR b.expired_date = EXCLUDED.expired_date)
+    RETURNING id INTO target_batch;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Batch tujuan % tidak tersedia, nonaktif, memiliki saldo negatif atau tidak valid, atau tanggal kedaluwarsa berbeda.', lot.batch_code;
     END IF;
     INSERT INTO public.warehouse_stock_ledger
       (workspace_id, warehouse_product_id, batch_id, movement_type, quantity, reference_type, reference_id, notes, created_by)
@@ -107,13 +111,15 @@ BEGIN
   IF remaining > 0 THEN
     IF req.source_batch_id IS NOT NULL THEN RAISE EXCEPTION 'Batch tidak cocok dengan produk yang dipilih'; END IF;
     IF available > 0 THEN RAISE EXCEPTION 'Qty melebihi total stok batch produk sumber (%).', available; END IF;
-    -- A positive inactive lot is not ledger-only stock. Do not bypass it via FIFO.
+    -- A receipt can reactivate a lot or refill an empty one while we wait.
+    -- Lock without an activity/quantity predicate, then recheck before using the ledger.
     PERFORM id FROM public.warehouse_batches
       WHERE workspace_id = p_workspace_id AND warehouse_product_id = src.id
-        AND is_active IS NOT TRUE AND current_qty > 0
-      ORDER BY id LIMIT 1 FOR UPDATE;
-    IF FOUND THEN
-      RAISE EXCEPTION 'Stok tersisa di batch sumber nonaktif. Periksa batch sebelum menyetujui reklasifikasi.';
+      ORDER BY expired_date ASC NULLS LAST, id FOR UPDATE;
+    IF EXISTS (SELECT FROM public.warehouse_batches
+      WHERE workspace_id = p_workspace_id AND warehouse_product_id = src.id
+        AND (current_qty > 0 OR current_qty IS NULL)) THEN
+      RAISE EXCEPTION 'Saldo batch sumber berubah, tidak valid, atau masih ada stok nonaktif. Periksa kembali batch.';
     END IF;
     SELECT coalesce(sum(quantity),0) INTO available FROM public.warehouse_stock_ledger
       WHERE workspace_id = p_workspace_id AND warehouse_product_id = src.id;
