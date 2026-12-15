@@ -58,6 +58,8 @@ type MountOptions = {
   state?: typeof goLive | { goLiveAt: null };
   empty?: boolean;
   ledgerError?: string;
+  rtsTargets?: Array<{ id: number; name: string; category: string }>;
+  rtsComplete?: () => Promise<{ success: boolean; error?: string }>;
   queue?: (query: import('../lib/warehouse-rts-queue-actions').RtsQuery) => Promise<unknown>;
   check?: () => Promise<unknown>;
   audit?: (productId: number) => Promise<AuditData>;
@@ -102,9 +104,10 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       ...options.reclass,
     },
     '@/lib/warehouse-ledger-actions': {
-      getWarehouseRTSReturnTargets: async () => [],
+      getWarehouseRTSReturnTargets: async () => options.rtsTargets ?? [],
       completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
         requests.push({ action: 'completeRTS', id, payload });
+        if (options.rtsComplete) return options.rtsComplete();
         return { success: true };
       },
       getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
@@ -1275,4 +1278,189 @@ test('Reklasifikasi ignores stale batch results and clears options immediately w
   assert.match(page.content(), /LOT-NEW/);
   await page.selectOption('Pilih Produk Sumber', '10');
   assert.doesNotMatch(page.content(), /LOT-NEW/);
+});
+
+const rtsDone = 'Selesaikan Verifikasi RTS';
+const rtsSplit = 'Bongkar / Custom Allocation';
+
+async function openRts(t: import('node:test').TestContext, overrides: MountOptions = {}) {
+  const page = await mount(t, {
+    rtsTargets: [
+      { id: 30, name: 'Sachet A', category: 'wip' },
+      { id: 40, name: 'Film A', category: 'wip_material' },
+      { id: 50, name: 'Other FG', category: 'fg' },
+    ],
+    productBatches: async id => [
+      { id: id + 1, batch_code: 'LAMA-' + id, is_active: false, current_qty: 2 },
+      { id: id + 2, batch_code: 'AKTIF-' + id, is_active: true, current_qty: 2 },
+    ],
+    ...overrides,
+  });
+  await page.click('Verifikasi RTS');
+  const header = page.renderer.root.findAllByType('button').find((b: unknown) => text(b).includes('RTS-8'));
+  assert.ok(header);
+  const toggle = async () => { await act(async () => header.props.onClick()); };
+  await toggle();
+  const sent = () => page.requests.filter(request => request.action === 'completeRTS');
+  return { ...page, toggle, sent };
+}
+
+test('RTS requires the stock-in permission and distinguishes an unallocated return from a missing lot', async t => {
+  const blocked = await openRts(t, { can: key => key !== 'wh:stock_masuk' });
+  assert.match(blocked.content(), /belum punya izin/);
+  assert.doesNotMatch(blocked.content(), /Selesaikan Verifikasi RTS/);
+  const page = await openRts(t, { productBatches: async () => [] });
+  await page.click(rtsDone);
+  assert.match(page.content(), /Belum ada batch aktif/);
+  assert.equal(page.sent().length, 0);
+  await page.change('number', '0');
+  await page.click(rtsDone);
+  const [item] = page.sent()[0].payload.items;
+  assert.deepEqual([item.expectedQty, item.restockQty, item.targetBatchId], [2, 0, null]);
+});
+
+test('RTS preserves the actual return across mode changes and a failed retry', async t => {
+  let attempt = 0;
+  const page = await openRts(t, { rtsComplete: async () => ++attempt === 1
+    ? { success: false, error: 'Simpan gagal' } : { success: true } });
+  await page.change('number', '3');
+  await page.click(rtsDone);
+  assert.match(page.content(), /tidak boleh melebihi/);
+  assert.equal(page.sent().length, 0);
+  await page.change('number', '1');
+  await page.click(rtsSplit);
+  await page.click('Utuh -> Balik ke Produk Ini');
+  await page.click(rtsDone);
+  assert.match(page.content(), /Simpan gagal/);
+  await page.click(rtsDone);
+  const [first, retry] = page.sent();
+  assert.deepEqual(first.payload, retry.payload);
+  const [item] = retry.payload.items;
+  assert.deepEqual([item.itemId, item.expectedQty, item.restockQty, item.targetBatchId], [9, 2, 1, 12]);
+});
+
+test('RTS splits quantities across WIP targets and prefers per-line notes to the default', async t => {
+  const page = await openRts(t);
+  await page.click(rtsSplit);
+  assert.doesNotMatch(page.content(), /Other FG/);
+  await page.change('number', '-1');
+  await page.click(rtsDone);
+  assert.match(page.content(), /Qty alokasi.*tidak valid/);
+  await page.change('number', '1');
+  await page.click(rtsDone);
+  assert.match(page.content(), /Pilih produk tujuan alokasi/);
+  await page.selectOption('Sachet A', '30');
+  await page.selectOption('AKTIF-30', '32');
+  await page.fill('Contoh: 8 sachet aman, pouch penyok', 'Sachet utuh');
+  await page.fill('Otomatis dipakai jika catatan per alokasi kosong', 'Periksa kemasan');
+  await page.click('Tambah Alokasi');
+  const products = page.renderer.root.findAllByType('select').filter((node: unknown) => text(node).includes('Pilih Produk'));
+  await act(async () => products[1].props.onChange({ target: { value: '40' } }));
+  await page.selectOption('AKTIF-40', '42');
+  await page.change('number', '2', 1);
+  await page.click(rtsDone);
+  assert.match(page.content(), /Total alokasi.*tidak boleh melebihi/);
+  assert.equal(page.sent().length, 0);
+  await page.change('number', '0.5', 1);
+  await page.click(rtsDone);
+  const [item] = page.sent()[0].payload.items;
+  assert.equal(item.mode, 'decompose');
+  assert.deepEqual(item.allocations, [
+    { targetProductId: 30, targetBatchId: 32, quantity: 1, notes: 'Sachet utuh' },
+    { targetProductId: 40, targetBatchId: 42, quantity: 0.5, notes: 'Periksa kemasan' },
+  ]);
+});
+
+test('RTS never silently restores a cleared source lot on submit', async t => {
+  const page = await openRts(t);
+  await page.selectOption('AKTIF-10', '');
+  await page.toggle();
+  await page.toggle();
+  await page.click(rtsDone);
+  assert.equal(page.sent().length, 0);
+  assert.match(page.content(), /Pilih batch tujuan untuk Produk A/);
+});
+
+function savedRtsAllocation(batchId: number) {
+  return async () => ({
+    pendingCount: 1, pendingQty: 2, completedCount: 0, next: null,
+    rows: [{ id: 8, status: 'pending', order_id: 'RTS-8', expected_total_qty: 2,
+      items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0],
+        return_mode: 'decompose', allocations: [{ warehouse_product_id: 30, target_batch_id: batchId, quantity: 1 }] }] }],
+  });
+}
+
+test('RTS does not resubmit a deleted saved allocation', async t => {
+  const page = await openRts(t, { queue: savedRtsAllocation(32) });
+  await page.click('Hapus');
+  assert.match(page.content(), /Belum ada alokasi/);
+  await page.click(rtsDone);
+  assert.deepEqual(page.sent()[0].payload.items[0].allocations, []);
+});
+
+test('RTS does not revert a newer allocation when an earlier product loads late', async t => {
+  let finish!: (rows: unknown) => void;
+  const page = await openRts(t, { productBatches: async id => id === 30
+    ? new Promise(resolve => { finish = resolve; })
+    : [{ id: id + 2, batch_code: 'AKTIF-' + id, is_active: true }],
+  });
+  await page.click(rtsSplit);
+  const select = page.renderer.root.findAllByType('select').find((node: unknown) => text(node).includes('Sachet A'));
+  await act(async () => { void select.props.onChange({ target: { value: '30' } }); });
+  await page.selectOption('Film A', '40');
+  await page.selectOption('AKTIF-40', '42');
+  await page.change('number', '1');
+  await act(async () => finish([{ id: 32, batch_code: 'AKTIF-30', is_active: true }]));
+  assert.equal(select.props.value, 40);
+  await page.click(rtsDone);
+  assert.deepEqual(page.sent()[0].payload.items[0].allocations,
+    [{ targetProductId: 40, targetBatchId: 42, quantity: 1, notes: '' }]);
+});
+
+test('RTS prevents edits until loading succeeds and allows reopening after a failure', async t => {
+  let attempt = 0;
+  const page = await openRts(t, { productBatches: async () => {
+    if (++attempt === 1) throw new Error('offline');
+    return [{ id: 12, batch_code: 'AKTIF-10', is_active: true }];
+  } });
+  assert.match(page.content(), /Gagal memuat produk atau batch/);
+  assert.doesNotMatch(page.content(), /Selesaikan Verifikasi RTS|Bongkar/);
+  assert.equal(page.sent().length, 0);
+  await page.toggle();
+  await page.toggle();
+  await page.click(rtsDone);
+  assert.equal(page.sent()[0].payload.items[0].targetBatchId, 12);
+});
+
+test('RTS rejects a stored batch missing from the selected product until explicitly replaced', async t => {
+  const page = await openRts(t, { queue: savedRtsAllocation(42) });
+  await page.click(rtsDone);
+  assert.match(page.content(), /Pilih batch tujuan alokasi/);
+  assert.equal(page.sent().length, 0);
+  await page.selectOption('AKTIF-30', '32');
+  await page.click(rtsDone);
+  assert.equal(page.sent()[0].payload.items[0].allocations[0].targetBatchId, 32);
+});
+
+test('RTS blocks a saved target that is no longer offered for this source', async t => {
+  const page = await openRts(t, { rtsTargets: [], queue: savedRtsAllocation(32) });
+  await page.click(rtsDone);
+  assert.match(page.content(), /Pilih produk tujuan alokasi/);
+  assert.equal(page.sent().length, 0);
+});
+
+test('RTS attaches a failed batch load only to the affected target', async t => {
+  const page = await openRts(t, { productBatches: async id => {
+    if (id === 30) throw new Error('offline');
+    return [{ id: id + 2, batch_code: 'AKTIF-' + id, is_active: true }];
+  } });
+  await page.click(rtsSplit);
+  await page.selectOption('Sachet A', '30');
+  assert.match(page.content(), /Gagal memuat batch tujuan/);
+  await page.selectOption('Film A', '40');
+  assert.doesNotMatch(page.content(), /Gagal memuat batch tujuan/);
+  await page.selectOption('AKTIF-40', '42');
+  await page.change('number', '1');
+  await page.click(rtsDone);
+  assert.equal(page.sent()[0].payload.items[0].allocations[0].targetBatchId, 42);
 });
