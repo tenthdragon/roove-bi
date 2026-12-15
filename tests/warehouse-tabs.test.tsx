@@ -47,6 +47,12 @@ type MountOptions = {
   can?: (permission: string) => boolean;
   history?: Record<string, unknown>;
   opname?: Record<string, unknown>;
+  balances?: typeof stockRows;
+  products?: typeof auditProducts;
+  movement?: Record<string, unknown>;
+  ppic?: Record<string, unknown>;
+  wipHistory?: (limit: number) => Promise<unknown>;
+  productBatches?: (productId: number) => Promise<unknown>;
   disposeOptions?: (productId: number) => Promise<unknown>;
   state?: typeof goLive | { goLiveAt: null };
   empty?: boolean;
@@ -68,15 +74,15 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     '@/lib/actions': { getCurrentProfile: async () => ({ role: 'owner' }) },
     '@/lib/WorkspaceContext': { useWorkspace: () => ({ activeWorkspace: { id: 'workspace' } }) },
     '@/lib/PermissionsContext': { usePermissions: () => ({ can: options.can ?? (() => true) }) },
-    '@/lib/warehouse-actions': options.history ?? {}, '@/lib/ppic-actions': {},
+    '@/lib/warehouse-actions': options.history ?? {}, '@/lib/ppic-actions': options.ppic ?? {},
     '@/lib/warehouse-product-actions': {
       getProducts: async (filters: Record<string, unknown>) => {
         requests.push({ action: 'products', ...filters });
-        return auditProducts;
+        return options.products ?? auditProducts;
       },
     },
     '@/lib/warehouse-stock-opname-actions': options.opname ?? {},
-    '@/lib/warehouse-stock-movement-actions': {},
+    '@/lib/warehouse-stock-movement-actions': options.movement ?? {},
     '@/lib/warehouse-rts-queue-actions': {
       getWarehouseRtsQueue: options.queue ?? (async () => ({
         pendingCount: 1, pendingQty: 2, completedCount: 0, next: null,
@@ -93,13 +99,15 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
     },
     '@/lib/warehouse-stock-read-actions': {
-      getBatches: async () => [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }],
+      getWipEventHistory: options.wipHistory ?? (async () => []),
+      getBatches: options.productBatches ?? (async () => [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }]),
       getWarehouseStockCheck: options.check ?? (async () => null),
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
       getDailyMovementSummary: async () => [],
       getStockByBatch: async () => { requests.push({ action: 'batch' }); return data.batches; },
       getStockBalance: async (productId: number) => {
         requests.push({ action: 'balance', productId });
+        if (productId === undefined && options.balances) return structuredClone(options.balances);
         return [{ current_stock: (await audit(productId)).stock }];
       },
       getLedgerQuantitySum: async (filters: { productId: number }) => {
@@ -156,7 +164,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       await act(async () => product.props.onMouseDown());
     },
     content: () => text(renderer.root),
-    rows: () => renderer.root.findByType('tbody').findAllByType('tr').map((row: any) => row.findAllByType('td').map(text)),
+    rows: (): string[][] => renderer.root.findByType('tbody').findAllByType('tr').map((row: any) => row.findAllByType('td').map(text)),
     click: async (label: string) => { await act(async () => button(label).props.onClick()); },
     select: async (value: string) => {
       await act(async () => renderer.root.findByType('select').props.onChange({ target: { value } }));
@@ -164,6 +172,15 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     change: async (type: string, value: string, index = 0) => {
       const input = renderer.root.findAllByType('input').filter((node: any) => node.props.type === type)[index];
       assert.ok(input, `Missing input: ${type}`);
+      await act(async () => input.props.onChange({ target: { value } }));
+    },
+    selectOption: async (label: string, value: string) => {
+      const select = renderer.root.findAllByType('select').find((node: any) => text(node).includes(label));
+      assert.ok(select, 'Missing select with option ' + label);
+      await act(async () => select.props.onChange({ target: { value } }));
+    },
+    fill: async (placeholder: string, value: string) => {
+      const input = renderer.root.findByProps({ placeholder });
       await act(async () => input.props.onChange({ target: { value } }));
     },
     sort: async (label: string) => {
@@ -817,4 +834,226 @@ test('Dispose blocks failed or exhausted batch lists and ignores stale responses
   await act(async () => late({requiresBatch:false, options:[]}));
   assert.match(page.content(), /Tidak ada batch aktif/);
   assert.ok(page.button('Simpan Dispose').props.disabled);
+});
+
+const stockProducts = [
+  ...auditProducts,
+  { ...auditProducts[0], id: 30, name: 'Sachet A', category: 'wip' },
+  { ...auditProducts[0], id: 40, name: 'Pouch A', category: 'wip_material' },
+  { ...auditProducts[1], id: 50, name: 'Sachet B', category: 'wip' },
+];
+const stockRows = stockProducts.map((product, index) => ({
+  ...product, product_id: product.id, product_name: product.name, current_stock: [8, 0, 6, 4, 2][index],
+  price_list: 100, stock_value: [800, 0, 600, 400, 200][index], needs_reorder: index === 1,
+}));
+
+test('Saldo Stock applies combined filters to totals and retains search and category across tabs', async t => {
+  const page = await mount(t, { balances: stockRows });
+  await page.click('Saldo Stock');
+  assert.match(page.content(), /Total Produk5Total Stock20/);
+  assert.match(page.content(), /Perlu Reorder1/);
+  await act(async () => page.renderer.root.findByProps({ type: 'checkbox' }).props.onChange({ target: { checked: true } }));
+  assert.match(page.content(), /Total Produk4Total Stock20/);
+  assert.match(page.content(), /Perlu Reorder0/);
+  await page.selectOption('Semua Gudang', 'BTN - RLB');
+  await page.selectOption('Semua Kategori', 'wip');
+  await page.fill('Cari produk...', 'sAcHeT');
+  assert.deepEqual(page.rows().map(row => row[1]), ['Sachet A']);
+  assert.match(page.content(), /Total Produk1Total Stock6/);
+  await page.click('Work in Process');
+  await page.click('Saldo Stock');
+  assert.deepEqual(page.rows().map(row => row[1]), ['Sachet A', 'Sachet B']);
+  assert.equal(page.renderer.root.findByProps({ placeholder: 'Cari produk...' }).props.value, 'sAcHeT');
+});
+
+test('Stock and WIP actions follow individual permissions even for the owner profile', async t => {
+  const page = await mount(t, { balances: stockRows, can: key => key === 'wh:stock_keluar' });
+  await page.click('Saldo Stock');
+  assert.ok(page.button('Stock Keluar'));
+  assert.doesNotMatch(page.content(), /\+ Stock Masuk|Transfer|Dispose/);
+  await page.click('Work in Process');
+  assert.doesNotMatch(page.content(), /\+ Konversi ke FG/);
+});
+
+test('Stock Keluar validates quantity, cancels without saving and refreshes balances after FIFO', async t => {
+  const calls: unknown[][] = [];
+  const page = await mount(t, { balances: stockRows, movement: { recordStockOut: async (...args: unknown[]) => calls.push(args) } });
+  await page.click('Saldo Stock');
+  const reads = () => page.requests.filter(r => r.action === 'balance').length;
+  const before = reads();
+  await page.click('Stock Keluar');
+  await page.chooseProduct('Produk A');
+  await page.change('number', '0');
+  await page.click('Simpan Keluar');
+  assert.match(page.content(), /Quantity harus > 0/);
+  await page.click('✕');
+  assert.equal(reads(), before);
+  assert.deepEqual(calls, []);
+  await page.click('Stock Keluar');
+  await page.chooseProduct('Produk A');
+  await page.change('number', '3');
+  await page.fill('Opsional', 'sample');
+  await page.click('Simpan Keluar');
+  assert.deepEqual(calls, [[10, null, 3, 'manual', undefined, 'sample']]);
+  assert.match(page.content(), /Stock keluar: 3 unit \(FIFO\)/);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 850)); });
+  assert.equal(reads(), before + 1);
+  assert.doesNotMatch(page.content(), /Simpan Keluar/);
+});
+
+test('Transfer requires a destination and preserves the selected batch, quantity and warehouse on error', async t => {
+  const calls: unknown[][] = [];
+  const page = await mount(t, { balances: stockRows, movement: { recordTransfer: async (...args: unknown[]) => {
+    calls.push(args);
+    throw new Error('Transfer ditolak');
+  } } });
+  await page.click('Saldo Stock');
+  await page.click('Transfer');
+  await page.chooseProduct('Produk A');
+  await page.selectOption('LOT-A', '4');
+  await page.change('number', '1');
+  await page.click('Simpan Transfer');
+  assert.match(page.content(), /Pilih entity tujuan/);
+  assert.deepEqual(calls, []);
+  await page.selectOption('Pilih Entity', 'JHN');
+  await page.click('Simpan Transfer');
+  assert.deepEqual(calls, [[10, 4, 1, 'RLB', 'JHN', 'BTN', 'BTN', undefined]]);
+  assert.match(page.content(), /Transfer ditolak/);
+  assert.equal(page.renderer.root.findByProps({ placeholder: 'Jumlah' }).props.value, '1');
+});
+
+test('Stock Masuk fills remaining PO quantity, requires batch and FG expiry and sends only the chosen item', async t => {
+  const calls: unknown[][] = [];
+  const page = await mount(t, { balances: stockRows, ppic: {
+    getPurchaseOrders: async ({ status }: { status: string }) => status === 'partial' ? [{
+      id: 11, po_number: 'PO-11', warehouse_po_items: [
+        { id: 7, warehouse_product_id: 10, quantity_requested: 8, quantity_received: 3, warehouse_products: { name: 'Produk A' } },
+        { id: 8, warehouse_product_id: 20, quantity_requested: 1, quantity_received: 1, warehouse_products: { name: 'Sudah lengkap' } },
+      ],
+    }] : [],
+    receivePOItems: async (...args: unknown[]) => { calls.push(args); throw new Error('PO ditolak'); },
+  } });
+  await page.click('Saldo Stock');
+  await page.click('+ Stock Masuk');
+  assert.doesNotMatch(page.content(), /Sudah lengkap/);
+  await page.selectOption('PO-11', '11-7');
+  assert.equal(page.renderer.root.findByProps({ placeholder: 'Jumlah' }).props.value, '5');
+  await page.click('Simpan Masuk');
+  assert.match(page.content(), /Kode batch wajib/);
+  await page.fill('e.g. LOT-20260301', ' LOT-C ');
+  await page.click('Simpan Masuk');
+  assert.match(page.content(), /Expired date wajib/);
+  assert.deepEqual(calls, []);
+  await page.change('date', '2028-02-01');
+  await page.click('Simpan Masuk');
+  assert.deepEqual(calls, [[11, [{ poItemId: 7, quantityReceived: 5, batchCode: 'LOT-C', expiredDate: '2028-02-01' }]]]);
+  assert.match(page.content(), /PO ditolak/);
+});
+
+test('WIP filters stock and conversion history by location, expands components and searches actor', async t => {
+  const limits: number[] = [];
+  const page = await mount(t, { balances: stockRows, wipHistory: async limit => {
+    limits.push(limit);
+    return [{
+      event_key: 'conv-1', event_kind: 'conversion', warehouse_label: 'BTN - RLB', actor_name: 'Petugas Satu',
+      item_label: 'Hasil A', quantity: 2, source_lines: [{ id: 1, product_name: 'Bahan contoh', batch_code: 'SRC-4', quantity: 4 }],
+      target_lines: [{ id: 2, product_name: 'Produk A', batch_code: 'DST-2', quantity: 2 }],
+    }, { event_key: 'other', event_kind: 'movement', warehouse_label: 'BTN - JHN', item_label: 'Hasil B' }];
+  } });
+  await page.click('Work in Process');
+  assert.ok(limits.length && limits.every(n => n === 120));
+  assert.match(page.content(), /Sachet WIP6Material WIP4/);
+  assert.doesNotMatch(page.content(), /Sachet B|Hasil B|SRC-4/);
+  await page.click('Lihat Detail');
+  assert.match(page.content(), /SRC-4.*DST-2/);
+  await page.click('Tutup Detail');
+  assert.doesNotMatch(page.content(), /SRC-4/);
+  await page.selectOption('Semua Gudang', 'all');
+  assert.match(page.content(), /Sachet WIP8Material WIP4/);
+  assert.match(page.content(), /Hasil B/);
+  await page.fill('Cari produk...', 'petugas');
+  assert.match(page.content(), /Hasil A/);
+  assert.doesNotMatch(page.content(), /Hasil B/);
+});
+
+test('WIP keeps balances visible when history fails and cancels conversion without writing', async t => {
+  const calls: unknown[][] = [];
+  const page = await mount(t, { balances: stockRows, products: stockProducts,
+    wipHistory: async () => { throw new Error('Riwayat gagal'); },
+    movement: { recordConversion: async (...args: unknown[]) => calls.push(args) } });
+  await page.click('Work in Process');
+  assert.match(page.content(), /Sachet A/);
+  assert.match(page.content(), /Riwayat gagal/);
+  await page.click('+ Konversi ke FG');
+  await page.click('✕');
+  assert.doesNotMatch(page.content(), /Simpan Konversi/);
+  assert.deepEqual(calls, []);
+});
+
+test('Conversion enforces material and batch limits and submits multiple sources to the selected FG', async t => {
+  const calls: unknown[][] = [];
+  const page = await mount(t, { balances: stockRows, products: stockProducts,
+    productBatches: async id => [
+      { id: id + 1, batch_code: 'EMPTY', current_qty: 0 },
+      { id: id + 2, batch_code: 'LOT-' + id, current_qty: 5 },
+      ...(id === 30 ? [{ id: 33, batch_code: 'LOT-33', current_qty: 1 }] : []),
+    ],
+    movement: { recordConversion: async (...args: unknown[]) => { calls.push(args); throw new Error('Konversi ditolak'); } },
+  });
+  await page.click('Work in Process');
+  await page.click('+ Konversi ke FG');
+  const toggle = async () => act(async () => page.renderer.root.findByProps({ 'aria-controls': 'warehouse-source-options' }).props.onClick());
+  const pick = async (name: string) => {
+    const option = page.renderer.root.findAllByType('button').find((node: any) => node.props['aria-pressed'] === false && text(node).includes(name));
+    assert.ok(option, name);
+    await act(async () => option.props.onClick({ stopPropagation() {} }));
+  };
+  await toggle();
+  await pick('Sachet A');
+  await toggle();
+  assert.doesNotMatch(page.content(), /EMPTY/);
+  await page.fill('Cari produk FG tujuan...', 'Produk');
+  await act(async () => page.renderer.root.findByProps({ role: 'option' }).props.onClick());
+  await page.fill('Jumlah hasil', '1');
+  await page.change('number', '6');
+  await page.click('Simpan Konversi');
+  assert.match(page.content(), /centang override/);
+  await toggle();
+  await pick('Pouch A');
+  await toggle();
+  await page.change('number', '1', 1);
+  await page.click('Simpan Konversi');
+  assert.match(page.content(), /Batch untuk Sachet A wajib/);
+  await page.selectOption('LOT-30', '32');
+  await page.click('Simpan Konversi');
+  assert.match(page.content(), /melebihi stok batch LOT-30/);
+  assert.deepEqual(calls, []);
+  await page.change('number', '4');
+  await page.fill('Kode batch (opsional)', 'LOT-FG');
+  await page.click('Simpan Konversi');
+  assert.deepEqual(calls, [[[{ productId: 30, batchId: 32, quantity: 4 }, { productId: 40, batchId: 42, quantity: 1 }],
+    10, 1, 'LOT-FG', null, undefined]]);
+  assert.match(page.content(), /Konversi ditolak/);
+});
+
+test('Stock Keluar and Transfer only offer batches for the latest product when responses arrive out of order', async t => {
+  for (const action of ['Stock Keluar', 'Transfer']) {
+    let resolveSlow!: (rows: unknown) => void;
+    const page = await mount(t, { balances: stockRows, productBatches: async id => id === 10
+      ? new Promise(resolve => { resolveSlow = resolve; })
+      : [{ id: 11, batch_code: 'LOT-NEW', current_qty: 1 }],
+    });
+    await page.click('Saldo Stock');
+    await page.click(action);
+    await page.chooseProduct('Produk A');
+    await page.chooseProduct('Produk B');
+    await page.selectOption('LOT-NEW', '11');
+    await act(async () => resolveSlow([{ id: 12, batch_code: 'LOT-OLD', current_qty: 2 }]));
+    assert.doesNotMatch(page.content(), /LOT-OLD/);
+    assert.match(page.content(), /LOT-NEW/);
+    await page.chooseProduct('Produk A');
+    assert.doesNotMatch(page.content(), /LOT-NEW/);
+    await page.click('✕');
+    await act(async () => resolveSlow([]));
+  }
 });
