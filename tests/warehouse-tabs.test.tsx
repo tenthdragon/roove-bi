@@ -38,7 +38,11 @@ const auditProducts = [
   { id: 20, name: 'Produk B', category: 'sachet', warehouse: 'BTN', entity: 'JHN', unit: 'box' },
 ];
 
-type AuditData = { stock: number; opening: number; rows: typeof ledgerRows };
+type AuditRow = Omit<(typeof ledgerRows)[number], 'quantity' | 'running_balance'> & {
+  quantity: string | number;
+  running_balance: string | number;
+};
+type AuditData = { stock: number; opening: number; rows: AuditRow[] };
 type MountOptions = {
   can?: (permission: string) => boolean;
   history?: Record<string, unknown>;
@@ -273,7 +277,7 @@ test('failed, missing and mismatched workspace checks never indicate healthy sto
 test('Audit Produk requests active products, Jakarta day boundaries and an exclusive opening balance', async t => {
   const page = await mount(t);
   await page.click('Audit Produk');
-  assert.deepEqual(page.requests, [{ action: 'products', activeOnly: true }]);
+  assert.deepEqual([...page.requests], [{ action: 'products', activeOnly: true }]);
   assert.match(page.content(), /Pilih satu produk untuk mulai audit/);
   await page.change('date', '2020-04-23', 1);
   await page.change('date', '2020-04-22');
