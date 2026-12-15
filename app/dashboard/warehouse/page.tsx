@@ -707,6 +707,7 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
 
       return {
         itemId,
+        expectedQty: Number(item.expected_qty),
         mode,
         restockQty: Number(state.restockQty ?? item.restock_qty ?? item.expected_qty ?? 0),
         targetBatchId: state.targetBatchId != null
@@ -797,7 +798,8 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
           const batchOptions = loadedSourceBatches[sourceProductId] || batchOptionsByProduct[sourceProductId] || [];
           const returnTargets = (loadedTargets[sourceProductId] || returnTargetsBySourceProduct[sourceProductId] || [])
             .filter((candidate: any) => isRtsDecomposeTargetCategory(candidate.category));
-          const previous = nextItems[itemId] || {};
+          const draft = nextItems[itemId];
+          const previous = draft?.expectedQty === Number(item.expected_qty) ? draft : {};
 
           let allocations = Array.isArray(previous.allocations) ? previous.allocations : null;
           if (!allocations || allocations.length === 0) {
@@ -814,6 +816,7 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
           const preferredBatch = batchOptions.find((batch: any) => batch.is_active) || batchOptions[0] || null;
           const mode = previous.mode || item.return_mode || 'same_product';
           const nextState = {
+            expectedQty: Number(item.expected_qty),
             mode,
             restockQty: previous.restockQty != null ? Number(previous.restockQty) : (item.restock_qty != null ? Number(item.restock_qty) : Number(item.expected_qty || 0)),
             targetBatchId: previous.targetBatchId != null
@@ -1040,6 +1043,12 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
       return;
     }
 
+    // Do not apply a previous draft to a refreshed queue until it has been reviewed again.
+    if ((row.items || []).some((item: { id: number; expected_qty: number }) =>
+      form.items?.[item.id]?.expectedQty !== Number(item.expected_qty))) {
+      setErrorByVerification(current => ({ ...current, [verificationId]: 'Item RTS berubah. Muat ulang verifikasi.' }));
+      return;
+    }
     const submissionItems = buildVerificationSubmissionItems(row, form);
     const validationError = validateVerificationSubmission(row, submissionItems);
     if (validationError) {
@@ -1057,6 +1066,7 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
         notes: form.notes || '',
         items: submissionItems.map((item: any) => ({
           itemId: Number(item.itemId),
+          expectedQty: item.expectedQty,
           mode: item.mode || 'same_product',
           restockQty: Number(item.restockQty || 0),
           targetBatchId: item.targetBatchId ? Number(item.targetBatchId) : null,

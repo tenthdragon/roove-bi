@@ -234,3 +234,28 @@ test('reclassification reads a single aggregate for the exact workspace and prod
   await assert.rejects(getCurrentBalance(h.client, W, 3));
   assert.ok(h.calls.every(c => c.table === 'v_warehouse_stock_balance'));
 });
+
+for (const scope of ['pre_go_live', 'post_go_live']) {
+  test('returned order never changes stock on RTS queue schema cache failure ' + scope, async () => {
+    const h = warehouseHarness({
+      ...reconciliation(),
+      warehouse_rts_verifications: [{ id: 8, workspace_id: W, scalev_order_id: 20, status: 'pending' }],
+    });
+    h.db.workspaces[0].settings.warehouse_reconcile_mode = 'legacy_attribution';
+    h.db.scalev_orders[0].status = 'returned';
+    if (scope === 'pre_go_live') {
+      h.db.scalev_orders[0].shipped_time = '2026-04-01T00:00:00Z';
+    } else {
+      h.db.warehouse_batches[0].current_qty = 8;
+      h.db.warehouse_stock_ledger.push(ledger(3, { quantity: -2, movement_type: 'OUT',
+        reference_type: 'scalev_order', reference_id: 'ORDER-20', scalev_order_id: 20, batch_id: 1 }));
+    }
+    const before = structuredClone(h.db);
+    h.control.rpcFailures.push({code: 'PGRST202', message: 'Could not find the function public.warehouse_refresh_rts_queue in the schema cache'});
+    await assert.rejects(h.actions.reconcileScalevOrderWarehouse('ORDER-20', 20, W), {code: 'PGRST202'});
+    assert.deepEqual(h.db, before);
+    assert.deepEqual(writes(h), []);
+    assert.deepEqual(h.rpcCalls.map(c => c.name), ['warehouse_refresh_rts_queue']);
+    assert.equal(h.rpcCalls[0].args.p_header.scope, scope);
+  });
+}

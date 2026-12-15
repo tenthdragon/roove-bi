@@ -23,8 +23,8 @@ startDatabase(() => {
 });
 
 const table = 'warehouse_rts_verifications';
-const same = { items: [{ itemId: 9, mode: 'same_product' as const, restockQty: 2, targetBatchId: 1 }] };
-const split = (id: number) => ({ items: [{ itemId: 9, mode: 'decompose' as const, allocations: [
+const same = { items: [{ itemId: 9, expectedQty: 2, mode: 'same_product' as const, restockQty: 2, targetBatchId: 1 }] };
+const split = (id: number) => ({ items: [{ itemId: 9, expectedQty: 2, mode: 'decompose' as const, allocations: [
   { targetProductId: 1, targetBatchId: 1, quantity: 1 },
   { targetProductId: id, targetBatchId: id, quantity: 1 },
 ] }] });
@@ -135,7 +135,7 @@ test('failure on a second allocation rolls back the first batch and never notifi
 
 test('zero restock records damaged stock without any receipt', async () => {
   const { actions } = fixture();
-  const result = await actions.completeWarehouseRTSVerification(8, {items: [{itemId: 9, restockQty: 0}]});
+  const result = await actions.completeWarehouseRTSVerification(8, {items: [{itemId: 9, expectedQty: 2, restockQty: 0}]});
   assert.equal(result.success, true);
   assert.deepEqual(state(), {...expected(), batches: [10,0,40], received: 0, ledger: []});
   assert.equal(sql('SELECT damaged_qty FROM warehouse_rts_verification_items'), '2');
@@ -160,4 +160,28 @@ test('server rejects stale quantities, duplicate items, foreign batches and lega
   assert.equal(result.success, false);
   if (!result.success) assert.match(result.error, /sudah tercatat/);
   assert.deepEqual(state(), legacy);
+});
+
+test('completion rejects missing, duplicated, unknown and pre-refresh submissions without stock changes', async () => {
+  const { actions, client } = fixture();
+  const old = same.items[0];
+  const before = state();
+  for (const items of [[], [old, old], [{ ...old, itemId: 999 }], [{ ...old, expectedQty: NaN }]]) {
+    const result = await actions.completeWarehouseRTSVerification(8, {items});
+    assert.equal(result.success, false);
+    assert.deepEqual(state(), before);
+  }
+  for (const [productId, expectedQty] of [[1,5],[2,2]]) {
+    const update = await client.rpc('warehouse_refresh_rts_queue', {
+      p_workspace_id: workspace, p_order_key: 123,
+      p_header: {order_id: 'RTS-8', scope: 'post_go_live', expected_total_qty: expectedQty},
+      p_items: [{warehouse_product_id: productId, expected_qty: expectedQty}],
+    });
+    assert.equal(update.error, null);
+    const result = await actions.completeWarehouseRTSVerification(8, same);
+    assert.equal(result.success, false);
+    if (!result.success) assert.match(result.error, /Muat ulang/);
+    assert.deepEqual(state(), before);
+    assert.equal(sql('SELECT count(*) FROM warehouse_rts_verification_items WHERE damaged_qty IS NOT NULL'), '0');
+  }
 });

@@ -316,7 +316,7 @@ for (const mode of ['same_product', 'decompose'] as const) {
       warehouse_rts_verifications: [{ id: 5, workspace_id: W, status: 'pending', order_id: 123 }],
       warehouse_rts_verification_items: [{ id: 9, workspace_id: W, verification_id: 5, expected_qty: 2, warehouse_product_id: 1, warehouse_products: product() }],
     }));
-    const payload = { notes: '  approved  ', items: [{ itemId: 9, mode, restockQty: 2, targetBatchId: 1, allocations: [{ targetProductId: 2, targetBatchId: 2, quantity: 2 }] }] };
+    const payload = { notes: '  approved  ', items: [{ itemId: 9, expectedQty: 2, mode, restockQty: 2, targetBatchId: 1, allocations: [{ targetProductId: 2, targetBatchId: 2, quantity: 2 }] }] };
     h.control.denyPermission = true;
     assert.equal((await h.actions.completeWarehouseRTSVerification(5, payload)).success, false);
     assert.deepEqual(h.permissions, ['warehouse', 'wh:stock_masuk']);
@@ -353,8 +353,8 @@ for (const [reason, quantity, targetBatchId, expected] of [
       })),
     }));
     const result = await h.actions.completeWarehouseRTSVerification(5, { items: [
-      { itemId: 8, mode: 'same_product', restockQty: 1, targetBatchId: 1 },
-      { itemId: 9, mode: 'decompose', allocations: [
+      { itemId: 8, expectedQty: 2, mode: 'same_product', restockQty: 1, targetBatchId: 1 },
+      { itemId: 9, expectedQty: 2, mode: 'decompose', allocations: [
         { targetProductId: 1, targetBatchId: 1, quantity: 1 },
         { targetProductId: 1, targetBatchId, quantity },
       ] },
@@ -376,7 +376,7 @@ test('RTS rejects a malformed header note before a valid receipt can change stoc
   const result = await h.actions.completeWarehouseRTSVerification(5, {
     // @ts-expect-error Server Action requests can carry invalid runtime values.
     notes: 42,
-    items: [{ itemId: 9, mode: 'same_product', restockQty: 2, targetBatchId: 1 }],
+    items: [{ itemId: 9, expectedQty: 2, mode: 'same_product', restockQty: 2, targetBatchId: 1 }],
   });
   assert.equal(result.success, false);
   if (!result.success) assert.match(result.error, /Catatan verifikasi RTS/);

@@ -1102,49 +1102,6 @@ async function getScalevOrderLedgerRowsDetailed(
   })) as WarehouseLedgerRow[];
 }
 
-async function getScalevOrderRtsRowsDetailed(
-  svc: ReturnType<typeof createServiceSupabase>,
-  orderId: string,
-  scalevOrderDbId?: number | null,
-) {
-  const selectFields = 'id, warehouse_product_id, batch_id, quantity, movement_type, notes, created_at, reference_id, scalev_order_id';
-
-  if (scalevOrderDbId != null) {
-    const { data, error } = await svc
-      .from('warehouse_stock_ledger')
-      .select(selectFields)
-      .eq('reference_type', 'rts')
-      .eq('scalev_order_id', scalevOrderDbId)
-      .order('created_at', { ascending: true });
-    if (error && !isMissingScalevOrderIdColumnError(error)) {
-      throw error;
-    }
-    if (data && data.length > 0) {
-      return (data as any[]).map((row) => ({
-        ...row,
-        warehouse_product_id: Number(row.warehouse_product_id),
-        batch_id: row.batch_id == null ? null : Number(row.batch_id),
-        quantity: Number(row.quantity),
-      })) as WarehouseLedgerRow[];
-    }
-  }
-
-  const { data, error } = await svc
-    .from('warehouse_stock_ledger')
-    .select('id, warehouse_product_id, batch_id, quantity, movement_type, notes, created_at, reference_id')
-    .eq('reference_type', 'rts')
-    .eq('reference_id', orderId)
-    .order('created_at', { ascending: true });
-  if (error) throw error;
-
-  return (data || []).map((row: any) => ({
-    ...row,
-    warehouse_product_id: Number(row.warehouse_product_id),
-    batch_id: row.batch_id == null ? null : Number(row.batch_id),
-    quantity: Number(row.quantity),
-  })) as WarehouseLedgerRow[];
-}
-
 function summarizeOutstandingLedgerGroups(rows: WarehouseLedgerRow[]) {
   const grouped = new Map<string, OutstandingWarehouseLedgerGroup & { netQty: number }>();
 
@@ -1169,19 +1126,6 @@ function summarizeOutstandingLedgerGroups(rows: WarehouseLedgerRow[]) {
     }));
 }
 
-function summarizePositiveLedgerByProduct(rows: WarehouseLedgerRow[]) {
-  const grouped = new Map<number, number>();
-  for (const row of rows) {
-    const qty = Number(row.quantity || 0);
-    if (qty <= QUANTITY_EPSILON) continue;
-    grouped.set(
-      row.warehouse_product_id,
-      (grouped.get(row.warehouse_product_id) || 0) + qty,
-    );
-  }
-  return grouped;
-}
-
 async function assessScalevOrderWarehouseState(
   svc: ReturnType<typeof createServiceSupabase>,
   order: ScalevOrderWarehouseSnapshot,
@@ -1202,92 +1146,6 @@ async function assessScalevOrderWarehouseState(
     skippedIgnored: resolved.skippedIgnored,
     mapping: resolved.mapping,
     allowedMappings: resolved.allowedMappings,
-  };
-}
-
-function buildWarehousePreGoLiveRtsNote(order: ScalevOrderWarehouseSnapshot) {
-  const effectiveDateLabel = formatWarehouseSystemDateLabel(getScalevOrderWarehouseEffectiveAt(order));
-  const statusLabel = String(order.status || '').toUpperCase();
-  return `RTS pra-stock opname untuk order ID ${order.order_id}${effectiveDateLabel ? ` tanggal ${effectiveDateLabel}` : ''}. Barang kembali setelah warehouse go-live${statusLabel ? ` [${statusLabel}]` : ''}.`;
-}
-
-async function applyPreGoLiveScalevReturn(
-  svc: ReturnType<typeof createServiceSupabase>,
-  assessment: ScalevOrderWarehouseAssessment,
-  workspaceId: string,
-) {
-  if (!assessment.mapping || assessment.productLines.length === 0) {
-    return {
-      action: 'partial',
-      reversed: 0,
-      deducted: 0,
-      skipped: assessment.skippedIgnored,
-      unmapped_products: assessment.unmappedProducts,
-      ...buildWarehouseIssueSummary(assessment),
-    };
-  }
-
-  if (assessment.unmappedProducts.length > 0) {
-    return {
-      action: 'partial',
-      reversed: 0,
-      deducted: 0,
-      skipped: assessment.skippedIgnored,
-      unmapped_products: assessment.unmappedProducts,
-      ...buildWarehouseIssueSummary(assessment),
-    };
-  }
-
-  if (assessment.targets.length === 0) {
-    return {
-      action: 'unchanged',
-      reversed: 0,
-      deducted: 0,
-      skipped: assessment.skippedIgnored,
-      unmapped_products: [],
-    };
-  }
-
-  const existingRtsRows = await getScalevOrderRtsRowsDetailed(svc, assessment.order.order_id, assessment.order.id);
-  const existingRtsByProduct = summarizePositiveLedgerByProduct(existingRtsRows);
-  if (mapsEqualWithTolerance(existingRtsByProduct, assessment.desiredByProduct)) {
-    return {
-      action: 'unchanged',
-      reversed: 0,
-      deducted: 0,
-      skipped: assessment.skippedIgnored,
-      unmapped_products: [],
-    };
-  }
-
-  const rtsNote = buildWarehousePreGoLiveRtsNote(assessment.order);
-  let deducted = 0;
-  for (const [warehouseProductId, desiredQty] of Array.from(assessment.desiredByProduct.entries())) {
-    const existingQty = existingRtsByProduct.get(warehouseProductId) || 0;
-    const remainingQty = Number(desiredQty) - Number(existingQty);
-    if (remainingQty <= QUANTITY_EPSILON) continue;
-
-    await insertLedgerEntry(svc, {
-      workspace_id: workspaceId,
-      warehouse_product_id: warehouseProductId,
-      batch_id: null,
-      movement_type: 'IN',
-      quantity: remainingQty,
-      reference_type: 'rts',
-      reference_id: assessment.order.order_id,
-      scalev_order_id: assessment.order.id,
-      notes: rtsNote,
-      created_at: new Date().toISOString(),
-    });
-    deducted++;
-  }
-
-  return {
-    action: deducted > 0 ? 'pre_go_live_rts' : 'unchanged',
-    reversed: 0,
-    deducted,
-    skipped: assessment.skippedIgnored,
-    unmapped_products: [],
   };
 }
 
@@ -3647,6 +3505,7 @@ export async function completeWarehouseRTSVerification(
   payload: {
     items: Array<{
       itemId: number;
+      expectedQty: number;
       mode?: WarehouseRtsReturnMode | null;
       restockQty?: number;
       targetBatchId?: number | null;
@@ -3706,8 +3565,16 @@ export async function completeWarehouseRTSVerification(
         notes?: string | null;
       }>;
     }>();
-    for (const item of payload.items || []) {
-      submittedById.set(Number(item.itemId), {
+    const stale = 'Daftar atau jumlah item RTS berubah. Muat ulang verifikasi.';
+    if (!Array.isArray(payload.items) || payload.items.length !== itemRows.length) throw new Error(stale);
+    const expected = new Map(itemRows.map(row => [Number(row.id), Number(row.expected_qty)]));
+    for (const item of payload.items) {
+      if (submittedById.has(item.itemId) || !Number.isFinite(item.expectedQty)
+          || expected.get(item.itemId) !== item.expectedQty) throw new Error(stale);
+      if (item.mode === 'decompose' ? !Array.isArray(item.allocations) : item.restockQty == null) {
+        throw new Error('Jumlah hasil verifikasi RTS wajib diisi.');
+      }
+      submittedById.set(item.itemId, {
         mode: sanitizeWarehouseRtsReturnMode(item.mode),
         restockQty: Number(item.restockQty ?? 0),
         targetBatchId: item.targetBatchId == null ? null : Number(item.targetBatchId),
@@ -3752,13 +3619,8 @@ export async function completeWarehouseRTSVerification(
       const sourceProduct = item.warehouse_products as any;
       if (!sourceProduct) throw new Error('Produk sumber RTS tidak ditemukan.');
 
-      const submitted = submittedById.get(Number(item.id)) || {
-        mode: 'same_product' as WarehouseRtsReturnMode,
-        restockQty: 0,
-        targetBatchId: null,
-        notes: null,
-        allocations: [],
-      };
+      const submitted = submittedById.get(Number(item.id));
+      if (!submitted) throw new Error(stale);
       const expectedQty = Number(item.expected_qty || 0);
       const mode = sanitizeWarehouseRtsReturnMode(submitted.mode);
       const persistedAllocations: WarehouseRtsAllocationSnapshot[] = [];
@@ -4356,12 +4218,8 @@ export async function reconcileScalevOrderWarehouse(
   if (isScalevOrderBeforeWarehouseGoLive(order, goLiveAt)) {
     if (isReturnedScalevOrderStatus(order.status)) {
       const assessment = await assessScalevOrderWarehouseState(svc, order, workspaceId);
-      try {
-        return await queueWarehouseRtsVerification(svc, workspaceId, assessment, 'pre_go_live');
-      } catch (error) {
-        if (!isMissingWarehouseTableError(error)) throw error;
-        return applyPreGoLiveScalevReturn(svc, assessment, workspaceId);
-      }
+      // A missing queue RPC is an operational failure, never authorization to restock.
+      return queueWarehouseRtsVerification(svc, workspaceId, assessment, 'pre_go_live');
     }
 
     try {
@@ -4382,11 +4240,7 @@ export async function reconcileScalevOrderWarehouse(
   const isTerminal = isTerminalScalevOrderStatus(order.status);
 
   if (isReturnedScalevOrderStatus(order.status)) {
-    try {
-      return await queueWarehouseRtsVerification(svc, workspaceId, assessment, 'post_go_live');
-    } catch (error) {
-      if (!isMissingWarehouseTableError(error)) throw error;
-    }
+    return queueWarehouseRtsVerification(svc, workspaceId, assessment, 'post_go_live');
   }
 
   try {
