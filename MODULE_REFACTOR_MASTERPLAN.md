@@ -8,6 +8,8 @@
 
 ## Mulai di sini
 
+**Keputusan fase B · 15 Des 2026** — [#117](https://github.com/tenthdragon/roove-bi/pull/117) dirilis di `8add6d7`. Main `d21394b` juga memuat dokumentasi [#118](https://github.com/tenthdragon/roove-bi/pull/118). Hasil uji awal [#119](https://github.com/tenthdragon/roove-bi/pull/119) menjadi pembanding. Gunakan tes regresi pada draft [#121](https://github.com/tenthdragon/roove-bi/pull/121) untuk reklasifikasi dan [#122](https://github.com/tenthdragon/roove-bi/pull/122) untuk RTS. Kedua perbaikan perlu ditinjau sebelum rilis. UI Stock Opname [#120](https://github.com/tenthdragon/roove-bi/pull/120) tetap terpisah.
+
 **Status** — Tahap 1A sudah diimplementasikan di [PR #117](https://github.com/tenthdragon/roove-bi/pull/117). Tab [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [perhitungan saldo periode](components/warehouse/product-audit.ts) sudah dipisahkan. Lihat PR untuk status review dan merge terbaru. Rilis produksi dicatat terpisah.
 
 **Langkah berikut yang diusulkan** — Periksa CI dan hasil review tahap 1A sebelum melanjutkan ke tes perilaku serta pemisahan tampilan Stock Opname (1B). Tampilan Stock Opname masih berada di [halaman Warehouse](app/dashboard/warehouse/page.tsx). Aksi servernya sudah dipisahkan di PR #107.
@@ -141,7 +143,9 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 1. [Persetujuan reklasifikasi](https://github.com/tenthdragon/roove-bi/blob/8326ece/lib/warehouse-ledger-actions.ts#L3491-L3528) menerapkan mutasi sebelum memperbarui status permintaan. Uji dua persetujuan untuk permintaan yang sama dan kegagalan setelah mutasi.
 2. [Penyelesaian RTS](https://github.com/tenthdragon/roove-bi/blob/8326ece/lib/warehouse-ledger-actions.ts#L3759-L4036) mencatat penerimaan, memperbarui item, lalu menyelesaikan status. Uji kegagalan antaroperasi dan permintaan ulang.
 
-Kedua catatan ini merupakan hipotesis dari pembacaan kode. Belum ada bukti insiden produksi dari audit ini. Jika terkonfirmasi, catat reproduksi di lingkungan terisolasi dan pisahkan perbaikannya dari PR refaktor.
+   **Fase B · Integritas · 15 Des 2026** — Empat kegagalan RTS sudah memiliki perbaikan di draft [#122](https://github.com/tenthdragon/roove-bi/pull/122). Semua 12 tes PostgreSQL lokal lulus, termasuk antrean bersamaan, retur rusak dan kegagalan alokasi kedua. Sebanyak 170 tes Warehouse, typecheck, lint dan build lokal lulus. Belum masuk main atau produksi. Tinjau migrasi `20261215002502_warehouse_complete_rts.sql` dan hentikan sementara penulis lama termasuk worker sinkronisasi saat rilis. Perubahan batch lama tanpa Ledger tidak dapat diidentifikasi hanya dari referensi pesanan.
+
+Bukti di atas berasal dari skema uji sintetis. Selisih stok produksi perlu diperiksa secara terpisah. Jalankan `node --import tsx --test --test-concurrency=1 tests/warehouse-integrity/*.test.ts` dengan Docker lokal dan image yang tercantum dalam [workflow integritas](.github/workflows/warehouse-integrity.yml).
 
 ## Antrean lintas modul
 
