@@ -1035,3 +1035,25 @@ test('Conversion enforces material and batch limits and submits multiple sources
     10, 1, 'LOT-FG', null, undefined]]);
   assert.match(page.content(), /Konversi ditolak/);
 });
+
+test('Stock Keluar and Transfer only offer batches for the latest product when responses arrive out of order', async t => {
+  for (const action of ['Stock Keluar', 'Transfer']) {
+    let resolveSlow!: (rows: unknown) => void;
+    const page = await mount(t, { balances: stockRows, productBatches: async id => id === 10
+      ? new Promise(resolve => { resolveSlow = resolve; })
+      : [{ id: 11, batch_code: 'LOT-NEW', current_qty: 1 }],
+    });
+    await page.click('Saldo Stock');
+    await page.click(action);
+    await page.chooseProduct('Produk A');
+    await page.chooseProduct('Produk B');
+    await page.selectOption('LOT-NEW', '11');
+    await act(async () => resolveSlow([{ id: 12, batch_code: 'LOT-OLD', current_qty: 2 }]));
+    assert.doesNotMatch(page.content(), /LOT-OLD/);
+    assert.match(page.content(), /LOT-NEW/);
+    await page.chooseProduct('Produk A');
+    assert.doesNotMatch(page.content(), /LOT-NEW/);
+    await page.click('✕');
+    await act(async () => resolveSlow([]));
+  }
+});

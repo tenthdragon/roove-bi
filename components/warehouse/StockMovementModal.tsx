@@ -104,12 +104,16 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
         }
       } catch {}
     })();
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
-    if (mode === 'dispose') return;
-    if (!selectedProduct) { setBatchList([]); return; }
-    (async () => { try { setBatchList(await getBatches(Number(selectedProduct))); } catch {} })();
+    if (mode === 'dispose' || !selectedProduct) return;
+    let active = true;
+    void getBatches(Number(selectedProduct)).then(
+      rows => { if (active) setBatchList(rows); },
+      () => { if (active) setBatchList([]); },
+    );
+    return () => { active = false; };
   }, [mode, selectedProduct]);
 
   const sourceProduct = products.find(p => String(p.id) === selectedProduct);
@@ -218,8 +222,11 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
                 onChange={(e) => {
                   setProductSearch(e.target.value);
                   setProductDropdownOpen(true);
-                  if (mode === 'dispose' || !e.target.value) setSelectedProduct('');
-                  if (mode === 'dispose') setSelectedBatch('');
+                  if (mode === 'dispose' || !e.target.value) {
+                    setSelectedProduct('');
+                    setSelectedBatch('');
+                    setBatchList([]);
+                  }
                 }}
                 onFocus={() => setProductDropdownOpen(true)}
                 onBlur={() => setTimeout(() => setProductDropdownOpen(false), 150)}
@@ -238,6 +245,7 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
                       <div
                         key={p.id}
                         onMouseDown={() => {
+                          if (selectedProduct !== String(p.id)) setBatchList([]);
                           if (mode !== 'dispose' || selectedProduct !== String(p.id)) setSelectedBatch('');
                           setSelectedProduct(String(p.id));
                           setProductSearch(p.name);
