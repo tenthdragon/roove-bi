@@ -29,6 +29,8 @@ startDatabase(() => {
     'warehouse_apply_reclassification(uuid,bigint,uuid)');
   installMigration('20261215102706_warehouse_create_reclassification.sql',
     'warehouse_create_reclassification(uuid,uuid,integer,integer,integer,text,numeric,text,text)');
+  installMigration('20261215122404_warehouse_reclass_batch_guards.sql',
+    'warehouse_apply_reclassification(uuid,bigint,uuid)');
 });
 
 const input = { sourceProductId: 1, targetCategory: ' WIP ', quantity: 2.5, reason: ' Pindah kategori ', notes: ' Cek ' };
