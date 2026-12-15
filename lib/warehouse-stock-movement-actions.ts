@@ -361,7 +361,8 @@ export async function recordDispose(
   productId: number,
   batchId: number | null,
   quantity: number,
-  reason?: string,
+  reason: string | undefined,
+  operationId: string,
 ) {
   const { workspaceId } = await requireWarehousePermission('wh:dispose', 'Dispose Stock');
   if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('Dispose quantity must be positive');
@@ -373,6 +374,9 @@ export async function recordDispose(
   const userId = await getCurrentUserId();
 
   if (!userId) throw new Error('Pengguna tidak ditemukan.');
+  if (typeof operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId)) {
+    throw new Error('Muat ulang halaman untuk memulai Dispose.');
+  }
   const { data: result, error } = await svc.rpc('warehouse_dispose_stock', {
     p_workspace_id: workspaceId,
     p_product_id: productId,
@@ -380,9 +384,12 @@ export async function recordDispose(
     p_quantity: quantity,
     p_actor_id: userId,
     p_reason: reason ?? null,
+    p_operation_id: operationId,
   });
   if (error) throw new Error(error.message);
-  if (!result) throw new Error('Hasil Dispose tidak tersedia. Periksa Ledger sebelum mencoba lagi.');
+  if (!result?.entry) throw new Error('Hasil Dispose tidak tersedia. Periksa Ledger sebelum mencoba lagi.');
+
+  if (result.replayed) return result.entry;
 
   const { data: prod } = await svc.from('warehouse_products').select('name, warehouse, entity').eq('id', productId).single();
   if (prod) {
@@ -390,7 +397,7 @@ export async function recordDispose(
     notifyDirekturs(workspaceId, formatNotification('Dispose', prod.name, -quantity, `${prod.warehouse} - ${prod.entity}`, userName, reason ? `Alasan: ${reason}` : undefined));
   }
 
-  return result;
+  return result.entry;
 }
 
 export async function createBatch(

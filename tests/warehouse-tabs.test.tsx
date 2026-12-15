@@ -104,8 +104,8 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
   if (options.disposeOptions) {
     stubs['@/lib/warehouse-stock-movement-actions'] = {
       getDisposeBatchOptions: options.disposeOptions,
-      recordDispose: async (productId: number, batchId: number | null, quantity: number) => {
-        requests.push({ action:'dispose', productId, batchId, quantity });
+      recordDispose: async (productId: number, batchId: number | null, quantity: number, _reason: string, operationId: string) => {
+        requests.push({ action:'dispose', productId, batchId, quantity, operationId });
         throw new Error('Stop after inspecting submission');
       },
     };
@@ -438,11 +438,15 @@ test('Dispose requires an explicit stocked batch and only submits null for confi
   assert.equal(page.requests.filter(r => r.action === 'dispose').length, 0);
   await act(async () => page.renderer.root.findByProps({id:'dispose-batch'}).props.onChange({target:{value:'7'}}));
   await page.click('Simpan Dispose');
+  await page.click('Simpan Dispose');
+  const sent = page.requests.filter(r => r.action === 'dispose');
+  assert.match(sent[0].operationId, /^[0-9a-f-]{36}$/);
+  assert.equal(sent[0].operationId, sent[1].operationId);
   await page.chooseProduct('Produk B');
   assert.match(page.content(), /mengurangi saldo Ledger/);
   await page.click('Simpan Dispose');
   assert.deepEqual(page.requests.filter(r => r.action === 'dispose').map(r => [r.productId,r.batchId,r.quantity]),
-    [[10,7,2],[20,null,2]]);
+    [[10,7,2],[10,7,2],[20,null,2]]);
 });
 
 test('Dispose blocks failed or exhausted batch lists and ignores stale responses', async t => {

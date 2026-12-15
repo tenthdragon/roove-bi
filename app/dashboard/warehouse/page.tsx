@@ -2756,6 +2756,8 @@ function StockMovementModal({ mode, onClose, onSuccess }: {
 function SimpleMovementModal({ mode, onClose, onSuccess }: {
   mode: 'in' | 'out' | 'transfer' | 'dispose'; onClose: () => void; onSuccess: () => void;
 }) {
+  // One key for the lifetime of this modal, including retries after a lost response.
+  const [disposeOperationId] = useState(() => mode === 'dispose' ? crypto.randomUUID() : '');
   const [products, setProducts] = useState<any[]>([]);
   const [batches, setBatchList] = useState<any[]>([]);
   const [pos, setPos] = useState<any[]>([]);
@@ -2881,7 +2883,7 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
         await recordTransfer(pid, selectedBatch ? Number(selectedBatch) : null, qty, sourceProduct.entity, targetEntity, sourceProduct.warehouse, sourceProduct.warehouse, notes || undefined);
         setSuccess(`Transfer: ${qty} unit → ${targetEntity}`);
       } else if (mode === 'dispose') {
-        await recordDispose(pid, selectedBatch === 'ledger' ? null : Number(selectedBatch), qty, notes || undefined);
+        await recordDispose(pid, selectedBatch === 'ledger' ? null : Number(selectedBatch), qty, notes || undefined, disposeOperationId);
         setSuccess(`Dispose: ${qty} unit`);
       }
       setTimeout(onSuccess, 800);
