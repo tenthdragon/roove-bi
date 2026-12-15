@@ -75,6 +75,34 @@ test('Existing target lot preserves a positive cost and adds rather than replace
   assert.equal(sql("SELECT running_balance FROM warehouse_stock_ledger WHERE movement_type='TRANSFER_IN'"), '8');
 });
 
+test('Negative target lot cannot absorb stock and a failed operation can be retried safely', async () => {
+  sql('UPDATE warehouse_batches SET current_qty=-5 WHERE id=2');
+  const before = snapshot();
+  const id = crypto.randomUUID();
+  await assert.rejects(send(id), /bersaldo negatif/);
+  assert.deepEqual(snapshot(), before);
+  // Retry against a different source lot in the synthetic fixture.
+  sql("UPDATE warehouse_batches SET batch_code='OTHER' WHERE id=1");
+  await send(id);
+  assert.equal(snapshot().transfers, '1');
+  assert.equal(sql('SELECT current_qty FROM warehouse_batches WHERE id=2'), '-5');
+  assert.equal(sql("SELECT current_qty FROM warehouse_batches WHERE warehouse_product_id=2 AND batch_code='OTHER'"), '3');
+});
+
+test('A conflicting expiry rolls back the transfer, an unknown source expiry preserves the target date', async () => {
+  sql(`UPDATE warehouse_batches SET current_qty=6, expired_date='2027-02-02' WHERE id=2;
+    INSERT INTO warehouse_stock_ledger(workspace_id,warehouse_product_id,batch_id,quantity,reference_type)
+    VALUES (:'a',2,2,6,'manual')`);
+  const before = snapshot();
+  const id = crypto.randomUUID();
+  await assert.rejects(send(id), /kedaluwarsa berbeda/);
+  assert.deepEqual(snapshot(), before);
+  sql('UPDATE warehouse_batches SET expired_date=NULL WHERE id=1');
+  await send(id);
+  assert.equal(sql("SELECT current_qty || '/' || expired_date FROM warehouse_batches WHERE id=2"), '9/2027-02-02');
+  assert.equal(snapshot().receipts, '1');
+});
+
 test('A lost response and concurrent repeats return one transfer even after depletion', async () => {
   const id = crypto.randomUUID();
   const results = await overlap('warehouse_products', () => send(id,10), () => send(id,10));

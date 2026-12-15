@@ -103,12 +103,16 @@ BEGIN
     )
     ON CONFLICT (warehouse_product_id, batch_code) DO UPDATE SET
       current_qty=b.current_qty + excluded.current_qty,
-      expired_date=excluded.expired_date,
+      expired_date=coalesce(b.expired_date, excluded.expired_date),
       cost_per_unit=CASE WHEN coalesce(b.cost_per_unit,0)<=0 AND excluded.cost_per_unit IS NOT NULL
         THEN excluded.cost_per_unit ELSE b.cost_per_unit END
-    WHERE b.workspace_id=p_workspace_id AND b.is_active
+    -- Guard the row locked by ON CONFLICT, including a concurrently created lot.
+    WHERE b.workspace_id=p_workspace_id AND b.is_active AND b.current_qty >= 0
+      AND (b.expired_date IS NULL OR excluded.expired_date IS NULL OR b.expired_date=excluded.expired_date)
     RETURNING id INTO target_batch_id;
-    IF NOT FOUND THEN RAISE EXCEPTION 'Batch tujuan tidak tersedia atau tidak aktif.'; END IF;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Batch tujuan tidak tersedia, tidak aktif, bersaldo negatif, atau tanggal kedaluwarsa berbeda. Transfer dibatalkan.';
+    END IF;
   END IF;
 
   INSERT INTO public.warehouse_transfers (
