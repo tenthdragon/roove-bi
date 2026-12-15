@@ -59,6 +59,7 @@ type MountOptions = {
   empty?: boolean;
   ledgerError?: string;
   rtsTargets?: Array<{ id: number; name: string; category: string }>;
+  rtsResync?: (order: string) => Promise<{ action: string }>;
   rtsComplete?: () => Promise<{ success: boolean; error?: string }>;
   queue?: (query: import('../lib/warehouse-rts-queue-actions').RtsQuery) => Promise<unknown>;
   check?: () => Promise<unknown>;
@@ -104,6 +105,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       ...options.reclass,
     },
     '@/lib/warehouse-ledger-actions': {
+      backfillSingleOrder: options.rtsResync,
       getWarehouseRTSReturnTargets: async () => options.rtsTargets ?? [],
       completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
         requests.push({ action: 'completeRTS', id, payload });
@@ -1463,4 +1465,31 @@ test('RTS attaches a failed batch load only to the affected target', async t => 
   await page.change('number', '1');
   await page.click(rtsDone);
   assert.equal(page.sent()[0].payload.items[0].allocations[0].targetBatchId, 42);
+});
+
+test('RTS initializes new items after resync before allowing edits or completion', async t => {
+  let synced = false;
+  const page = await openRts(t, {
+    queue: async () => ({
+      pendingCount: 1, pendingQty: synced ? 2 : 0, completedCount: 0, next: null,
+      rows: [{ id: 8, status: 'pending', order_id: 'RTS-8', expected_total_qty: synced ? 2 : 0,
+        items: synced ? [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] : [] }],
+    }),
+    rtsResync: async order => {
+      assert.equal(order, 'RTS-8');
+      synced = true;
+      return { action: 'rts_pending_manual' };
+    },
+  });
+  await page.click('Sync Ulang RTS');
+  assert.equal(synced, true);
+  assert.doesNotMatch(page.content(), /Selesaikan Verifikasi RTS|Sync Ulang RTS/);
+  const header = page.renderer.root.findAllByType('button').find((b: unknown) => text(b).includes('RTS-8'));
+  assert.ok(header);
+  await act(async () => header.props.onClick());
+  await page.change('number', '1');
+  await page.selectOption('AKTIF-10', '12');
+  await page.click(rtsDone);
+  const [item] = page.sent()[0].payload.items;
+  assert.deepEqual([item.itemId, item.expectedQty, item.restockQty, item.targetBatchId], [9, 2, 1, 12]);
 });

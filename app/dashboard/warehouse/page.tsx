@@ -694,6 +694,9 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
           ...current,
           [verificationId]: result.problem_detail || result.problem || 'RTS masih belum bisa dibentuk. Cek mapping produk / business lagi.',
         }));
+      } else {
+        // Reopen with fresh product and batch options after the empty row gains items.
+        setExpandedId(current => current === verificationId ? null : current);
       }
       queue.reload();
       onRefresh();
