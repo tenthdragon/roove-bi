@@ -27,6 +27,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const auditLogs: Row[] = [];
   const control = {
     denyTab: false, denyPermission: false,
+    maxReadRows: Infinity,
     workspaceId: WORKSPACE,
     userId: 'actor',
     allowedTabs: null as Set<string> | null,
@@ -124,6 +125,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
           });
           const total = rows.length;
           if (bounds) rows = rows.slice(bounds[0], bounds[1] + 1);
+          if (operation === 'read' && rows.length > control.maxReadRows) rows = rows.slice(0, control.maxReadRows);
           if ((mode === 'single' && rows.length !== 1) || (mode === 'maybeSingle' && rows.length > 1)) {
             return { data: null, error: { message: `Expected one ${table} row, got ${rows.length}` } };
           }
@@ -136,7 +138,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const client = {
     from,
     async rpc(name: string, args: Row) {
-      assert.ok(['warehouse_dispose_stock', 'warehouse_complete_rts', 'warehouse_refresh_rts_queue', 'ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
+      assert.ok(['warehouse_approve_opname', 'warehouse_save_opname_counts', 'warehouse_dispose_stock', 'warehouse_complete_rts', 'warehouse_refresh_rts_queue', 'ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
       rpcCalls.push({ name, args });
       if (control.rpcFailures.length) return { data: null, error: control.rpcFailures.shift() };
       if (control.rpcThrows) throw new Error('RPC transport failed');
@@ -159,7 +161,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
       requireDashboardTabAccess: async (tab: string) => {
         permissions.push(tab);
         if (control.denyTab || (control.allowedTabs && !control.allowedTabs.has(tab))) throw new Error('Forbidden tab');
-        return { workspaceId: control.workspaceId };
+        return { workspaceId: control.workspaceId, profile: { id: control.userId } };
       },
       requireDashboardPermissionAccess: async (permission: string) => {
         permissions.push(permission);

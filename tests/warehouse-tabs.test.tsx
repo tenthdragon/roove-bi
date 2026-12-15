@@ -703,7 +703,7 @@ test('Opname keeps review visible and re-enables approval after rejection', asyn
   page.state.confirm = true;
   page.state.reject = 'approve';
   await page.click('Approve & Adjust');
-  assert.deepEqual(page.calls, [['approve', 7]]);
+  assert.deepEqual(page.calls, [['approve', 7, { 1: [1, 8, null, false], 2: [2, 3, 0, false], 3: [3, 5, 9, true] }]]);
   assert.deepEqual(page.alerts, ['Gagal approve: ditolak']);
   assert.equal(page.state.refreshes, 1);
   assert.equal(page.button('Approve & Adjust').props.disabled, false);
@@ -728,12 +728,12 @@ for (const [phase, label, action] of [['counting', 'Batalkan', 'cancel'], ['revi
   test('Opname requires confirmation for ' + action + ' and reloads history on success', async t => {
     const page = await opname(t, phase);
     await page.click(label);
-    assert.deepEqual(page.calls, []);
+    assert.equal(page.calls.length, 0);
     assert.equal(page.confirmations.length, 1);
     assert.equal(page.state.refreshes, 1);
     page.state.confirm = true;
     await page.click(label);
-    assert.deepEqual(page.calls, [[action, 7]]);
+    assert.deepEqual(page.calls.map(call => call.slice(0, 2)), [[action, 7]]);
     assert.equal(page.state.refreshes, 2);
     if (action === 'approve') assert.match(page.alerts[0], /1 item di-adjust/);
     assert.match(page.content(), /Total SO Events/);
