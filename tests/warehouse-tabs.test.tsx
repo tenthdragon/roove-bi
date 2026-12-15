@@ -38,8 +38,15 @@ const auditProducts = [
   { id: 20, name: 'Produk B', category: 'sachet', warehouse: 'BTN', entity: 'JHN', unit: 'box' },
 ];
 
-type AuditData = { stock: number; opening: number; rows: typeof ledgerRows };
+type AuditRow = Omit<(typeof ledgerRows)[number], 'quantity' | 'running_balance'> & {
+  quantity: string | number;
+  running_balance: string | number;
+};
+type AuditData = { stock: number; opening: number; rows: AuditRow[] };
 type MountOptions = {
+  can?: (permission: string) => boolean;
+  history?: Record<string, unknown>;
+  opname?: Record<string, unknown>;
   disposeOptions?: (productId: number) => Promise<unknown>;
   state?: typeof goLive | { goLiveAt: null };
   empty?: boolean;
@@ -60,15 +67,15 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     '@/lib/theme-tones': tones,
     '@/lib/actions': { getCurrentProfile: async () => ({ role: 'owner' }) },
     '@/lib/WorkspaceContext': { useWorkspace: () => ({ activeWorkspace: { id: 'workspace' } }) },
-    '@/lib/PermissionsContext': { usePermissions: () => ({ can: () => true }) },
-    '@/lib/warehouse-actions': {}, '@/lib/ppic-actions': {},
+    '@/lib/PermissionsContext': { usePermissions: () => ({ can: options.can ?? (() => true) }) },
+    '@/lib/warehouse-actions': options.history ?? {}, '@/lib/ppic-actions': {},
     '@/lib/warehouse-product-actions': {
       getProducts: async (filters: Record<string, unknown>) => {
         requests.push({ action: 'products', ...filters });
         return auditProducts;
       },
     },
-    '@/lib/warehouse-stock-opname-actions': {},
+    '@/lib/warehouse-stock-opname-actions': options.opname ?? {},
     '@/lib/warehouse-stock-movement-actions': {},
     '@/lib/warehouse-rts-queue-actions': {
       getWarehouseRtsQueue: options.queue ?? (async () => ({
@@ -358,7 +365,7 @@ test('failed, missing and mismatched workspace checks never indicate healthy sto
 test('Audit Produk requests active products, Jakarta day boundaries and an exclusive opening balance', async t => {
   const page = await mount(t);
   await page.click('Audit Produk');
-  assert.deepEqual(page.requests, [{ action: 'products', activeOnly: true }]);
+  assert.deepEqual([...page.requests], [{ action: 'products', activeOnly: true }]);
   assert.match(page.content(), /Pilih satu produk untuk mulai audit/);
   await page.change('date', '2020-04-23', 1);
   await page.change('date', '2020-04-22');
@@ -471,6 +478,233 @@ test('Audit Produk clears previous history and opening balance when a new ledger
   assert.match(page.content(), /Pembacaan gagal/);
   assert.match(page.content(), /Saldo Awal Periode0Sejak/);
   assert.doesNotMatch(page.content(), /ORDER-TWO|Memuat history ledger/);
+});
+
+type Phase = 'counting' | 'reviewing' | null;
+
+async function opname(t: import('node:test').TestContext, initial: Phase, allowed = ['wh:opname_manage', 'wh:opname_approve']) {
+  const calls: unknown[][] = [];
+  const alerts: string[] = [];
+  const confirmations: string[] = [];
+  const state = { phase: initial, refreshes: 0, confirm: false, saveError: '', throwSave: false, reject: '' };
+  const dialogs = {
+    alert: (message: string) => { alerts.push(message); },
+    confirm: (message: string) => { confirmations.push(message); return state.confirm; },
+  };
+  for (const [key, value] of Object.entries(dialogs)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  const items = [
+    { id: 1, product_name: 'Alpha', category: 'fg', sebelum_so: 8, sesudah_so: null, selisih: 0 },
+    { id: 2, product_name: 'Beta', category: 'fg', sebelum_so: 3, sesudah_so: 0, selisih: -3 },
+    { id: 3, product_name: 'Gamma', category: 'fg', sebelum_so: 5, sesudah_so: 9, selisih: 4, is_skipped: true },
+  ];
+  const history = { opname_date: '2026-01-02', opname_label: 'SO Januari', warehouse: 'BTN' };
+  const transition = (name: string, phase: Phase) => async (...args: unknown[]) => {
+    calls.push([name, ...args]);
+    if (state.reject === name) return { success: false, error: 'ditolak' };
+    state.phase = phase;
+    return { success: true, data: { adjustedCount: 1 } };
+  };
+  const page = await mount(t, {
+    can: key => !key.startsWith('wh:opname_') || allowed.includes(key),
+    history: {
+      getWarehouseStockOpname: async () => [{ ...history, ...items[1] }, { ...history, ...items[2] }],
+      getWarehouseSOSummary: async () => [{ ...history, item_count: 2, items_with_selisih: 1, total_abs_selisih: 3 }],
+    },
+    opname: {
+      getActiveSOSession: async () => {
+        state.refreshes++;
+        return state.phase && { id: 7, ...history, entity: 'RLB', status: state.phase };
+      },
+      getSOSessionItems: async (id: number) => {
+        assert.equal(id, 7);
+        return structuredClone(items);
+      },
+      saveStockOpnameCounts: async (...args: unknown[]) => {
+        calls.push(['save', ...args]);
+        if (state.throwSave) throw new Error('offline');
+        return state.saveError ? { success: false, error: state.saveError } : { success: true };
+      },
+      createStockOpnameSession: transition('create', 'counting'),
+      submitSOForReview: transition('submit', 'reviewing'),
+      revertSOToCounting: transition('revert', 'counting'),
+      approveStockOpname: transition('approve', null),
+      cancelSOSession: transition('cancel', null),
+    },
+  });
+  await page.click('Stock Opname');
+  assert.equal(state.refreshes, 1);
+  return { ...page, calls, alerts, confirmations, state };
+}
+
+test('Opname draft distinguishes blank, zero and skipped quantities and refreshes once', async t => {
+  const page = await opname(t, 'counting');
+  const numbers = () => page.renderer.root.findAllByProps({ type: 'number' });
+  assert.deepEqual(numbers().map((n: { props: { value: string } }) => n.props.value), ['', '0', '9']);
+  assert.equal(numbers()[2].props.disabled, true);
+  await page.click('Check All Tidak ikut SO');
+  assert.match(page.content(), /3 \/ 3 item/);
+  await page.click('Reset Pilihan');
+  assert.equal(numbers()[2].props.disabled, false);
+  await act(async () => page.renderer.root.findAllByProps({ type: 'checkbox' })[2].props.onChange({ target: { checked: true } }));
+  await page.click('Simpan Draft');
+  assert.deepEqual(page.calls, [['save', 7, [
+    { id: 1, sesudah_so: null, sebelum_so: 8, is_skipped: false },
+    { id: 2, sesudah_so: 0, sebelum_so: 3, is_skipped: false },
+    { id: 3, sesudah_so: null, sebelum_so: 5, is_skipped: true },
+  ]]]);
+  assert.equal(page.state.refreshes, 2);
+});
+
+test('Opname validates before review and stops after a failed save or thrown error', async t => {
+  const page = await opname(t, 'counting');
+  await page.click('Selesai Hitung →');
+  assert.match(page.alerts.pop()!, /belum diisi.*Alpha/);
+  for (const raw of ['-1', 'NaN']) {
+    await page.change('number', raw);
+    await page.click('Selesai Hitung →');
+    assert.match(page.alerts.pop()!, /Alpha harus berupa angka/);
+  }
+  assert.deepEqual(page.calls, []);
+  await page.change('number', '8');
+  page.state.saveError = 'ditolak';
+  await page.click('Selesai Hitung →');
+  page.state.throwSave = true;
+  await page.click('Selesai Hitung →');
+  assert.deepEqual(page.alerts, ['Gagal menyimpan: ditolak', 'Gagal menyimpan: offline']);
+  assert.deepEqual(page.calls.map(c => c[0]), ['save', 'save']);
+  assert.equal(page.state.refreshes, 1);
+});
+
+test('Opname retains changes to multiple inputs before the next render', async t => {
+  const page = await opname(t, 'counting');
+  const inputs = page.renderer.root.findAllByProps({ type: 'number' });
+  const skips = page.renderer.root.findAllByProps({ type: 'checkbox' });
+  await act(async () => {
+    inputs[0].props.onChange({ target: { value: '11' } });
+    inputs[1].props.onChange({ target: { value: '7' } });
+    skips[2].props.onChange({ target: { checked: false } });
+  });
+  await page.click('Simpan Draft');
+  assert.deepEqual(page.calls, [['save', 7, [
+    { id: 1, sesudah_so: 11, sebelum_so: 8, is_skipped: false },
+    { id: 2, sesudah_so: 7, sebelum_so: 3, is_skipped: false },
+    { id: 3, sesudah_so: 9, sebelum_so: 5, is_skipped: false },
+  ]]]);
+});
+
+test('Opname reloads the saved snapshot after a draft save, even with the same item IDs', async t => {
+  const page = await opname(t, 'counting');
+  await page.change('number', '17');
+  await page.click('Reset Pilihan');
+  assert.equal(page.renderer.root.findAllByProps({ type: 'number' })[0].props.value, '17');
+  await page.click('Simpan Draft');
+  // The mock returns the original server snapshot on refresh.
+  const inputs = page.renderer.root.findAllByProps({ type: 'number' });
+  assert.equal(inputs[0].props.value, '');
+  assert.equal(inputs[1].props.value, '0');
+  assert.equal(inputs[2].props.disabled, true);
+  assert.equal(page.state.refreshes, 2);
+});
+
+test('Opname keeps edits on rejected submission and never starts review with missing counts', async t => {
+  const page = await opname(t, 'counting');
+  await page.change('number', '   ');
+  await page.change('number', '-1', 1);
+  await page.click('Selesai Hitung →');
+  assert.match(page.alerts.pop()!, /Beta harus berupa angka/);
+  await page.change('number', '0', 1);
+  await page.click('Selesai Hitung →');
+  assert.match(page.alerts.pop()!, /belum diisi.*Alpha/);
+  assert.deepEqual(page.calls, []);
+  await page.change('number', '12');
+  page.state.reject = 'submit';
+  await page.click('Selesai Hitung →');
+  assert.deepEqual(page.calls.map(call => call[0]), ['save', 'submit']);
+  assert.deepEqual(page.alerts, ['Gagal submit: ditolak']);
+  assert.equal(page.state.refreshes, 1);
+  assert.equal(page.renderer.root.findAllByProps({ type: 'number' })[0].props.value, '12');
+});
+
+test('Opname keeps review visible and re-enables approval after rejection', async t => {
+  const page = await opname(t, 'reviewing', ['wh:opname_approve']);
+  page.state.confirm = true;
+  page.state.reject = 'approve';
+  await page.click('Approve & Adjust');
+  assert.deepEqual(page.calls, [['approve', 7]]);
+  assert.deepEqual(page.alerts, ['Gagal approve: ditolak']);
+  assert.equal(page.state.refreshes, 1);
+  assert.equal(page.button('Approve & Adjust').props.disabled, false);
+  assert.match(page.content(), /Review Variance/);
+});
+
+test('Opname saves before submitting, refreshes on review and allows returning to counting', async t => {
+  const page = await opname(t, 'counting');
+  await page.change('number', '8');
+  await page.click('Selesai Hitung →');
+  assert.deepEqual(page.calls.map(c => c.slice(0, 2)), [['save', 7], ['submit', 7]]);
+  assert.equal(page.state.refreshes, 2);
+  assert.match(page.content(), /Dilewati/);
+  assert.match(page.content(), /-3/);
+  await page.click('← Kembali ke Hitung');
+  assert.deepEqual(page.calls.at(-1), ['revert', 7]);
+  assert.equal(page.state.refreshes, 3);
+  assert.match(page.content(), /Simpan Draft/);
+});
+
+for (const [phase, label, action] of [['counting', 'Batalkan', 'cancel'], ['reviewing', 'Approve & Adjust', 'approve']] as const) {
+  test('Opname requires confirmation for ' + action + ' and reloads history on success', async t => {
+    const page = await opname(t, phase);
+    await page.click(label);
+    assert.deepEqual(page.calls, []);
+    assert.equal(page.confirmations.length, 1);
+    assert.equal(page.state.refreshes, 1);
+    page.state.confirm = true;
+    await page.click(label);
+    assert.deepEqual(page.calls, [[action, 7]]);
+    assert.equal(page.state.refreshes, 2);
+    if (action === 'approve') assert.match(page.alerts[0], /1 item di-adjust/);
+    assert.match(page.content(), /Total SO Events/);
+  });
+}
+
+test('Opname keeps management and approval controls separate', async t => {
+  await t.test('reviewer', async t => {
+    const reviewer = await opname(t, 'reviewing', ['wh:opname_approve']);
+    assert.match(reviewer.content(), /Approve & Adjust/);
+    assert.doesNotMatch(reviewer.content(), /Kembali ke Hitung/);
+  });
+  await t.test('manager', async t => {
+    const manager = await opname(t, 'reviewing', ['wh:opname_manage']);
+    assert.doesNotMatch(manager.content(), /Approve & Adjust/);
+    assert.match(manager.content(), /Kembali ke Hitung/);
+  });
+  await t.test('viewer', async t => {
+    const viewer = await opname(t, 'counting', []);
+    assert.doesNotMatch(viewer.content(), /Batalkan|Simpan Draft|Selesai Hitung/);
+  });
+});
+
+test('Opname expands history and creates a session with selected entity, date and trimmed label', async t => {
+  const page = await opname(t, null);
+  const history = page.renderer.root.findAllByType('button').find((b: unknown) => text(b).includes('SO Januari'));
+  await act(async () => history.props.onClick());
+  assert.match(page.content(), /Dilewati/);
+  await page.click('+ Mulai Stock Opname Baru');
+  await page.select('RTI');
+  await page.change('date', '2026-12-15');
+  const input = page.renderer.root.findByProps({ placeholder: 'cth: SO April Minggu 1' });
+  await act(async () => input.props.onChange({ target: { value: '  Desember  ' } }));
+  await page.click('Mulai SO');
+  assert.deepEqual(page.calls, [['create', 'RTI', 'BTN', 'Desember', '2026-12-15']]);
+  assert.equal(page.state.refreshes, 2);
+  assert.match(page.content(), /Simpan Draft/);
 });
 
 test('Dispose requires an explicit stocked batch and only submits null for confirmed Ledger-only products', async t => {
