@@ -3,6 +3,11 @@
 'use client';
 
 import { useWorkspace } from '@/lib/WorkspaceContext';
+import {
+  blankRtsAllocation, editRtsAllocation, isRtsDecomposeTargetCategory, prepareRtsDraft,
+  prepareRtsSubmission, rtsQuantities, setRtsMode,
+  type RtsAllocation, type RtsDraft, type RtsItem, type RtsItemDraft, type RtsRow,
+} from '@/lib/warehouse-rts-allocation';
 import { useRtsQueue } from '@/components/warehouse/useRtsQueue';
 import { RtsPagination } from '@/components/warehouse/RtsPagination';
 import { WarehouseStockCheckPanel } from '@/components/warehouse/WarehouseStockCheckPanel';
@@ -522,13 +527,13 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
   const { statusFilter, search, page, summary } = queue;
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [batchOptionsByProduct, setBatchOptionsByProduct] = useState<Record<number, any[]>>({});
+  const [failedBatchLoads, setFailedBatchLoads] = useState<Record<number, boolean>>({});
   const [returnTargetsBySourceProduct, setReturnTargetsBySourceProduct] = useState<Record<number, any[]>>({});
-  const [formByVerification, setFormByVerification] = useState<Record<number, any>>({});
-  const [loadingContextByVerification, setLoadingContextByVerification] = useState<Record<number, boolean>>({});
+  const [formByVerification, setFormByVerification] = useState<Record<number, RtsDraft>>({});
+  const [contextStatus, setContextStatus] = useState<Record<number, 'loading' | 'failed' | 'ready'>>({});
   const [submittingId, setSubmittingId] = useState<number | null>(null);
   const [syncingVerificationId, setSyncingVerificationId] = useState<number | null>(null);
   const [errorByVerification, setErrorByVerification] = useState<Record<number, string>>({});
-  const isRtsDecomposeTargetCategory = (category: string | null | undefined) => category === 'wip' || category === 'wip_material';
 
   const ensureProductBatches = async (productIds: number[]) => {
     const missing = Array.from(new Set(productIds.filter((productId) => productId > 0 && batchOptionsByProduct[productId] === undefined)));
@@ -560,197 +565,32 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
     return next;
   };
 
-  const makeDefaultAllocation = () => {
-    return [{
-      targetProductId: null,
-      targetBatchId: null,
-      quantity: 0,
-      notes: '',
-    }];
-  };
-
-  const getPreferredBatchId = (productId: number, fallbackBatchId?: number | null) => {
-    if (fallbackBatchId != null) return Number(fallbackBatchId);
-    const batches = batchOptionsByProduct[productId] || [];
-    const preferredBatch = batches.find((batch: any) => batch.is_active) || batches[0] || null;
-    return preferredBatch?.id ? Number(preferredBatch.id) : null;
-  };
-
-  const buildVerificationSubmissionItems = (row: any, form: any) => {
-    return (row.items || []).map((item: any) => {
-      const itemId = Number(item.id);
-      const sourceProductId = Number(item.warehouse_product_id);
-      const state = form.items?.[itemId] || {};
-      const mode = state.mode || item.return_mode || 'same_product';
-      const fallbackAllocations = Array.isArray(item.allocations)
-        ? item.allocations.map((allocation: any) => ({
-            targetProductId: Number(allocation.warehouse_product_id || allocation.targetProductId || 0),
-            targetBatchId: allocation.target_batch_id == null
-              ? (allocation.targetBatchId == null ? null : Number(allocation.targetBatchId))
-              : Number(allocation.target_batch_id),
-            quantity: Number(allocation.quantity || 0),
-            notes: allocation.notes || '',
-          }))
-        : [];
-      const allocations = Array.isArray(state.allocations) && state.allocations.length > 0
-        ? state.allocations
-        : fallbackAllocations;
-
-      return {
-        itemId,
-        expectedQty: Number(item.expected_qty),
-        mode,
-        restockQty: Number(state.restockQty ?? item.restock_qty ?? item.expected_qty ?? 0),
-        targetBatchId: state.targetBatchId != null
-          ? Number(state.targetBatchId)
-          : getPreferredBatchId(sourceProductId, item.target_batch_id),
-        notes: state.notes != null ? state.notes : (item.notes || ''),
-        allocationDefaultNotes: state.allocationDefaultNotes || '',
-        allocations: (allocations || []).map((allocation: any) => ({
-          targetProductId: Number(allocation.targetProductId || 0),
-          quantity: Number(allocation.quantity || 0),
-          targetBatchId: allocation.targetBatchId == null ? null : Number(allocation.targetBatchId),
-          notes: allocation.notes || '',
-        })),
-      };
-    });
-  };
-
-  const validateVerificationSubmission = (row: any, submissionItems: any[]) => {
-    for (const item of (row.items || [])) {
-      const itemId = Number(item.id);
-      const sourceProductId = Number(item.warehouse_product_id);
-      const expectedQty = Number(item.expected_qty || 0);
-      const submission = submissionItems.find((candidate: any) => Number(candidate.itemId) === itemId);
-      if (!submission) return 'Item RTS tidak lengkap. Coba reload lalu ulangi verifikasi.';
-
-      if (submission.mode === 'same_product') {
-        if (!Number.isFinite(submission.restockQty) || submission.restockQty < 0) {
-          return `Qty layak untuk ${item.warehouse_products?.name || `produk #${sourceProductId}`} tidak valid.`;
-        }
-        if (submission.restockQty - expectedQty > 0.000001) {
-          return `Qty layak untuk ${item.warehouse_products?.name || `produk #${sourceProductId}`} tidak boleh melebihi qty expected.`;
-        }
-        if (submission.restockQty > 0 && !submission.targetBatchId) {
-          const hasBatchOptions = (batchOptionsByProduct[sourceProductId] || []).length > 0;
-          return hasBatchOptions
-            ? `Pilih batch tujuan untuk ${item.warehouse_products?.name || `produk #${sourceProductId}`}.`
-            : `Belum ada batch aktif untuk ${item.warehouse_products?.name || `produk #${sourceProductId}`}.`;
-        }
-        continue;
-      }
-
-      const allocations = Array.isArray(submission.allocations) ? submission.allocations : [];
-      let allocatedTotal = 0;
-      for (const allocation of allocations) {
-        if (!Number.isFinite(allocation.quantity) || allocation.quantity < 0) {
-          return `Qty alokasi untuk ${item.warehouse_products?.name || `produk #${sourceProductId}`} tidak valid.`;
-        }
-        if (allocation.quantity <= 0) continue;
-        if (!allocation.targetProductId) {
-          return `Pilih produk tujuan alokasi untuk ${item.warehouse_products?.name || `produk #${sourceProductId}`}.`;
-        }
-        if (!allocation.targetBatchId) {
-          return `Pilih batch tujuan alokasi untuk ${item.warehouse_products?.name || `produk #${sourceProductId}`}.`;
-        }
-        allocatedTotal += Number(allocation.quantity || 0);
-      }
-
-      if (allocatedTotal - expectedQty > 0.000001) {
-        return `Total alokasi untuk ${item.warehouse_products?.name || `produk #${sourceProductId}`} tidak boleh melebihi qty expected.`;
-      }
-    }
-
-    return null;
-  };
-
-  const loadVerificationContext = async (row: any) => {
+  const loadVerificationContext = async (row: RtsRow) => {
     const verificationId = Number(row.id);
-    const sourceProductIds = (row.items || []).map((item: any) => Number(item.warehouse_product_id)).filter(Boolean);
-    const allocationProductIds = (row.items || [])
-      .flatMap((item: any) => (item.allocations || []).map((allocation: any) => Number(allocation.warehouse_product_id)))
-      .filter(Boolean);
-
-    setLoadingContextByVerification((current) => ({ ...current, [verificationId]: true }));
+    const sources = row.items.map(item => Number(item.warehouse_product_id));
+    const targets = row.items.flatMap(item => (item.allocations || []).map(line => Number(line.warehouse_product_id)));
+    if (contextStatus[verificationId] === 'loading') return;
+    setContextStatus(current => ({ ...current, [verificationId]: 'loading' }));
+    setErrorByVerification(current => ({ ...current, [verificationId]: '' }));
     try {
-      const [loadedSourceBatches, loadedAllocationBatches, loadedTargets] = await Promise.all([
-        ensureProductBatches(sourceProductIds),
-        ensureProductBatches(allocationProductIds),
-        ensureReturnTargets(sourceProductIds),
+      const [loaded] = await Promise.all([
+        ensureProductBatches([...sources, ...targets]),
+        ensureReturnTargets(sources),
       ]);
-
-      setFormByVerification((current: any) => {
-        const existingForm = current[verificationId] || { notes: row.notes || '', items: {} };
-        const nextItems = { ...(existingForm.items || {}) };
-
-        (row.items || []).forEach((item: any) => {
-          const itemId = Number(item.id);
-          const sourceProductId = Number(item.warehouse_product_id);
-          const batchOptions = loadedSourceBatches[sourceProductId] || batchOptionsByProduct[sourceProductId] || [];
-          const returnTargets = (loadedTargets[sourceProductId] || returnTargetsBySourceProduct[sourceProductId] || [])
-            .filter((candidate: any) => isRtsDecomposeTargetCategory(candidate.category));
-          const draft = nextItems[itemId];
-          const previous = draft?.expectedQty === Number(item.expected_qty) ? draft : {};
-
-          let allocations = Array.isArray(previous.allocations) ? previous.allocations : null;
-          if (!allocations || allocations.length === 0) {
-            allocations = Array.isArray(item.allocations) && item.allocations.length > 0
-              ? item.allocations.map((allocation: any) => ({
-                  targetProductId: Number(allocation.warehouse_product_id),
-                  targetBatchId: allocation.target_batch_id == null ? null : Number(allocation.target_batch_id),
-                  quantity: Number(allocation.quantity || 0),
-                  notes: allocation.notes || '',
-                }))
-              : [];
-          }
-
-          const preferredBatch = batchOptions.find((batch: any) => batch.is_active) || batchOptions[0] || null;
-          const mode = previous.mode || item.return_mode || 'same_product';
-          const nextState = {
-            expectedQty: Number(item.expected_qty),
-            mode,
-            restockQty: previous.restockQty != null ? Number(previous.restockQty) : (item.restock_qty != null ? Number(item.restock_qty) : Number(item.expected_qty || 0)),
-            targetBatchId: previous.targetBatchId != null
-              ? Number(previous.targetBatchId)
-              : (item.target_batch_id != null ? Number(item.target_batch_id) : (preferredBatch?.id ? Number(preferredBatch.id) : null)),
-            notes: previous.notes != null ? previous.notes : (item.notes || ''),
-            allocationDefaultNotes: previous.allocationDefaultNotes != null ? previous.allocationDefaultNotes : '',
-            allocations,
-          };
-
-          if (mode === 'decompose' && (!nextState.allocations || nextState.allocations.length === 0)) {
-            nextState.allocations = makeDefaultAllocation();
-          }
-
-          if (mode === 'decompose') {
-            nextState.allocations = (nextState.allocations || []).map((allocation: any) => {
-              const allocationBatches = loadedAllocationBatches[Number(allocation.targetProductId)] || batchOptionsByProduct[Number(allocation.targetProductId)] || [];
-              if (!allocation.targetBatchId && allocationBatches.length > 0) {
-                const batch = allocationBatches.find((row: any) => row.is_active) || allocationBatches[0];
-                allocation.targetBatchId = batch?.id ? Number(batch.id) : null;
-              }
-              return allocation;
-            });
-          }
-
-          nextItems[itemId] = nextState;
-        });
-
-        return {
-          ...current,
-          [verificationId]: {
-            ...existingForm,
-            notes: existingForm.notes ?? row.notes ?? '',
-            items: nextItems,
-          },
-        };
-      });
-    } finally {
-      setLoadingContextByVerification((current) => ({ ...current, [verificationId]: false }));
+      setFormByVerification(current => ({
+        ...current,
+        [verificationId]: prepareRtsDraft(row, current[verificationId], { ...batchOptionsByProduct, ...loaded }),
+      }));
+      setContextStatus(current => ({ ...current, [verificationId]: 'ready' }));
+    } catch {
+      setContextStatus(current => ({ ...current, [verificationId]: 'failed' }));
+      setErrorByVerification(current => ({
+        ...current, [verificationId]: 'Gagal memuat produk atau batch. Tutup lalu buka kembali verifikasi.',
+      }));
     }
   };
 
-  const toggleExpanded = async (row: any) => {
+  const toggleExpanded = async (row: RtsRow) => {
     const nextId = expandedId === Number(row.id) ? null : Number(row.id);
     setExpandedId(nextId);
     if (nextId != null) {
@@ -758,218 +598,70 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
     }
   };
 
-  const updateVerificationItem = (verificationId: number, itemId: number, patch: any) => {
-    setFormByVerification((current: any) => ({
-      ...current,
-      [verificationId]: {
-        ...(current[verificationId] || { notes: '', items: {} }),
-        items: {
-          ...((current[verificationId]?.items) || {}),
-          [itemId]: {
-            ...(((current[verificationId]?.items) || {})[itemId] || {}),
-            ...patch,
-          },
-        },
-      },
-    }));
+  const updateVerificationItem = (
+    verificationId: number, itemId: number,
+    patch: Partial<RtsItemDraft> | ((item: RtsItemDraft) => RtsItemDraft),
+  ) => {
+    setFormByVerification(current => {
+      const draft = current[verificationId];
+      const item = draft?.items[itemId];
+      if (!item) return current;
+      const next = typeof patch === 'function' ? patch(item) : { ...item, ...patch };
+      return {
+        ...current,
+        [verificationId]: { ...draft, items: { ...draft.items, [itemId]: next } },
+      };
+    });
   };
 
   const updateVerificationNotes = (verificationId: number, notes: string) => {
-    setFormByVerification((current: any) => ({
+    setFormByVerification(current => ({
       ...current,
-      [verificationId]: {
-        ...(current[verificationId] || { items: {} }),
-        notes,
-      },
+      [verificationId]: { ...current[verificationId], notes },
     }));
   };
 
-  const updateAllocation = async (verificationId: number, item: any, index: number, patch: any) => {
-    const nextTargetProductId = patch.targetProductId ? Number(patch.targetProductId) : null;
-    if (nextTargetProductId) {
-      await ensureProductBatches([nextTargetProductId]);
+  const updateAllocation = async (verificationId: number, item: RtsItem, index: number, patch: Partial<RtsAllocation>) => {
+    // Only user input changes the draft. Late requests may populate the cache, never overwrite a line.
+    updateVerificationItem(verificationId, item.id, state => editRtsAllocation(state, index, patch, batchOptionsByProduct));
+    const productId = patch.targetProductId;
+    if (productId && !batchOptionsByProduct[productId]) {
+      setFailedBatchLoads(current => ({ ...current, [productId]: false }));
+      try {
+        await ensureProductBatches([productId]);
+      } catch {
+        setFailedBatchLoads(current => ({ ...current, [productId]: true }));
+      }
     }
-
-    setFormByVerification((current: any) => {
-      const verification = current[verificationId] || { notes: '', items: {} };
-      const itemState = verification.items?.[Number(item.id)] || {};
-      const currentAllocations = Array.isArray(itemState.allocations) ? itemState.allocations : [];
-      const nextAllocations = currentAllocations.map((allocation: any, allocationIndex: number) => {
-        if (allocationIndex !== index) return allocation;
-        const merged = { ...allocation, ...patch };
-
-        if (patch.targetProductId) {
-          const productId = Number(patch.targetProductId);
-          const batches = batchOptionsByProduct[productId] || [];
-          if (!merged.targetBatchId && batches.length > 0) {
-            const preferred = batches.find((batch: any) => batch.is_active) || batches[0];
-            merged.targetBatchId = preferred?.id ? Number(preferred.id) : null;
-          }
-        }
-
-        return merged;
-      });
-
-      return {
-        ...current,
-        [verificationId]: {
-          ...verification,
-          items: {
-            ...(verification.items || {}),
-            [Number(item.id)]: {
-              ...itemState,
-              allocations: nextAllocations,
-            },
-          },
-        },
-      };
-    });
   };
 
-  const addAllocation = async (verificationId: number, item: any) => {
-    const sourceProductId = Number(item.warehouse_product_id);
-    await Promise.all([
-      ensureReturnTargets([sourceProductId]),
-    ]);
-
-    setFormByVerification((current: any) => {
-      const verification = current[verificationId] || { notes: '', items: {} };
-      const itemState = verification.items?.[Number(item.id)] || {};
-      const allocations = Array.isArray(itemState.allocations) ? itemState.allocations : [];
-
-      return {
-        ...current,
-        [verificationId]: {
-          ...verification,
-          items: {
-            ...(verification.items || {}),
-            [Number(item.id)]: {
-              ...itemState,
-              allocations: [
-                ...allocations,
-                {
-                  targetProductId: null,
-                  targetBatchId: null,
-                  quantity: 0,
-                  notes: '',
-                },
-              ],
-            },
-          },
-        },
-      };
-    });
+  const addAllocation = (verificationId: number, item: RtsItem) => {
+    updateVerificationItem(verificationId, item.id, state => ({
+      ...state, allocations: [...state.allocations, blankRtsAllocation()],
+    }));
   };
 
   const removeAllocation = (verificationId: number, itemId: number, index: number) => {
-    setFormByVerification((current: any) => {
-      const verification = current[verificationId] || { notes: '', items: {} };
-      const itemState = verification.items?.[itemId] || {};
-      const allocations = Array.isArray(itemState.allocations) ? itemState.allocations : [];
-      return {
-        ...current,
-        [verificationId]: {
-          ...verification,
-          items: {
-            ...(verification.items || {}),
-            [itemId]: {
-              ...itemState,
-              allocations: allocations.filter((_: any, allocationIndex: number) => allocationIndex !== index),
-            },
-          },
-        },
-      };
-    });
+    updateVerificationItem(verificationId, itemId, state => ({
+      ...state, allocations: state.allocations.filter((_, i) => i !== index),
+    }));
   };
 
-  const setVerificationItemMode = async (verificationId: number, item: any, mode: 'same_product' | 'decompose') => {
-    const itemId = Number(item.id);
-    const sourceProductId = Number(item.warehouse_product_id);
-    await Promise.all([
-      ensureProductBatches([sourceProductId]),
-      ensureReturnTargets([sourceProductId]),
-    ]);
-
-    setFormByVerification((current: any) => {
-      const verification = current[verificationId] || { notes: '', items: {} };
-      const itemState = verification.items?.[itemId] || {};
-      const sourceBatches = batchOptionsByProduct[sourceProductId] || [];
-      const preferredBatch = sourceBatches.find((batch: any) => batch.is_active) || sourceBatches[0] || null;
-      const currentAllocations = Array.isArray(itemState.allocations) ? itemState.allocations : [];
-      const totalAllocated = currentAllocations.reduce((sum: number, allocation: any) => sum + Number(allocation.quantity || 0), 0);
-
-      return {
-        ...current,
-        [verificationId]: {
-          ...verification,
-          items: {
-            ...(verification.items || {}),
-            [itemId]: {
-              ...itemState,
-              mode,
-              restockQty: mode === 'same_product'
-                ? Number(itemState.restockQty ?? (totalAllocated > 0 ? totalAllocated : (item.expected_qty || 0)))
-                : Number(itemState.restockQty ?? (item.expected_qty || 0)),
-              targetBatchId: mode === 'same_product'
-                ? (itemState.targetBatchId || preferredBatch?.id || null)
-                : itemState.targetBatchId,
-              allocations: mode === 'decompose'
-                ? (currentAllocations.length > 0 ? currentAllocations : makeDefaultAllocation())
-                : currentAllocations,
-            },
-          },
-        },
-      };
-    });
-  };
-
-  const handleComplete = async (row: any) => {
+  const handleComplete = async (row: RtsRow) => {
     const verificationId = Number(row.id);
     const form = formByVerification[verificationId] || { notes: '', items: {} };
-    if (loadingContextByVerification[verificationId]) {
-      setErrorByVerification((current) => ({
-        ...current,
-        [verificationId]: 'Tunggu kandidat produk dan batch selesai dimuat, lalu coba lagi.',
-      }));
-      return;
-    }
+    if (contextStatus[verificationId] !== 'ready') return;
 
-    // Do not apply a previous draft to a refreshed queue until it has been reviewed again.
-    if ((row.items || []).some((item: { id: number; expected_qty: number }) =>
-      form.items?.[item.id]?.expectedQty !== Number(item.expected_qty))) {
-      setErrorByVerification(current => ({ ...current, [verificationId]: 'Item RTS berubah. Muat ulang verifikasi.' }));
-      return;
-    }
-    const submissionItems = buildVerificationSubmissionItems(row, form);
-    const validationError = validateVerificationSubmission(row, submissionItems);
-    if (validationError) {
-      setErrorByVerification((current) => ({
-        ...current,
-        [verificationId]: validationError,
-      }));
+    const submission = prepareRtsSubmission(row, form, batchOptionsByProduct, returnTargetsBySourceProduct);
+    if (!submission.ok) {
+      setErrorByVerification(current => ({ ...current, [verificationId]: submission.error }));
       return;
     }
 
     setSubmittingId(verificationId);
-    setErrorByVerification((current) => ({ ...current, [verificationId]: '' }));
+    setErrorByVerification(current => ({ ...current, [verificationId]: '' }));
     try {
-      const result = await completeWarehouseRTSVerification(verificationId, {
-        notes: form.notes || '',
-        items: submissionItems.map((item: any) => ({
-          itemId: Number(item.itemId),
-          expectedQty: item.expectedQty,
-          mode: item.mode || 'same_product',
-          restockQty: Number(item.restockQty || 0),
-          targetBatchId: item.targetBatchId ? Number(item.targetBatchId) : null,
-          notes: item.notes || '',
-          allocations: (item.allocations || []).map((allocation: any) => ({
-            targetProductId: Number(allocation.targetProductId || 0),
-            quantity: Number(allocation.quantity || 0),
-            targetBatchId: allocation.targetBatchId ? Number(allocation.targetBatchId) : null,
-            notes: allocation.notes || item.allocationDefaultNotes || '',
-          })),
-        })),
-      });
+      const result = await completeWarehouseRTSVerification(verificationId, submission.payload);
       if (!result?.success) {
         setErrorByVerification((current) => ({
           ...current,
@@ -1002,6 +694,9 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
           ...current,
           [verificationId]: result.problem_detail || result.problem || 'RTS masih belum bisa dibentuk. Cek mapping produk / business lagi.',
         }));
+      } else {
+        // Reopen with fresh product and batch options after the empty row gains items.
+        setExpandedId(current => current === verificationId ? null : current);
       }
       queue.reload();
       onRefresh();
@@ -1220,6 +915,10 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                           </div>
                         )}
                       </div>
+                    ) : isPending && contextStatus[verificationId] !== 'ready' ? (
+                      <div role="status" style={{ padding: '16px', color: reviewTextSecondary, fontSize: 12 }}>
+                        {errorByVerification[verificationId] || 'Memuat kandidat produk dan batch…'}
+                      </div>
                     ) : (
                       <div>
                         {(row.items || []).map((item: any, itemIndex: number) => {
@@ -1229,10 +928,10 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                           const batchOptions = batchOptionsByProduct[sourceProductId] || [];
                           const allocations = Array.isArray(itemState.allocations) ? itemState.allocations : [];
                           const expectedQty = Number(item.expected_qty || 0);
-                          const totalAllocated = mode === 'decompose'
-                            ? allocations.reduce((sum: number, allocation: any) => sum + Number(allocation.quantity || 0), 0)
-                            : Number(itemState.restockQty ?? item.restock_qty ?? item.expected_qty ?? 0);
-                          const damagedQty = Math.max(expectedQty - totalAllocated, 0);
+                          const { totalAllocated, damagedQty } = rtsQuantities({
+                            mode, expectedQty, allocations,
+                            restockQty: itemState.restockQty ?? item.restock_qty ?? item.expected_qty ?? 0,
+                          });
                           const returnTargets = (returnTargetsBySourceProduct[sourceProductId] || [])
                             .filter((candidate: any) => isRtsDecomposeTargetCategory(candidate.category));
                           const allocationDefaultNotes = itemState.allocationDefaultNotes || '';
@@ -1281,7 +980,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                                     ].map((option) => (
                                       <button
                                         key={option.key}
-                                        onClick={() => setVerificationItemMode(verificationId, item, option.key as any)}
+                                        onClick={() => updateVerificationItem(verificationId, item.id, state => setRtsMode(state, option.key))}
                                         style={{
                                           padding: '7px 10px',
                                           borderRadius: 4,
@@ -1399,7 +1098,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                                                       <label style={reviewLabelStyle}>Produk Tujuan</label>
                                                       <select
                                                         value={allocation.targetProductId || ''}
-                                                        onChange={(e) => updateAllocation(verificationId, item, allocationIndex, { targetProductId: e.target.value ? Number(e.target.value) : null, targetBatchId: null })}
+                                                        onChange={(e) => updateAllocation(verificationId, item, allocationIndex, { targetProductId: e.target.value ? Number(e.target.value) : null })}
                                                         style={{ ...reviewInputStyle, fontFamily: reviewMono, fontSize: 10.5, paddingRight: 22 }}
                                                       >
                                                         <option value="">-- Pilih Produk --</option>
@@ -1440,6 +1139,13 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                                                         </option>
                                                       ))}
                                                     </select>
+                                                    {!!allocationProductId && !batchOptionsByProduct[allocationProductId] && (
+                                                      <div role="status" style={{ color: reviewTextSecondary, fontSize: 11 }}>
+                                                        {failedBatchLoads[allocationProductId]
+                                                          ? 'Gagal memuat batch tujuan. Pilih ulang produk tujuan.'
+                                                          : 'Memuat batch tujuan…'}
+                                                      </div>
+                                                    )}
                                                   </div>
 
                                                   <div>
@@ -1500,10 +1206,6 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                                       />
                                     </div>
                                   </div>
-
-                                  {loadingContextByVerification[verificationId] && (
-                                    <div style={{ marginTop: 10, fontSize: 11, color: reviewTextSecondary }}>Memuat kandidat produk & batch...</div>
-                                  )}
                                 </>
                               ) : (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -1575,7 +1277,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                       </div>
                     )}
 
-                    {isPending && (row.items || []).length > 0 && (
+                    {isPending && contextStatus[verificationId] === 'ready' && (row.items || []).length > 0 && (
                       <div style={{ padding: '13px 16px', background: reviewSurface2, borderTop: `1px solid ${reviewBorderSoft}` }}>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, alignItems: 'end' }}>
                           <div>
@@ -1600,11 +1302,11 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                           ) : (
                             <button
                               onClick={() => handleComplete(row)}
-                              disabled={submittingId === verificationId || loadingContextByVerification[verificationId]}
-                              style={{ padding: '9px 20px', background: 'var(--green-solid)', border: 'none', borderRadius: 5, color: '#fff', fontSize: 13, fontWeight: 700, cursor: submittingId === verificationId || loadingContextByVerification[verificationId] ? 'wait' : 'pointer', opacity: submittingId === verificationId || loadingContextByVerification[verificationId] ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', justifySelf: 'end' }}
+                              disabled={submittingId === verificationId}
+                              style={{ padding: '9px 20px', background: 'var(--green-solid)', border: 'none', borderRadius: 5, color: '#fff', fontSize: 13, fontWeight: 700, cursor: submittingId === verificationId ? 'wait' : 'pointer', opacity: submittingId === verificationId ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', justifySelf: 'end' }}
                             >
                               <RtsCheckIcon color="#fff" size={14} />
-                              {loadingContextByVerification[verificationId] ? 'Memuat Batch...' : (submittingId === verificationId ? 'Menyimpan...' : 'Selesaikan Verifikasi RTS')}
+                              {submittingId === verificationId ? 'Menyimpan...' : 'Selesaikan Verifikasi RTS'}
                             </button>
                           )}
                         </div>
