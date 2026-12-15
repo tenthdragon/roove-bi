@@ -12,7 +12,7 @@ for (const denial of ['denyTab', 'denyPermission'] as const) {
   test(`stock movements and opname require ${denial === 'denyTab' ? 'Warehouse access' : 'operation permission'} before touching data`, async () => {
     const h = warehouseHarness(stock()); h.control[denial] = true;
     await assert.rejects(h.actions.recordStockIn(1, 1, 2), /Forbidden/);
-    await assert.rejects(h.actions.recordTransfer(1, 1, 2, 'RLB', 'JHN'), /Forbidden/);
+    await assert.rejects(h.actions.recordTransfer(1, 1, 2, 'RLB', 'JHN', 'BTN', 'BTN', undefined, crypto.randomUUID()), /Forbidden/);
     assert.equal((await h.actions.approveStockOpname(1, {})).success, false);
     assert.equal(h.calls.length, 0);
   });
@@ -39,32 +39,31 @@ test('stock-in updates batch and workspace-local balance with the authenticated 
   assert.ok(h.permissions.includes('wh:stock_masuk'));
 });
 
-test('transfer preserves total stock and mirrors the source batch into the target entity', async () => {
+test('legacy transfer delegates once with the authenticated workspace and actor', async () => {
   const h = warehouseHarness(stock());
-  const result = await h.actions.recordTransfer(1, 1, 4, 'RLB', 'JHN');
-  const target = h.db.warehouse_batches.find(row => row.warehouse_product_id === 2)!;
-  assert.equal(h.db.warehouse_batches[0].current_qty, 6);
-  assert.equal(target.current_qty, 4);
-  assert.equal(target.batch_code, 'BATCH-A');
-  assert.equal(target.expired_date, '2027-01-01');
-  assert.equal(target.cost_per_unit, 100);
-  const entries = h.db.warehouse_stock_ledger.slice(2);
-  assert.deepEqual(entries.map(row => [row.warehouse_product_id, row.movement_type, row.quantity, row.running_balance]), [[1, 'TRANSFER_OUT', -4, 6], [2, 'TRANSFER_IN', 4, 4]]);
-  assert.ok(entries.every(row => row.workspace_id === W && row.reference_id === String(result.id) && row.created_by === 'actor'));
-  assert.equal(entries.reduce((total, row) => total + row.quantity, 0), 0);
+  const operationId = crypto.randomUUID();
+  const transfer = { id: 12, quantity: 4 };
+  h.control.rpcData.warehouse_transfer_stock = { transfer, product_name: 'Sample Product', replayed: false };
+  const result = await h.actions.recordTransfer(1, 1, 4, 'RLB', 'JHN', 'BTN', 'BTN', 'test', operationId);
+  assert.deepEqual(result, transfer);
+  assert.deepEqual(h.rpcCalls, [{ name: 'warehouse_transfer_stock', args: {
+    p_workspace_id: W, p_actor_id: 'actor', p_operation_id: operationId, p_product_id: 1, p_batch_id: 1,
+    p_quantity: 4, p_from_entity: 'RLB', p_to_entity: 'JHN', p_from_warehouse: 'BTN', p_to_warehouse: 'BTN', p_notes: 'test',
+  } }]);
+  assert.deepEqual(writes(h), []);
 });
 
-test('transfer rejects a target from another workspace and reports a ledger write failure', async () => {
+test('legacy transfer never falls back to separate writes on a database or transport failure', async () => {
   const h = warehouseHarness(stock());
-  h.db.warehouse_products[1].owner_workspace_id = B;
-  await assert.rejects(h.actions.recordTransfer(1, 1, 4, 'RLB', 'JHN'), /belum tersedia/);
+  const operationId = crypto.randomUUID();
+  const send = () => h.actions.recordTransfer(1, 1, 4, 'RLB', 'JHN', 'BTN', 'BTN', undefined, operationId);
+  h.control.rpcError = 'Ledger unavailable';
+  await assert.rejects(send(), /Ledger unavailable/);
+  h.control.rpcThrows = true;
+  await assert.rejects(send(), /RPC transport failed/);
+  assert.deepEqual(h.rpcCalls[0], h.rpcCalls[1]);
   assert.deepEqual(writes(h), []);
-  h.db.warehouse_products[1].owner_workspace_id = W;
-  h.control.fail = (table, operation) => table === 'warehouse_stock_ledger' && operation === 'insert' ? 'Ledger unavailable' : null;
-  await assert.rejects(h.actions.recordTransfer(1, 1, 4, 'RLB', 'JHN'), { message: 'Ledger unavailable' });
-  assert.equal(h.db.warehouse_stock_ledger.length, 2);
   assert.deepEqual(h.notifications, []);
-  // Existing writes are not transactional: this test does not promise rollback.
 });
 
 test('legacy opname approval delegates once to the same scoped transaction', async () => {

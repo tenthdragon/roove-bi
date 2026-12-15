@@ -82,7 +82,12 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       },
     },
     '@/lib/warehouse-stock-opname-actions': options.opname ?? {},
-    '@/lib/warehouse-stock-movement-actions': options.movement ?? {},
+    '@/lib/warehouse-stock-movement-actions': {
+      getTransferBatchOptions: async (id: number) => ({
+        requiresBatch: true, options: options.productBatches ? await options.productBatches(id) : [{ id: 4, batch_code: 'LOT-A', current_qty: 1 }],
+      }),
+      ...options.movement,
+    },
     '@/lib/warehouse-rts-queue-actions': {
       getWarehouseRtsQueue: options.queue ?? (async () => ({
         pendingCount: 1, pendingQty: 2, completedCount: 0, next: null,
@@ -914,10 +919,14 @@ test('Transfer requires a destination and preserves the selected batch, quantity
   await page.change('number', '1');
   await page.click('Simpan Transfer');
   assert.match(page.content(), /Pilih entity tujuan/);
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
   await page.selectOption('Pilih Entity', 'JHN');
   await page.click('Simpan Transfer');
-  assert.deepEqual(calls, [[10, 4, 1, 'RLB', 'JHN', 'BTN', 'BTN', undefined]]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 8), [10, 4, 1, 'RLB', 'JHN', 'BTN', 'BTN', undefined]);
+  assert.match(String(calls[0][8]), /^[0-9a-f-]{36}$/);
+  await page.click('Simpan Transfer');
+  assert.deepEqual(calls[1], calls[0]);
   assert.match(page.content(), /Transfer ditolak/);
   assert.equal(page.renderer.root.findByProps({ placeholder: 'Jumlah' }).props.value, '1');
 });
@@ -1056,4 +1065,78 @@ test('Stock Keluar and Transfer only offer batches for the latest product when r
     await page.click('✕');
     await act(async () => resolveSlow([]));
   }
+});
+
+test('Transfer clears the previous destination and rejects a same-entity choice after changing products', async t => {
+  const calls: unknown[][] = [];
+  const page = await mount(t, { balances: stockRows, movement: {
+    recordTransfer: async (...args: unknown[]) => calls.push(args),
+  } });
+  await page.click('Saldo Stock');
+  await page.click('Transfer');
+  await page.chooseProduct('Produk A');
+  await page.selectOption('LOT-A', '4');
+  await page.selectOption('Pilih Entity', 'JHN');
+  await page.change('number', '1');
+  await page.chooseProduct('Produk B');
+  assert.ok(page.button('Simpan Transfer').props.disabled);
+  await page.selectOption('LOT-A', '4');
+  await page.click('Simpan Transfer');
+  assert.match(page.content(), /Pilih entity tujuan/);
+  await page.selectOption('Pilih Entity', 'JHN');
+  await page.click('Simpan Transfer');
+  assert.match(page.content(), /berbeda dari asal/);
+  assert.deepEqual(calls, []);
+});
+
+test('Transfer cannot submit on failed or exhausted batch lookup and only sends null after a confirmed Ledger-only result', async t => {
+  let attempts = 0;
+  const calls: unknown[][] = [];
+  const page = await mount(t, { balances: stockRows, movement: {
+    getTransferBatchOptions: async (id: number) => {
+      if (++attempts === 1) throw new Error('unavailable');
+      return { requiresBatch: id === 10, options: [] };
+    },
+    recordTransfer: async (...args: unknown[]) => { calls.push(args); throw new Error('Periksa tujuan'); },
+  } });
+  await page.click('Saldo Stock');
+  await page.click('Transfer');
+  await page.chooseProduct('Produk A');
+  await page.change('number', '2');
+  await page.selectOption('Pilih Entity', 'JHN');
+  assert.ok(page.button('Simpan Transfer').props.disabled);
+  await page.click('Simpan Transfer');
+  await page.click('Coba lagi');
+  assert.match(page.content(), /Tidak ada batch aktif/);
+  await page.click('Simpan Transfer');
+  assert.equal(calls.length, 0);
+  await page.chooseProduct('Produk B');
+  await page.selectOption('Pilih Entity', 'RLB');
+  await page.click('Simpan Transfer');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 5), [20, null, 2, 'JHN', 'RLB']);
+  assert.match(page.content(), /Periksa tujuan/);
+});
+
+test('Transfer blocks duplicate clicks before render and during the success delay, then refreshes once', async t => {
+  const calls: unknown[][] = [];
+  const page = await mount(t, { balances: stockRows, movement: {
+    recordTransfer: async (...args: unknown[]) => calls.push(args),
+  } });
+  await page.click('Saldo Stock');
+  const reads = () => page.requests.filter(r => r.action === 'balance').length;
+  const before = reads();
+  await page.click('Transfer');
+  await page.chooseProduct('Produk A');
+  await page.selectOption('LOT-A', '4');
+  await page.selectOption('Pilih Entity', 'JHN');
+  await page.change('number', '1');
+  const submit = page.button('Simpan Transfer').props.onClick;
+  await act(async () => { await Promise.all([submit(), submit()]); });
+  assert.ok(page.button('Simpan Transfer').props.disabled);
+  await page.click('Simpan Transfer');
+  assert.equal(calls.length, 1);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 850)); });
+  assert.equal(reads(), before + 1);
+  assert.doesNotMatch(page.content(), /Simpan Transfer/);
 });
