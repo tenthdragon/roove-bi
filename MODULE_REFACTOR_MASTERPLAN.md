@@ -121,7 +121,7 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 | 1A | Implementasi [#117](https://github.com/tenthdragon/roove-bi/pull/117) | Pisahkan ProductAuditTab | Saldo awal, filter, batas waktu Jakarta, urutan mutasi dan pergantian produk |
 | 1B | Belum mulai | Pisahkan StockOpnameTab | Nilai kosong, nol, lewati, simpan, tinjau, kembalikan, setujui dan batalkan |
 | 2 | Belum mulai | Saldo Stock, WIP, modal mutasi dan konversi | Izin, pilihan batch, jumlah, pembatalan dan pemuatan ulang |
-| 3 | Belum mulai | Reklasifikasi, pisahkan UI dan aksi server dalam PR berbeda | Hak akses web dan Telegram, persetujuan bersamaan, kegagalan sebagian |
+| 3 | Tunda pemindahan aksi sampai perbaikan [#121](https://github.com/tenthdragon/roove-bi/pull/121) diverifikasi | Reklasifikasi, pisahkan UI dan aksi server dalam PR berbeda | Hak akses web dan Telegram, persetujuan bersamaan, kegagalan sebagian |
 | 4 | Belum mulai | Verifikasi RTS, mulai dengan perhitungan alokasi | Produk asal, penguraian, total kuantitas dan pengiriman ulang permintaan |
 | 5 | Belum mulai | Daily Summary, log potongan dan pembacaan pesanan | Tanggal go-live, paginasi, filter dan izin perbaikan |
 | 6 | Belum mulai | Resolusi katalog dan mapping ScaleV | Prioritas identifier, bundle, pemilik produk dan workspace |
@@ -139,6 +139,8 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 ### Risiko yang harus dibuktikan sebelum memindahkan alur tulis
 
 1. [Persetujuan reklasifikasi](https://github.com/tenthdragon/roove-bi/blob/8326ece/lib/warehouse-ledger-actions.ts#L3491-L3528) menerapkan mutasi sebelum memperbarui status permintaan. Uji dua persetujuan untuk permintaan yang sama dan kegagalan setelah mutasi.
+
+   **Fase B · Integritas · 15 Des 2026** — Tiga kegagalan reklasifikasi dari [#119](https://github.com/tenthdragon/roove-bi/pull/119) diperbaiki di draft [#121](https://github.com/tenthdragon/roove-bi/pull/121). Sebelas tes PostgreSQL terisolasi lulus, termasuk persetujuan web dan Telegram bersamaan, penolakan, rollback, FIFO dan batas workspace. Sebanyak 170 tes Warehouse, typecheck, lint dan build lokal lulus. Belum masuk main atau produksi. Sebelum rilis, tinjau migrasi `20261215002501_warehouse_apply_reclassification.sql` dan hentikan sementara penulisan versi lama. Periksa permintaan lama yang masih terbuka dengan mutasi Ledger secara terpisah. Lanjut ke RTS.
 2. [Penyelesaian RTS](https://github.com/tenthdragon/roove-bi/blob/8326ece/lib/warehouse-ledger-actions.ts#L3759-L4036) mencatat penerimaan, memperbarui item, lalu menyelesaikan status. Uji kegagalan antaroperasi dan permintaan ulang.
 
 Kedua catatan ini merupakan hipotesis dari pembacaan kode. Belum ada bukti insiden produksi dari audit ini. Jika terkonfirmasi, catat reproduksi di lingkungan terisolasi dan pisahkan perbaikannya dari PR refaktor.
