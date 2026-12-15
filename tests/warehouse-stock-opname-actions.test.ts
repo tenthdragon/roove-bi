@@ -53,15 +53,37 @@ test('opname reads need Warehouse access; manage permission cannot approve and a
   assert.equal((await h.opname.getActiveSOSession())?.id, 10, 'reads retain tab-only access');
 });
 
-test('active lookup removes empty local sessions and returns the newest populated session', async () => {
+test('active lookup skips empty local sessions without writing and returns the newest populated session', async () => {
   const h = harness({
     warehouse_stock_opname_sessions: [session(11, { created_at: '2026-12-12' }), session(10, { status: 'reviewing' }), session(9, { created_at: '2026-12-09' }), session(20, { workspace_id: B, created_at: '2026-12-13' }), session(30, { status: 'completed', created_at: '2026-12-14' })],
     warehouse_stock_opname: [item(), item(2, { session_id: 9 }), item(3, { workspace_id: B, session_id: 11 })],
   });
   assert.equal((await h.opname.getActiveSOSession())?.id, 10);
-  assert.deepEqual(h.db.warehouse_stock_opname_sessions.map(r => r.id).sort(), [9, 10, 20, 30].sort());
+  assert.deepEqual(h.db.warehouse_stock_opname_sessions.map(r => r.id).sort(), [9, 10, 11, 20, 30].sort());
   assert.ok(h.db.warehouse_stock_opname.some(r => r.workspace_id === B && r.session_id === 11));
-  assert.ok(writes(h).every(c => c.filters.some(f => JSON.stringify(f) === JSON.stringify(['eq', 'workspace_id', W]))));
+  assert.deepEqual(writes(h), []);
+  assert.deepEqual(h.rpcCalls, []);
+});
+
+test('a reader cannot delete items arriving just after a zero count', async () => {
+  const h = harness(counting({ warehouse_stock_opname: [] }));
+  const from = h.client.from;
+  h.client.from = table => {
+    const query = from(table);
+    if (table === 'warehouse_stock_opname') {
+      const then = query.then.bind(query);
+      query.then = (resolve: (result: unknown) => void, reject: (error: unknown) => void) =>
+        then((result: { count?: number }) => {
+          if (result.count === 0) h.db.warehouse_stock_opname.push(item());
+          resolve(result);
+        }, reject);
+    }
+    return query;
+  };
+  assert.equal(await h.opname.getActiveSOSession(), null);
+  assert.equal((await h.opname.getActiveSOSession())?.id, 10);
+  assert.equal(h.db.warehouse_stock_opname.length, 1);
+  assert.deepEqual(writes(h), []);
 });
 
 test('session item reads are ordered and scoped to both session and workspace', async () => {
@@ -78,43 +100,36 @@ test('truncated session items cannot be offered for counting or approval', async
   assert.deepEqual(writes(h), []);
 });
 
-test('creation seeds blind counts from active products and workspace/entity/warehouse balances', async () => {
-  const h = harness({
-    warehouse_products: [product(1, { name: 'Zulu' }), product(2, { name: 'Alpha', category: 'bonus' }), product(3, { owner_workspace_id: B }), product(4, { is_active: false }), product(5, { entity: 'JHN' }), product(6, { warehouse: 'OTHER' })],
-    v_warehouse_stock_balance: [{ workspace_id: W, product_id: 1, entity: 'RLB', warehouse: 'BTN', current_stock: '12.5' }, { workspace_id: B, product_id: 1, entity: 'RLB', warehouse: 'BTN', current_stock: 999 }, { workspace_id: W, product_id: 1, entity: 'JHN', warehouse: 'BTN', current_stock: 999 }],
-  });
-  const result = await h.opname.createStockOpnameSession('RLB', 'BTN', 'Count', '2026-12-11');
-  assert.deepEqual(result, { success: true, data: { id: 1 } });
-  assert.equal(h.db.warehouse_stock_opname_sessions[0].created_by, 'actor');
-  assert.equal(h.db.warehouse_stock_opname_sessions[0].status, 'counting');
-  assert.deepEqual(h.db.warehouse_stock_opname.map(r => [r.warehouse_product_id, r.sebelum_so, r.sesudah_so, r.selisih, r.is_skipped]), [[2, 0, null, 0, false], [1, 12.5, null, 0, false]]);
-  assert.ok(h.db.warehouse_stock_opname.every(r => r.workspace_id === W && r.session_id === 1 && r.opname_label === 'Count'));
-  assert.deepEqual(h.notifications, []);
+test('creation sends authenticated scope and the unmodified session identity to one transaction', async () => {
+  const h = harness();
+  h.control.rpcData.warehouse_create_opname = 12;
+  assert.deepEqual(await h.opname.createStockOpnameSession('RLB', 'BTN', 'Count', '2026-12-11'),
+    { success: true, data: { id: 12 } });
+  assert.deepEqual(h.rpcCalls, [{ name: 'warehouse_create_opname', args: {
+    p_workspace_id: W, p_actor_id: 'actor', p_entity: 'RLB', p_warehouse: 'BTN',
+    p_label: 'Count', p_date: '2026-12-11',
+  } }]);
+  assert.deepEqual(h.calls, []);
 });
 
-test('creation rejects an existing populated active session without writing', async () => {
-  const h = harness(counting());
-  const result = await h.opname.createStockOpnameSession('RLB', 'BTN', 'Count', '2026-12-11');
-  assert.equal(result.success, false);
-  if (!result.success) assert.match(result.error, /Masih ada stock opname aktif/);
-  assert.deepEqual(writes(h), []);
-});
-
-for (const failure of ['no-products', 'products-read', 'balance-read', 'item-insert', 'legacy-unique']) {
-  test(`creation cleans up its new session on ${failure} and retains other workspace data`, async () => {
-    const h = harness({ warehouse_products: failure === 'no-products' ? [] : [product()], warehouse_stock_opname_sessions: [session(40, { workspace_id: B })], warehouse_stock_opname: [item(50, { workspace_id: B, session_id: 40 })] });
-    h.control.fail = (table, op) =>
-      (failure === 'products-read' && table === 'warehouse_products' && op === 'read') ||
-      (failure === 'balance-read' && table === 'v_warehouse_stock_balance' && op === 'read') ||
-      (failure === 'item-insert' && table === 'warehouse_stock_opname' && op === 'insert') ? 'Storage unavailable' :
-      failure === 'legacy-unique' && table === 'warehouse_stock_opname' && op === 'insert' ? 'duplicate key warehouse_stock_opname_warehouse_opname_date_opname_label' : null;
-    const result = await h.opname.createStockOpnameSession('RLB', 'BTN', 'Count', '2026-12-11');
-    assert.equal(result.success, false);
-    if (!result.success) assert.match(result.error, failure === 'no-products' ? /Belum ada produk aktif/ : failure === 'legacy-unique' ? /unique key lama/ : /Storage unavailable/);
-    assert.deepEqual(h.db.warehouse_stock_opname_sessions.map(r => r.id), [40]);
-    assert.deepEqual(h.db.warehouse_stock_opname.map(r => r.id), [50]);
+for (const response of [null, -1, 0, 1.5, '1', 'timeout']) {
+  test('uncertain creation never deletes or retries on ' + response, async () => {
+    const h = harness();
+    h.control.rpcData.warehouse_create_opname = response;
+    h.control.rpcThrows = response === 'timeout';
+    assert.equal((await h.opname.createStockOpnameSession('RLB', 'BTN', 'Count', '2026-12-11')).success, false);
+    assert.equal(h.rpcCalls.length, 1);
+    assert.deepEqual(h.calls, []);
   });
 }
+
+test('creation retains guidance for legacy uniqueness errors', async () => {
+  const h = harness();
+  h.control.rpcFailures.push({ code: '23505', message: 'duplicate key warehouse_stock_opname_warehouse_opname_date_opname_label' });
+  const result = await h.opname.createStockOpnameSession('RLB', 'BTN', 'Count', '2026-12-11');
+  assert.equal(result.success, false);
+  if (!result.success) assert.match(result.error, /unique key lama/);
+});
 
 test('saving sends null, zero, decimal and skipped counts to one workspace-scoped transaction', async () => {
   const h = harness(counting());
@@ -143,22 +158,14 @@ for (const invalid of [NaN, Infinity, -1]) {
   });
 }
 
-test('submit rejects foreign, missing, or non-counting sessions without writing', async () => {
-  for (const extra of [{ workspace_id: B }, { status: 'reviewing' }, { status: 'completed' }, { id: 11 }]) {
-    const h = harness(counting({ warehouse_stock_opname_sessions: [session(10, extra)] }));
-    assert.equal((await h.opname.submitSOForReview(10)).success, false);
-    assert.deepEqual(writes(h), []);
+test('submit only confirms an explicit scoped transaction result', async () => {
+  for (const response of [null, false, 1, true]) {
+    const h = harness(counting());
+    h.control.rpcData.warehouse_submit_opname = response;
+    assert.equal((await h.opname.submitSOForReview(10)).success, response === true);
+    assert.deepEqual(h.rpcCalls, [{ name: 'warehouse_submit_opname', args: { p_workspace_id: W, p_session_id: 10 } }]);
+    assert.deepEqual(h.calls, []);
   }
-});
-
-test('submit blocks incomplete counted items but permits skipped and foreign incomplete rows', async () => {
-  const h = harness(counting());
-  assert.equal((await h.opname.submitSOForReview(10)).success, false);
-  assert.deepEqual(writes(h), []);
-  h.db.warehouse_stock_opname[0].sesudah_so = 0;
-  h.db.warehouse_stock_opname.push(item(2, { is_skipped: true }), item(3, { workspace_id: B }), item(4, { session_id: 20 }));
-  assert.deepEqual(await h.opname.submitSOForReview(10), { success: true });
-  assert.equal(h.db.warehouse_stock_opname_sessions[0].status, 'reviewing');
 });
 
 test('review can return to counting, cancellation only changes counting sessions, and other scopes stay unchanged', async () => {
@@ -203,7 +210,7 @@ test('missing, invalid or uncertain RPC responses do not cause a second write', 
 for (const operation of ['save', 'submit', 'revert', 'approve', 'cancel'] as const) {
   test(`${operation} returns storage errors without reporting success`, async () => {
     const h = harness(reviewing({ warehouse_stock_opname_sessions: [session(10, { status: operation === 'approve' || operation === 'revert' ? 'reviewing' : 'counting' })], warehouse_stock_opname: [item(1, { sesudah_so: 7, selisih: -3 })] }));
-    if (operation === 'save' || operation === 'approve') h.control.rpcError = 'Storage unavailable';
+    if (operation === 'save' || operation === 'approve' || operation === 'submit') h.control.rpcError = 'Storage unavailable';
     else h.control.fail = (table, op) => table === 'warehouse_stock_opname_sessions' && op === 'update' ? 'Storage unavailable' : null;
     const result = operation === 'save' ? await h.opname.saveStockOpnameCounts(10, [{ id: 1, sesudah_so: 7, sebelum_so: 10 }]) : await mutations(h).find(([name]) => name === operation)![1]();
     assert.deepEqual(result, { success: false, error: 'Storage unavailable' });
@@ -232,6 +239,8 @@ test('all eight legacy actions preserve focused action results, queries, and per
   for (const [name, args, seed] of cases) {
     const legacy = harness(seed), focused = harness(seed);
     for (const h of [legacy,focused]) {
+      h.control.rpcData.warehouse_create_opname = 1;
+      h.control.rpcData.warehouse_submit_opname = true;
       h.control.rpcData.warehouse_save_opname_counts = 1;
       h.control.rpcData.warehouse_approve_opname = 1;
     }

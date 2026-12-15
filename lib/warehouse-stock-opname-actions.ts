@@ -3,7 +3,6 @@
 import { createServiceSupabase } from './supabase-server';
 import { requireWarehouseAccess, requireWarehousePermission } from './warehouse-access';
 import {
-  getCurrentUserId,
   getWarehouseMutationErrorMessage,
   isUniqueViolation,
   type WarehouseMutationResult,
@@ -43,27 +42,6 @@ async function getSOSessionItemCount(
   return count || 0;
 }
 
-async function deleteEmptySOSession(
-  svc: ReturnType<typeof createServiceSupabase>,
-  sessionId: number,
-  workspaceId: string,
-) {
-  const { error: deleteRowsErr } = await svc
-    .from('warehouse_stock_opname')
-    .delete()
-    .eq('workspace_id', workspaceId)
-    .eq('session_id', sessionId);
-  if (deleteRowsErr) throw deleteRowsErr;
-
-  const { error: deleteSessionErr } = await svc
-    .from('warehouse_stock_opname_sessions')
-    .delete()
-    .eq('workspace_id', workspaceId)
-    .eq('id', sessionId)
-    .in('status', ['counting', 'reviewing']);
-  if (deleteSessionErr) throw deleteSessionErr;
-}
-
 async function getLatestUsableActiveSOSession(
   svc: ReturnType<typeof createServiceSupabase>,
   workspaceId: string,
@@ -79,7 +57,7 @@ async function getLatestUsableActiveSOSession(
   for (const session of (sessions || [])) {
     const itemCount = await getSOSessionItemCount(svc, Number(session.id), workspaceId);
     if (itemCount > 0) return session;
-    await deleteEmptySOSession(svc, Number(session.id), workspaceId);
+    // Never delete legacy empty sessions or their items from a read.
   }
 
   return null;
@@ -91,85 +69,22 @@ export async function createStockOpnameSession(
   label: string,
   date: string,
 ) : Promise<WarehouseMutationResult<{ id: number }>> {
-  let sessionId: number | null = null;
-  let activeWorkspaceId: string | null = null;
   try {
-    const { workspaceId } = await requireWarehousePermission('wh:opname_manage', 'Stock Opname');
-    activeWorkspaceId = workspaceId;
-    const svc = createServiceSupabase();
-    const userId = await getCurrentUserId();
-
-    const existingSession = await getLatestUsableActiveSOSession(svc, workspaceId);
-    if (existingSession) {
-      throw new Error(`Masih ada stock opname aktif (${existingSession.opname_label} - ${existingSession.entity} ${existingSession.opname_date})`);
+    const { workspaceId, profile } = await requireWarehousePermission('wh:opname_manage', 'Stock Opname');
+    const { data: id, error } = await createServiceSupabase().rpc('warehouse_create_opname', {
+      p_workspace_id: workspaceId,
+      p_actor_id: profile.id,
+      p_entity: entity,
+      p_warehouse: warehouse,
+      p_label: label,
+      p_date: date,
+    });
+    if (error) throw error;
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new Error('Pembuatan sesi belum terkonfirmasi. Muat ulang sebelum mencoba lagi.');
     }
-
-    // Create session
-    const { data: session, error: sessErr } = await svc
-      .from('warehouse_stock_opname_sessions')
-      .insert({ workspace_id: workspaceId, entity, warehouse, opname_date: date, opname_label: label, created_by: userId })
-      .select('id')
-      .single();
-    if (sessErr) throw sessErr;
-    sessionId = Number(session.id);
-
-    // Get all active products for this entity + warehouse
-    const { data: products, error: prodErr } = await svc
-      .from('warehouse_products')
-      .select('id, name, category')
-      .eq('owner_workspace_id', workspaceId)
-      .eq('entity', entity)
-      .eq('warehouse', warehouse)
-      .eq('is_active', true)
-      .order('category')
-      .order('name');
-    if (prodErr) throw prodErr;
-    if (!products || products.length === 0) {
-      throw new Error(`Belum ada produk aktif untuk ${entity}-${warehouse}, jadi SO tidak bisa dibuat.`);
-    }
-
-    // Get current stock balances
-    const { data: balances, error: balErr } = await svc
-      .from('v_warehouse_stock_balance')
-      .select('product_id, current_stock')
-      .eq('workspace_id', workspaceId)
-      .eq('entity', entity)
-      .eq('warehouse', warehouse);
-    if (balErr) throw balErr;
-
-    const balMap: Record<number, number> = {};
-    (balances || []).forEach((b: any) => { balMap[b.product_id] = Number(b.current_stock) || 0; });
-
-    // Pre-populate opname rows (blind count — sesudah_so starts null)
-    const rows = (products || []).map(p => ({
-      workspace_id: workspaceId,
-      session_id: sessionId,
-      warehouse: warehouse,
-      opname_date: date,
-      opname_label: label,
-      product_name: p.name,
-      category: p.category,
-      warehouse_product_id: p.id,
-      sebelum_so: balMap[p.id] || 0,
-      sesudah_so: null,
-      selisih: 0,
-      is_skipped: false,
-    }));
-
-    const { error: insErr } = await svc.from('warehouse_stock_opname').insert(rows);
-    if (insErr) throw insErr;
-
-    return { success: true, data: { id: sessionId } };
+    return { success: true, data: { id } };
   } catch (error) {
-    if (sessionId != null) {
-      try {
-        const svc = createServiceSupabase();
-        if (activeWorkspaceId) {
-          await deleteEmptySOSession(svc, sessionId, activeWorkspaceId);
-        }
-      } catch {}
-    }
-
     const rawMessage = getWarehouseMutationErrorMessage(error, 'Gagal membuat sesi stock opname.');
     if (isUniqueViolation(error) && rawMessage.includes('warehouse_stock_opname_warehouse_opname_date_opname_label')) {
       return {
@@ -229,36 +144,12 @@ export async function submitSOForReview(sessionId: number): Promise<WarehouseMut
     const { workspaceId } = await requireWarehousePermission('wh:opname_manage', 'Stock Opname');
     const svc = createServiceSupabase();
 
-    const { data: session, error: sessionErr } = await svc
-      .from('warehouse_stock_opname_sessions')
-      .select('status')
-      .eq('id', sessionId)
-      .eq('workspace_id', workspaceId)
-      .maybeSingle();
-    if (sessionErr) throw sessionErr;
-    if (!session || session.status !== 'counting') {
-      throw new Error('Stock opname ini tidak sedang dalam fase hitung');
-    }
-
-    const { count: incompleteCount, error: incompleteErr } = await svc
-      .from('warehouse_stock_opname')
-      .select('id', { count: 'exact', head: true })
-      .eq('workspace_id', workspaceId)
-      .eq('session_id', sessionId)
-      .eq('is_skipped', false)
-      .is('sesudah_so', null);
-    if (incompleteErr) throw incompleteErr;
-    if ((incompleteCount || 0) > 0) {
-      throw new Error('Masih ada item yang belum diisi stok fisiknya.');
-    }
-
-    const { error } = await svc
-      .from('warehouse_stock_opname_sessions')
-      .update({ status: 'reviewing' })
-      .eq('id', sessionId)
-      .eq('workspace_id', workspaceId)
-      .eq('status', 'counting');
+    const { data, error } = await svc.rpc('warehouse_submit_opname', {
+      p_workspace_id: workspaceId,
+      p_session_id: sessionId,
+    });
     if (error) throw error;
+    if (data !== true) throw new Error('Pengajuan stock opname belum terkonfirmasi. Muat ulang sesi.');
 
     return { success: true };
   } catch (error) {
