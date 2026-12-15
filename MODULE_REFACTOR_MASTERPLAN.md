@@ -1,6 +1,6 @@
 # Masterplan teknis Roove BI
 
-**Pembaruan 15 Desember 2026 WIB** · main dan produksi [18e0811](https://github.com/tenthdragon/roove-bi/commit/18e081118ed3129400c95fe53628c7bd18dde574) · [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49458960845) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49458960786)
+**Pembaruan 15 Desember 2026 WIB** · main dan produksi [f9c5dff](https://github.com/tenthdragon/roove-bi/commit/f9c5dff079c9fde28642e614be2610c4f4177811) · [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49470643849) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49470643770)
 
 **Titik awal** — Sebelum tahap 1A, halaman Warehouse berisi 5.200 baris. Setelah [#117](https://github.com/tenthdragon/roove-bi/pull/117) dirilis di `8add6d7`, ukurannya menjadi 4.576 baris.
 
@@ -10,9 +10,9 @@
 
 ## Mulai di sini
 
-**Status** — Tahap 1A dan 1B dirilis. [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [Stock Opname](components/warehouse/StockOpnameTab.tsx) sudah dipisahkan. Pada rilis #120, halaman Warehouse berisi 4.115 baris dan warehouse-ledger-actions.ts 4.532 baris.
+**Status** — Tahap 1A dan 1B dirilis. [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [Stock Opname](components/warehouse/StockOpnameTab.tsx) sudah dipisahkan. Pada rilis [#125](https://github.com/tenthdragon/roove-bi/pull/125), halaman Warehouse berisi 4.091 baris dan warehouse-ledger-actions.ts 4.532 baris.
 
-**Berikutnya** — Review independen [#125](https://github.com/tenthdragon/roove-bi/pull/125) selesai. Periksa CI commit terakhir dan tunggu izin rilis. Verifikasi fisik gudang berjalan terpisah. Koreksi stok belum diizinkan.
+**Berikutnya** — Review independen dan CI untuk perbaikan P2 dan P3 di cabang `codex/warehouse-opname-session-races`. Verifikasi fisik gudang berjalan terpisah. Koreksi stok belum diizinkan.
 
 **Tujuan** — Lindungi stok dan nilai transaksi, percepat deteksi gangguan, dan mudahkan perubahan tanpa mengubah izin, isolasi workspace, hasil perhitungan atau perilaku pengguna.
 
@@ -52,20 +52,19 @@ Huruf A–E menunjukkan urutan pekerjaan lintas pilar. Nomor 1A–10 di bagian W
 
 ### Antrean terdekat
 
-1. **Tindak lanjut review 1B** — [Pemuatan sesi](components/warehouse/StockOpnamePanel.tsx) menunggu seluruh item dari workspace dan sesi yang sesuai. [Transaksi persetujuan](supabase/migrations/20261215043000_warehouse_opname_transactions.sql) memeriksa ulang hasil yang dilihat pengguna dan menyimpan Batch, Ledger serta status sesi sekaligus. Ikuti [pemeriksaan sebelum rilis](#pemeriksaan-sebelum-rilis-stock-opname) di bawah.
+1. **Tindak lanjut review 1B** — [#125](https://github.com/tenthdragon/roove-bi/pull/125) sudah dirilis. [Pemuatan sesi](components/warehouse/StockOpnamePanel.tsx) menunggu seluruh item. [Transaksi persetujuan](supabase/migrations/20261215043000_warehouse_opname_transactions.sql) memeriksa hasil yang ditinjau dan menyimpan Batch, Ledger serta status sesi sekaligus. Periksa [dua perbaikan lanjutan](#sesi-stock-opname-dan-pengajuan) secara terpisah.
 2. **Fase B, verifikasi fisik** — Tunggu hasil hitung gudang, cocokkan lot dan mutasi pada waktu hitung. Simulasikan dampak, siapkan cadangan dan minta persetujuan terpisah sebelum koreksi apa pun.
 3. **Tahap 2** — Lanjutkan pemisahan saldo dan WIP. Pertahankan kontrak aksi server.
 
-### Pemeriksaan sebelum rilis Stock Opname
+### Sesi Stock Opname dan pengajuan
 
 - Pada versi lama, Batch bisa berubah sebelum penulisan Ledger pertama gagal. [Pemeriksaan duplikasi](supabase/migrations/20261215043000_warehouse_opname_transactions.sql#L64-L68) hanya mendeteksi penyesuaian yang sudah tercatat di Ledger dengan penanda sesi. Simulasi hitung 10 menjadi 7 menghasilkan Batch 4 dan Ledger 7 saat perubahan Batch lama diterapkan lagi.
-- Sebelum aktivasi, pastikan tidak ada persetujuan yang masih diproses versi lama. Periksa ulang seluruh sesi berstatus `counting` dan `reviewing` secara baca saja. Jika ada, periksa riwayat kegagalan dan cocokkan mutasi Batch dengan Ledger. Tunda aktivasi bila masih ada risiko penyesuaian ganda. Jangan mengulang persetujuan atau mengubah stok sebagai bagian dari pemeriksaan.
-- Setelah ada izin rilis, periksa riwayat migrasi dan jalankan hanya `20261215043000_warehouse_opname_transactions.sql` sebelum mengaktifkan aplikasi baru. Muat ulang tab lama. Jika draf lama menyimpan selisih yang tidak cocok dengan hitungan, tinjau dan simpan ulang dari fase hitung.
+- Saat aktivasi #125 tidak ada sesi aktif. Jangan mengulang penyesuaian lama yang meragukan. Pastikan rincian Batch dan Ledger sesuai terlebih dahulu. Tab lama harus dimuat ulang. Migrasi `20261215043000_warehouse_opname_transactions.sql` sudah diterapkan dengan versi `20261215053229`. Jangan jalankan ulang.
 
-**Tindak lanjut terpisah dari #125** — Dua risiko lama perlu tes konkurensi dengan data sintetis.
+**Tindak lanjut terpisah dari #125** — [Perubahan 30d6855](https://github.com/tenthdragon/roove-bi/commit/30d685540f64171f808270d4b2ff49fbf5d4e046) diuji dengan data sintetis.
 
-1. **P2** · [Pembersihan sesi kosong](lib/warehouse-stock-opname-actions.ts#L43-L82) dapat menghapus item yang baru masuk setelah pemeriksaan jumlah. Pisahkan pembersihan dari pembacaan dan periksa ulang dalam transaksi yang mengunci sesi.
-2. **P3** · [Pengajuan untuk ditinjau](lib/warehouse-stock-opname-actions.ts#L243-L263) memeriksa kelengkapan dan mengubah status dalam dua permintaan. Satukan kedua langkah agar draf bersamaan tidak bisa membuat sesi belum lengkap masuk peninjauan. Persetujuan di #125 sudah menolak hitungan belum lengkap.
+1. **P2** · [Pembacaan sesi](lib/warehouse-stock-opname-actions.ts#L45-L63) melewati sesi kosong tanpa menghapus data. Saat pembuatan gagal, [fungsi pembersihan](supabase/migrations/20261215052615_warehouse_opname_session_transitions.sql) mengunci sesi milik pembuat dan memeriksa ulang bahwa sesi hitung tetap kosong. Sesi kosong lama tidak dibersihkan otomatis dan bisa menghalangi penggunaan ulang label identik.
+2. **P3** · [Pengajuan](lib/warehouse-stock-opname-actions.ts#L207-L227) memeriksa kelengkapan dan mengubah status dalam transaksi yang mengunci sesi yang sama dengan penyimpanan draf. Hanya satu pengajuan bersamaan yang dapat berhasil.
 
 ### Audit stok baca saja · 15 Desember 2026 WIB
 
@@ -207,7 +206,8 @@ Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singka
 | 15 Des 2026 | B · Antrean RTS | [#123](https://github.com/tenthdragon/roove-bi/pull/123) · Aksi Ledger 4.692 → 4.532 baris. Halaman 4.586 → 4.572 baris. 175 tes Warehouse dan 28 tes integritas lulus. [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49447461492) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49447461356) | Dirilis di [`886b480`](https://github.com/tenthdragon/roove-bi/commit/886b4808c41af583be12f5bb1bcd1dc4e0136b02). Pending 21 → 53, unit 54 → 84, selesai 979 → 3.375. | Pantau pencarian dan pemindahan urutan saat sinkronisasi. |
 | 15 Des 2026 | B · Dispose | [#124](https://github.com/tenthdragon/roove-bi/pull/124) · Aksi mutasi 386 → 414 baris. Halaman 4.572 → 4.591 baris. Setelah perbaikan duplikasi, gabungan lulus 180 tes Warehouse dan 34 tes integritas. [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49448508843) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49448508876) | Dirilis di [`8f1d9d4`](https://github.com/tenthdragon/roove-bi/commit/8f1d9d41f0f53fcf94f39b686ff04ffb09b6292b). Pemilihan batch diverifikasi tanpa transaksi nyata. | Audit 65 batch yang berbeda. |
 | 15 Des 2026 | C · 1B | [#120](https://github.com/tenthdragon/roove-bi/pull/120) · Halaman Warehouse 4.591 → 4.115 baris. Semua 34 tes tab lulus pada main 8f1d9d4 dan hasil refaktor. Regresi saat beberapa input berubah sebelum render berikutnya sudah diperbaiki. Lulus 194 tes Warehouse, pemeriksaan tipe aplikasi dan tes tab, lint (170 peringatan) dan build lokal. Review independen lulus 66 tes simulasi. | Dirilis 15 Desember 11.05 WIB pada 18e0811, build v7P2hpKOU4PIH68xntitn, tanpa migrasi atau koreksi stok. | Verifikasi baca saja sebelum dan sesudah rilis konsisten untuk 41 sesi, 305 item berselisih, 77 baris rincian RLB November. Tindak lanjuti dua risiko lama secara terpisah. |
-| 15 Des 2026 | B · Integritas Stock Opname | [41db157](https://github.com/tenthdragon/roove-bi/commit/41db1572f625d34f700cbc5013793107044f79d1) dan [8bff59b](https://github.com/tenthdragon/roove-bi/commit/8bff59be05d8ec9601f6380d883f275e5e3ad019) · Lima skenario pemuatan dan dua kegagalan tulis yang semula gagal kini lulus. Lulus 194 tes Warehouse dan 57 tes integritas dengan data sintetis, termasuk 23 tes Stock Opname. Pemeriksaan tipe aplikasi dan tes, lint (170 peringatan) dan build lokal lulus. | Cabang fitur, belum masuk main atau produksi. Migrasi `20261215043000_warehouse_opname_transactions.sql` hanya diuji di Docker. Tidak ada koreksi stok. | [Review #125](https://github.com/tenthdragon/roove-bi/pull/125) pada `778ce0b` lulus 85 tes aplikasi dan 23 tes integritas Stock Opname. [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49464307681) dan [integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49464307621) lulus. Pemeriksaan baca saja 15 Desember 12.16 WIB menemukan nol sesi hitung dan nol sesi peninjauan aktif. Periksa ulang menjelang aktivasi. |
+| 15 Des 2026 | B · Integritas Stock Opname | [41db157](https://github.com/tenthdragon/roove-bi/commit/41db1572f625d34f700cbc5013793107044f79d1) dan [8bff59b](https://github.com/tenthdragon/roove-bi/commit/8bff59be05d8ec9601f6380d883f275e5e3ad019) · Lima skenario pemuatan dan dua kegagalan tulis yang semula gagal kini lulus. Lulus 194 tes Warehouse dan 57 tes integritas dengan data sintetis, termasuk 23 tes Stock Opname. Pemeriksaan tipe aplikasi dan tes, lint (170 peringatan) dan build lokal lulus. | [#125](https://github.com/tenthdragon/roove-bi/pull/125) dirilis 15 Desember 12.32 WIB pada f9c5dff, build `PGTq43vwKXiGJcR5InHZ8`. Migrasi tercatat sebagai `20261215053229`. Kedua definisi fungsi, hak eksekusi dan pendaftaran API diverifikasi. | Review independen lulus 85 tes aplikasi dan 23 tes integritas. Sebelum dan setelah rilis tercatat 41 riwayat di layar, 305 item berselisih dan 333 penyesuaian di Ledger. Verifikasi 77 rincian RLB November berhasil. Tidak ada koreksi stok. |
+| 15 Des 2026 | B · Sesi P2/P3 | `30d6855` · Dua tes yang mereproduksi penghapusan saat pembacaan kini lulus. Lulus 194 tes Warehouse dan 61 tes integritas termasuk 27 skenario Stock Opname. Pemeriksaan tipe aplikasi dan tes, lint (170 peringatan) dan build lokal lulus. | Cabang fitur, belum masuk main atau produksi. Migrasi `20261215052615_warehouse_opname_session_transitions.sql` hanya diuji di Docker. | Review dan CI. Setelah izin terpisah, periksa sesi aktif serta riwayat migrasi, lalu terapkan hanya migrasi P2/P3 sebelum aplikasi. |
 
 Migrasi `20261215020809_warehouse_rts_queue_page.sql` tercatat sebagai `20261215023641`. Tiga halaman menampilkan 25, 25 dan 3 retur unik. ID dan urutan cocok dengan database. Pencarian retur lama berhasil. Bila sinkronisasi mengubah urutan, pilih ulang Pending.
 
