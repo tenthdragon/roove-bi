@@ -136,7 +136,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const client = {
     from,
     async rpc(name: string, args: Row) {
-      assert.ok(['ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
+      assert.ok(['warehouse_complete_rts', 'warehouse_refresh_rts_queue', 'ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
       rpcCalls.push({ name, args });
       if (control.rpcFailures.length) return { data: null, error: control.rpcFailures.shift() };
       if (control.rpcThrows) throw new Error('RPC transport failed');

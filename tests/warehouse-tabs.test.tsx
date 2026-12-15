@@ -69,9 +69,17 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     '@/lib/warehouse-stock-opname-actions': {},
     '@/lib/warehouse-stock-movement-actions': {},
     '@/lib/warehouse-ledger-actions': {
+      getWarehouseRTSVerifications: async () => [{ id: 8, status: 'pending', order_id: 'RTS-8',
+        expected_total_qty: 2, items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] }],
+      getWarehouseRTSReturnTargets: async () => [],
+      completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
+        requests.push({ action: 'completeRTS', id, payload });
+        return { success: true };
+      },
       getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
     },
     '@/lib/warehouse-stock-read-actions': {
+      getBatches: async () => [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }],
       getWarehouseStockCheck: options.check ?? (async () => null),
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
       getDailyMovementSummary: async () => [],
@@ -135,6 +143,20 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
   };
 }
+
+test('RTS submits the reviewed expected quantity separately from the actual return', async t => {
+  const page = await mount(t);
+  await page.click('Verifikasi RTS');
+  const header = page.renderer.root.findAllByType('button').find((b: unknown) => text(b).includes('RTS-8'));
+  assert.ok(header);
+  await act(async () => header.props.onClick());
+  await page.change('number', '1');
+  await page.click('Selesaikan Verifikasi RTS');
+  const [request] = page.requests.filter(r => r.action === 'completeRTS');
+  assert.equal(request.id, 8);
+  const [item] = request.payload.items;
+  assert.deepEqual([item.itemId, item.expectedQty, item.restockQty, item.targetBatchId], [9, 2, 1, 4]);
+});
 
 test('Ledger retains movement rows, formatted reversal notes, actor fallback and signed quantities', async t => {
   const page = await mount(t);
