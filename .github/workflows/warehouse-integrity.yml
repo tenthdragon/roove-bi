@@ -1,0 +1,22 @@
+name: Warehouse integrity
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: docker pull postgres:17
+      - run: docker pull public.ecr.aws/supabase/postgrest:v14.3
+      - name: Check concurrent decisions, rollback, retries and workspace boundaries
+        run: node --import tsx --test --test-concurrency=1 tests/warehouse-integrity/*.test.ts

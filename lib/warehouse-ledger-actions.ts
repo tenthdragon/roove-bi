@@ -10,9 +10,9 @@ import {
   recordDispose as recordDisposeAction,
   createBatch as createBatchAction,
 } from './warehouse-stock-movement-actions';
-import { recordStockInInternal } from './warehouse-stock-movement-internal';
 import {
   getCurrentUserName,
+  formatNotification,
   notifyDirekturs,
   notifyDirektursWithMarkup,
 } from './warehouse-notifications';
@@ -205,7 +205,6 @@ interface ScalevOrderWarehouseAssessment {
 }
 
 type WarehouseRtsVerificationScope = 'pre_go_live' | 'post_go_live';
-type WarehouseRtsVerificationStatus = 'pending' | 'completed' | 'cancelled';
 type WarehouseRtsReturnMode = 'same_product' | 'decompose';
 
 interface WarehouseRtsVerificationQueueItem {
@@ -1354,72 +1353,6 @@ function buildWarehouseRtsVerificationQueueItems(
     .filter((item) => item.expected_qty > QUANTITY_EPSILON);
 }
 
-async function syncWarehouseRtsVerificationItems(
-  svc: ReturnType<typeof createServiceSupabase>,
-  workspaceId: string,
-  verificationId: number,
-  items: WarehouseRtsVerificationQueueItem[],
-) {
-  const { data: existingRows, error: existingErr } = await svc
-    .from('warehouse_rts_verification_items')
-    .select('id, warehouse_product_id')
-    .eq('workspace_id', workspaceId)
-    .eq('verification_id', verificationId);
-  if (existingErr) throw existingErr;
-
-  const existingByProductId = new Map<number, any>();
-  for (const row of existingRows || []) {
-    existingByProductId.set(Number(row.warehouse_product_id), row);
-  }
-
-  const seenProductIds = new Set<number>();
-  const now = new Date().toISOString();
-
-  for (const item of items) {
-    seenProductIds.add(Number(item.warehouse_product_id));
-    const existing = existingByProductId.get(Number(item.warehouse_product_id));
-
-    const payload: Record<string, any> = {
-      workspace_id: workspaceId,
-      verification_id: verificationId,
-      warehouse_product_id: Number(item.warehouse_product_id),
-      scalev_product_summary: item.scalev_product_summary || null,
-      expected_qty: Number(item.expected_qty || 0),
-      updated_at: now,
-    };
-
-    if (existing) {
-      const { error: updateErr } = await svc
-        .from('warehouse_rts_verification_items')
-        .update(payload)
-        .eq('id', Number(existing.id))
-        .eq('workspace_id', workspaceId);
-      if (updateErr) throw updateErr;
-    } else {
-      const { error: insertErr } = await svc
-        .from('warehouse_rts_verification_items')
-        .insert({
-          ...payload,
-          created_at: now,
-        });
-      if (insertErr) throw insertErr;
-    }
-  }
-
-  const staleIds = (existingRows || [])
-    .filter((row: any) => !seenProductIds.has(Number(row.warehouse_product_id)))
-    .map((row: any) => Number(row.id))
-    .filter(Boolean);
-  if (staleIds.length > 0) {
-    const { error: deleteErr } = await svc
-      .from('warehouse_rts_verification_items')
-      .delete()
-      .eq('workspace_id', workspaceId)
-      .in('id', staleIds);
-    if (deleteErr) throw deleteErr;
-  }
-}
-
 async function cancelPendingWarehouseRtsVerification(
   svc: ReturnType<typeof createServiceSupabase>,
   workspaceId: string,
@@ -1450,73 +1383,26 @@ async function upsertPendingWarehouseRtsVerification(
     scope: WarehouseRtsVerificationScope;
     expectedTotalQty: number;
     notes?: string | null;
+    items: WarehouseRtsVerificationQueueItem[];
   },
-) {
-  const now = new Date().toISOString();
-  const { assessment, scope } = input;
-  const { data: existing, error: existingErr } = await svc
-    .from('warehouse_rts_verifications')
-    .select('id, status')
-    .eq('workspace_id', workspaceId)
-    .eq('scalev_order_id', assessment.order.id)
-    .maybeSingle();
-  if (existingErr) throw existingErr;
-
-  if (existing?.status === 'completed') {
-    return {
-      verificationId: Number(existing.id),
-      existingCompleted: true,
-    };
-  }
-
-  const payload = {
-    workspace_id: workspaceId,
-    scalev_order_id: assessment.order.id,
-    order_id: assessment.order.order_id,
-    business_code: assessment.order.business_code || null,
-    order_status: assessment.order.status || null,
-    scope,
-    status: 'pending' as WarehouseRtsVerificationStatus,
-    expected_total_qty: Number(input.expectedTotalQty || 0),
-    notes: input.notes?.trim() || null,
-    triggered_at: now,
-    updated_at: now,
-  };
-
-  if (existing?.id) {
-    const { data: refreshed, error: updateErr } = await svc
-      .from('warehouse_rts_verifications')
-      .update({
-        ...payload,
-        completed_at: null,
-        reviewed_by: null,
-      })
-      .eq('id', Number(existing.id))
-      .eq('workspace_id', workspaceId)
-      .select('id')
-      .single();
-    if (updateErr) throw updateErr;
-    return {
-      verificationId: Number(refreshed.id),
-      existingCompleted: false,
-      existingId: Number(existing.id),
-    };
-  }
-
-  const { data: created, error: insertErr } = await svc
-    .from('warehouse_rts_verifications')
-    .insert({
-      ...payload,
-      created_at: now,
-    })
-    .select('id')
-    .single();
-  if (insertErr) throw insertErr;
-  return {
-    verificationId: Number(created.id),
-    existingCompleted: false,
-    existingId: null,
-  };
+): Promise<{ verificationId: number; existingCompleted: boolean; existingId?: number | null }> {
+  const { order } = input.assessment;
+  const { data, error } = await svc.rpc('warehouse_refresh_rts_queue', {
+    p_workspace_id: workspaceId,
+    p_order_key: order.id,
+    p_header: {
+      order_id: order.order_id,
+      business_code: order.business_code || null,
+      order_status: order.status || null,
+      scope: input.scope,
+      expected_total_qty: Number(input.expectedTotalQty || 0),
+      notes: input.notes?.trim() || null,
+    },
+    p_items: input.items,
+  });
+  if (error) throw error;
+  if (!data?.verificationId) throw new Error('Antrean verifikasi RTS tidak tersedia.');
+  return data;
 }
 
 async function queueWarehouseRtsVerification(
@@ -1530,10 +1416,10 @@ async function queueWarehouseRtsVerification(
     const header = await upsertPendingWarehouseRtsVerification(svc, workspaceId, {
       assessment,
       scope,
+      items: [],
       expectedTotalQty: assessment.productLines.reduce((sum, line) => sum + Number(line.quantity || 0), 0),
       notes: issueSummary.problem_detail,
     });
-    await syncWarehouseRtsVerificationItems(svc, workspaceId, header.verificationId, []);
 
     if (header.existingCompleted) {
       return {
@@ -1562,10 +1448,10 @@ async function queueWarehouseRtsVerification(
     const header = await upsertPendingWarehouseRtsVerification(svc, workspaceId, {
       assessment,
       scope,
+      items: [],
       expectedTotalQty: assessment.productLines.reduce((sum, line) => sum + Number(line.quantity || 0), 0),
       notes: issueSummary.problem_detail,
     });
-    await syncWarehouseRtsVerificationItems(svc, workspaceId, header.verificationId, []);
 
     if (header.existingCompleted) {
       return {
@@ -1593,6 +1479,7 @@ async function queueWarehouseRtsVerification(
   const header = await upsertPendingWarehouseRtsVerification(svc, workspaceId, {
     assessment,
     scope,
+    items,
     expectedTotalQty,
     notes: assessment.unmappedProducts.length > 0 ? issueSummary.problem_detail : null,
   });
@@ -1607,7 +1494,6 @@ async function queueWarehouseRtsVerification(
     };
   }
   const verificationId = header.verificationId;
-  await syncWarehouseRtsVerificationItems(svc, workspaceId, verificationId, items);
 
   const action = assessment.unmappedProducts.length > 0
     ? 'rts_verification_partial'
@@ -3779,7 +3665,7 @@ export async function completeWarehouseRTSVerification(
     const { workspaceId } = await requireWarehousePermission('wh:stock_masuk', 'Verifikasi RTS');
     const svc = createServiceSupabase();
     const userId = await getCurrentUserId();
-    const now = new Date().toISOString();
+    if (!userId) throw new Error('Pengguna tidak ditemukan.');
 
     const { data: verification, error: verificationErr } = await svc
       .from('warehouse_rts_verifications')
@@ -3860,7 +3746,9 @@ export async function completeWarehouseRTSVerification(
     const verificationNotes = payload.notes?.trim() || null;
     const plans = [];
     for (const item of verificationItems) {
-      const receipts: Parameters<typeof recordStockInInternal>[] = [];
+      const receipts: Array<{
+        productId: number; batchId: number; batchCode: string | null; quantity: number; notes: string;
+      }> = [];
       const sourceProduct = item.warehouse_products as any;
       if (!sourceProduct) throw new Error('Produk sumber RTS tidak ditemukan.');
 
@@ -3876,7 +3764,6 @@ export async function completeWarehouseRTSVerification(
       const persistedAllocations: WarehouseRtsAllocationSnapshot[] = [];
       let restockQty = 0;
       let targetBatchCodeSnapshot: string | null = null;
-      let targetBatchId: number | null = null;
 
       if (mode === 'same_product') {
         restockQty = Number(submitted.restockQty ?? 0);
@@ -3894,20 +3781,17 @@ export async function completeWarehouseRTSVerification(
         if (restockQty > QUANTITY_EPSILON && submitted.targetBatchId) {
           const batch = await getBatchOrThrow(svc, Number(submitted.targetBatchId), Number(item.warehouse_product_id));
           targetBatchCodeSnapshot = batch.batch_code || null;
-          targetBatchId = Number(submitted.targetBatchId);
-          receipts.push([
-            workspaceId,
-            Number(item.warehouse_product_id),
-            Number(submitted.targetBatchId),
-            restockQty,
-            'rts',
-            String(verification.order_id),
-            [
+          receipts.push({
+            productId: Number(item.warehouse_product_id),
+            batchId: Number(submitted.targetBatchId),
+            batchCode: targetBatchCodeSnapshot,
+            quantity: restockQty,
+            notes: [
               `RTS verified untuk order ${verification.order_id}`,
               verification.business_code ? `business ${verification.business_code}` : null,
               submitted.notes?.trim() || null,
             ].filter(Boolean).join(' • '),
-          ]);
+          });
 
           persistedAllocations.push({
             warehouse_product_id: Number(item.warehouse_product_id),
@@ -3946,20 +3830,18 @@ export async function completeWarehouseRTSVerification(
           }
 
           const batch = await getBatchOrThrow(svc, Number(allocation.targetBatchId), Number(allocation.targetProductId));
-          receipts.push([
-            workspaceId,
-            Number(allocation.targetProductId),
-            Number(allocation.targetBatchId),
+          receipts.push({
+            productId: Number(allocation.targetProductId),
+            batchId: Number(allocation.targetBatchId),
+            batchCode: batch.batch_code || null,
             quantity,
-            'rts',
-            String(verification.order_id),
-            [
+            notes: [
               `RTS decomposed untuk order ${verification.order_id}`,
               verification.business_code ? `business ${verification.business_code}` : null,
               `source ${sourceProduct.name || item.warehouse_product_id}`,
               allocation.notes?.trim() || submitted.notes?.trim() || null,
             ].filter(Boolean).join(' • '),
-          ]);
+          });
 
           persistedAllocations.push({
             warehouse_product_id: Number(allocation.targetProductId),
@@ -3978,7 +3860,6 @@ export async function completeWarehouseRTSVerification(
         }
       }
 
-      const damagedQty = expectedQty - restockQty;
       const storedNotes = buildWarehouseRtsItemStoredNotes({
         userNotes: submitted.notes?.trim() || null,
         mode,
@@ -3987,41 +3868,35 @@ export async function completeWarehouseRTSVerification(
 
       plans.push({
         itemId: Number(item.id),
+        productId: Number(item.warehouse_product_id),
+        expectedQty,
+        mode,
         receipts,
-        update: {
-          restock_qty: restockQty,
-          damaged_qty: damagedQty < QUANTITY_EPSILON ? 0 : damagedQty,
-          target_batch_id: targetBatchId,
-          target_batch_code_snapshot: targetBatchCodeSnapshot,
-          notes: storedNotes,
-          updated_at: now,
-        },
+        notes: storedNotes,
       });
     }
 
-    for (const plan of plans) {
-      for (const receipt of plan.receipts) await recordStockInInternal(...receipt);
-      const { error: itemUpdateErr } = await svc
-        .from('warehouse_rts_verification_items')
-        .update(plan.update)
-        .eq('id', plan.itemId)
-        .eq('workspace_id', workspaceId);
-      if (itemUpdateErr) throw itemUpdateErr;
+    const { data, error } = await svc.rpc('warehouse_complete_rts', {
+      p_workspace_id: workspaceId,
+      p_verification_id: verificationId,
+      p_actor_id: userId,
+      p_order_id: String(verification.order_id),
+      p_notes: verificationNotes,
+      p_plans: plans,
+    });
+    if (error) throw error;
+    if (data?.verificationId !== verificationId || !Array.isArray(data.receipts)) {
+      throw new Error('Hasil verifikasi RTS tidak tersedia.');
     }
 
-    const { error: headerUpdateErr } = await svc
-      .from('warehouse_rts_verifications')
-      .update({
-        status: 'completed',
-        notes: verificationNotes,
-        reviewed_by: userId,
-        completed_at: now,
-        updated_at: now,
-        order_status: verification.order_status || null,
-      })
-      .eq('id', verificationId)
-      .eq('workspace_id', workspaceId);
-    if (headerUpdateErr) throw headerUpdateErr;
+    // Notify only for receipts that the database has committed.
+    if (data.receipts.length) {
+      const userName = await getCurrentUserName();
+      for (const receipt of data.receipts) {
+        void notifyDirekturs(workspaceId, formatNotification('Stock Masuk', receipt.name,
+          receipt.quantity, `${receipt.warehouse} - ${receipt.entity}`, userName));
+      }
+    }
 
     return {
       success: true,

@@ -308,7 +308,7 @@ test('PPIC rejects missing access, foreign orders and foreign products before re
 });
 
 for (const mode of ['same_product', 'decompose'] as const) {
-  test(`RTS verification requires stock-in access and records one internal receipt for ${mode}`, async () => {
+  test(`RTS verification requires stock-in access and submits one transactional receipt for ${mode}`, async () => {
     const targetId = mode === 'decompose' ? 2 : 1;
     const h = harness(stock({
       warehouse_products: [product(), product(2)],
@@ -321,15 +321,21 @@ for (const mode of ['same_product', 'decompose'] as const) {
     assert.equal((await h.actions.completeWarehouseRTSVerification(5, payload)).success, false);
     assert.deepEqual(h.permissions, ['warehouse', 'wh:stock_masuk']);
     assert.deepEqual(writes(h), []);
+    assert.deepEqual(h.rpcCalls, []);
     h.control.denyPermission = false;
+    h.control.rpcData.warehouse_complete_rts = { verificationId: 5, receipts: [] };
     assert.deepEqual(await h.actions.completeWarehouseRTSVerification(5, payload), { success: true, data: { verificationId: 5 } });
-    assert.equal(h.db.warehouse_stock_ledger.length, 3);
-    const row = h.db.warehouse_stock_ledger[2];
-    assert.deepEqual([row.workspace_id, row.quantity, row.reference_type, row.reference_id], [W, 2, 'rts', '123']);
-    assert.deepEqual([row.warehouse_product_id, row.batch_id], [targetId, targetId]);
-    assert.deepEqual(h.db.warehouse_batches.map(b => b.current_qty), mode === 'decompose' ? [10, 12] : [12, 10]);
-    assert.equal(h.db.warehouse_rts_verifications[0].status, 'completed');
-    assert.equal(h.db.warehouse_rts_verifications[0].notes, 'approved');
+    assert.deepEqual(writes(h), []);
+    assert.equal(h.rpcCalls.length, 1);
+    const [{ name, args }] = h.rpcCalls;
+    assert.equal(name, 'warehouse_complete_rts');
+    assert.deepEqual([args.p_workspace_id, args.p_verification_id, args.p_actor_id, args.p_order_id, args.p_notes],
+      [W, 5, 'actor', '123', 'approved']);
+    const [plan] = args.p_plans;
+    assert.deepEqual([plan.itemId, plan.mode, plan.expectedQty, plan.receipts.length], [9, mode, 2, 1]);
+    const [receipt] = plan.receipts;
+    assert.deepEqual([receipt.productId, receipt.batchId, receipt.quantity], [targetId, targetId, 2]);
+    assert.match(plan.notes, /RTS_META/);
   });
 }
 
