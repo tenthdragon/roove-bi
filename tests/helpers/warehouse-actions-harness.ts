@@ -144,7 +144,6 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
     },
   };
   const mocks: Record<string, unknown> = {
-    'server-only': {},
     './supabase-server': { createServiceSupabase: () => client, createServerSupabase: async () => ({ auth: { getUser: async () => ({ data: { user: { id: control.userId } } }) } }) },
     './dashboard-access': {
       requireAnyDashboardTabAccess: async (tabs: string[]) => {

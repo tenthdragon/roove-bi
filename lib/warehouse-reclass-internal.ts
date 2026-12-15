@@ -1,5 +1,4 @@
 // Trusted server callers only. Telegram callbacks enter through the verified webhook.
-import 'server-only';
 import { createServiceSupabase } from './supabase-server';
 import { notifyDirekturs } from './warehouse-notifications';
 
