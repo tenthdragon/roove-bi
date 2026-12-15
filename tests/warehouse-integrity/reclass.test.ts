@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OTHER_WORKSPACE, WORKSPACE } from '../helpers/warehouse-actions-harness';
-import { WEB, TELEGRAM, installMigration, startDatabase, failWrite, fixture, overlap, sql, state } from './database';
+import { WEB, TELEGRAM, installMigration, startDatabase, failWrite, fixture, duringBatchReceipt, overlap, sql, state } from './database';
 
-startDatabase(() => installMigration('20261215002501_warehouse_apply_reclassification.sql', 'warehouse_apply_reclassification(uuid,bigint,uuid)'));
+startDatabase(() => {
+  const signature = 'warehouse_apply_reclassification(uuid,bigint,uuid)';
+  installMigration('20261215002501_warehouse_apply_reclassification.sql', signature);
+  installMigration('20261215122404_warehouse_reclass_batch_guards.sql', signature);
+});
 
 function setup() {
   const h = fixture();
@@ -141,3 +145,127 @@ test('new target lot defaults missing cost to zero and preserves an existing pos
   await actions.approveStockReclassRequest(8);
   assert.equal(sql('SELECT cost_per_unit FROM warehouse_batches WHERE id=2'), '25');
 });
+
+function approvalSnapshot() {
+  return sql(`SELECT json_build_array(
+    (SELECT json_agg(b ORDER BY id) FROM warehouse_batches b),
+    (SELECT json_agg(l ORDER BY id) FROM warehouse_stock_ledger l),
+    (SELECT json_agg(r ORDER BY id) FROM warehouse_stock_reclass_requests r))`);
+}
+
+for (const actor of [WEB, TELEGRAM]) {
+  const channel = actor === WEB ? 'web' : 'Telegram';
+  for (const [label, arrange, error] of [
+    ['inactive selected source', 'UPDATE warehouse_batches SET is_active=false WHERE id=1', /batch sumber.*nonaktif/i],
+    ['inactive destination', 'UPDATE warehouse_batches SET is_active=false WHERE id=2', /batch tujuan.*nonaktif/i],
+    ['different expiry dates', `UPDATE warehouse_batches SET expired_date='2028-02-01' WHERE id=1;
+      UPDATE warehouse_batches SET current_qty=6, expired_date='2027-01-01' WHERE id=2`, /kedaluwarsa/i],
+  ] as const) {
+    test(channel + ' rejects ' + label + ' without changing stock or request', async () => {
+      const { actions } = setup();
+      sql(arrange);
+      const before = approvalSnapshot();
+      await assert.rejects(actor === WEB ? actions.approveStockReclassRequest(7)
+        : actions.approveStockReclassRequestViaTelegram(WORKSPACE, 7, 'chat'), error);
+      assert.equal(approvalSnapshot(), before);
+    });
+  }
+}
+
+test('FIFO rolls back the earlier pair if a later target conflicts', async () => {
+  const { actions } = setup();
+  sql(`UPDATE warehouse_stock_reclass_requests SET source_batch_id=NULL;
+    UPDATE warehouse_batches SET current_qty=9, expired_date='2028-02-01' WHERE id=1;
+    UPDATE warehouse_batches SET expired_date='2027-01-01' WHERE id=2;
+    INSERT INTO warehouse_batches(id,warehouse_product_id,workspace_id,current_qty,batch_code,expired_date)
+      VALUES (4,1,:'a',1,'EARLY','2026-12-31');
+    SELECT setval('warehouse_batches_id_seq',4);`);
+  const before = approvalSnapshot();
+  await assert.rejects(actions.approveStockReclassRequest(7), /kedaluwarsa/i);
+  assert.equal(approvalSnapshot(), before);
+});
+
+test('FIFO cannot use ledger-only fallback to bypass inactive positive stock', async () => {
+  const { actions } = setup();
+  sql(`UPDATE warehouse_stock_reclass_requests SET source_batch_id=NULL;
+    UPDATE warehouse_batches SET is_active=false WHERE id=1`);
+  const before = approvalSnapshot();
+  await assert.rejects(actions.approveStockReclassRequest(7), /nonaktif/i);
+  assert.equal(approvalSnapshot(), before);
+});
+
+for (const [source, target] of [['NULL', "'2027-02-01'"], ["'2027-02-01'", 'NULL'], ["'2027-02-01'", "'2027-02-01'"]]) {
+  test('compatible expiry dates preserve known date ' + source + ' to ' + target, async () => {
+    const { actions } = setup();
+    sql(`UPDATE warehouse_batches SET expired_date=${source} WHERE id=1;
+      UPDATE warehouse_batches SET expired_date=${target} WHERE id=2`);
+    await actions.approveStockReclassRequest(7);
+    assert.deepEqual(state(), expected(WEB));
+    assert.equal(sql('SELECT expired_date FROM warehouse_batches WHERE id=2'), '2027-02-01');
+  });
+}
+
+test('FIFO skips inactive lots when active stock covers the request', async () => {
+  const { actions } = setup();
+  sql(`UPDATE warehouse_stock_reclass_requests SET source_batch_id=NULL;
+    UPDATE warehouse_batches SET current_qty=7, is_active=false, expired_date='2027-01-01' WHERE id=1;
+    INSERT INTO warehouse_batches(id,warehouse_product_id,workspace_id,current_qty,batch_code,expired_date)
+      VALUES (4,1,:'a',3,'ACTIVE','2027-02-01');
+    SELECT setval('warehouse_batches_id_seq',4);`);
+  await actions.approveStockReclassRequest(7);
+  assert.deepEqual(state().batches, [7,0,40,1,2]);
+  assert.equal(sql("SELECT batch_code FROM warehouse_batches WHERE id=5"), 'ACTIVE');
+});
+
+test('after a blocked approval, a compatible retry posts exactly once across channels', async () => {
+  const { actions } = setup();
+  sql('UPDATE warehouse_batches SET is_active=false WHERE id=2');
+  await assert.rejects(actions.approveStockReclassRequest(7), /nonaktif/i);
+  sql('UPDATE warehouse_batches SET is_active=true WHERE id=2');
+  await actions.approveStockReclassRequestViaTelegram(WORKSPACE, 7, 'chat');
+  await assert.rejects(actions.approveStockReclassRequest(7), /tidak siap/i);
+  assert.deepEqual(state(), expected(TELEGRAM));
+});
+
+test('concurrent web and Telegram attempts both reject a conflicting destination', async () => {
+  const { actions } = setup();
+  sql(`UPDATE warehouse_batches SET expired_date='2027-01-01' WHERE id=1;
+    UPDATE warehouse_batches SET expired_date='2028-02-01' WHERE id=2`);
+  const before = approvalSnapshot();
+  const results = await overlap(table, () => actions.approveStockReclassRequest(7),
+    () => actions.approveStockReclassRequestViaTelegram(WORKSPACE, 7, 'chat'));
+  for (const result of results) {
+    assert.equal(result.status, 'rejected');
+    assert.match(String(result.reason), /kedaluwarsa/i);
+  }
+  assert.equal(approvalSnapshot(), before);
+});
+
+for (const [label, change, message] of [
+  ['blank source code', "UPDATE warehouse_batches SET batch_code='  ' WHERE id=1", /kode batch/i],
+  ['empty source code', "UPDATE warehouse_batches SET batch_code='' WHERE id=1", /kode batch/i],
+  ['negative target', 'UPDATE warehouse_batches SET current_qty=-2 WHERE id=2', /negatif/i],
+  ['missing destination quantity', 'UPDATE warehouse_batches SET current_qty=NULL WHERE id=2', /saldo/i],
+  ['missing selected quantity', 'UPDATE warehouse_batches SET current_qty=NULL WHERE id=1', /saldo/i],
+] as const) {
+  test('approval rejects ' + label + ' without a partial posting', async () => {
+    const { actions } = setup();
+    sql(change);
+    const before = approvalSnapshot();
+    await assert.rejects(actions.approveStockReclassRequest(7), message);
+    assert.equal(approvalSnapshot(), before);
+  });
+}
+
+for (const initial of [10, 0]) {
+  test('FIFO rechecks a reactivated batch after waiting for a concurrent receipt from ' + initial, async () => {
+    const { actions } = setup();
+    sql(`UPDATE warehouse_stock_reclass_requests SET source_batch_id=NULL;
+      UPDATE warehouse_batches SET is_active=false, current_qty=${initial} WHERE id=1`);
+    const before = state();
+    const [result] = await duringBatchReceipt(() => actions.approveStockReclassRequest(7));
+    assert.equal(result.status, 'rejected');
+    assert.match(String(result.reason), /berubah/i);
+    assert.deepEqual(state(), { ...before, batches: [initial + 1, 0, 40] });
+  });
+}

@@ -90,17 +90,26 @@ export function failWrite(table: string, condition = 'true') {
 // request before the first status update commits.
 export async function overlap<T, U = T>(table: string, first: () => Promise<T>, second: () => Promise<U>) {
   assert.match(table, /^(?:workspaces|warehouse_[a-z_]+)$/);
+  return withBlockedRequests(`SELECT 1 FROM ${table} FOR UPDATE`, 2, () => Promise.allSettled([first(), second()]));
+}
+
+export function duringBatchReceipt(approve: () => Promise<unknown>) {
+  return withBlockedRequests('UPDATE warehouse_batches SET is_active=true, current_qty=current_qty+1 WHERE id=1',
+    1, () => Promise.allSettled([approve()]));
+}
+
+async function withBlockedRequests<T>(statement: string, waiters: number, run: () => Promise<T>) {
   const lock = spawn('docker', ['exec','-i',db,'psql','-XAtq','-U','postgres','-v','ON_ERROR_STOP=1']);
   const closed = once(lock, 'close');
   let output = '';
   lock.stdout.on('data', chunk => { output += chunk; });
   try {
-    lock.stdin.write(`BEGIN; SET idle_in_transaction_session_timeout='25s'; SELECT 'locked' FROM ${table} FOR UPDATE;\n`);
+    lock.stdin.write(`BEGIN; SET idle_in_transaction_session_timeout='25s'; ${statement}; SELECT 'locked';\n`);
     await ready(async () => output.includes('locked'));
-    const both = Promise.allSettled([first(), second()]);
-    await ready(async () => Number(sql("SELECT count(*) FROM pg_stat_activity WHERE usename='warehouse_test' AND wait_event_type='Lock'")) >= 2);
+    const pending = run();
+    await ready(async () => Number(sql("SELECT count(*) FROM pg_stat_activity WHERE usename='warehouse_test' AND wait_event_type='Lock'")) >= waiters);
     lock.stdin.end('COMMIT;\n');
-    return await both;
+    return await pending;
   } finally {
     if (lock.stdin.writable) lock.stdin.end('ROLLBACK;\n');
     await closed;
