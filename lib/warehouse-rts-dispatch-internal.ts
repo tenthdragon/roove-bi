@@ -40,28 +40,6 @@ function buildWarehouseRtsVerificationQueueItems(
     .filter((item) => item.expected_qty > QUANTITY_EPSILON);
 }
 
-export async function cancelPendingWarehouseRtsVerification(
-  svc: ReturnType<typeof createServiceSupabase>,
-  workspaceId: string,
-  scalevOrderId: number,
-  orderStatus?: string | null,
-) {
-  const { data, error } = await svc
-    .from('warehouse_rts_verifications')
-    .update({
-      status: 'cancelled',
-      order_status: orderStatus || null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('workspace_id', workspaceId)
-    .eq('scalev_order_id', scalevOrderId)
-    .eq('status', 'pending')
-    .select('id')
-    .maybeSingle();
-  if (error) throw error;
-  return data ? Number(data.id) : null;
-}
-
 async function upsertPendingWarehouseRtsVerification(
   svc: ReturnType<typeof createServiceSupabase>,
   workspaceId: string,
@@ -74,18 +52,27 @@ async function upsertPendingWarehouseRtsVerification(
   },
 ): Promise<{ verificationId: number; existingCompleted: boolean; existingId?: number | null }> {
   const { order } = input.assessment;
-  const { data, error } = await svc.rpc('warehouse_refresh_rts_queue', {
+  const { data, error } = await svc.rpc('warehouse_reconcile_scalev_order', {
     p_workspace_id: workspaceId,
-    p_order_key: order.id,
-    p_header: {
-      order_id: order.order_id,
-      business_code: order.business_code || null,
-      order_status: order.status || null,
-      scope: input.scope,
-      expected_total_qty: Number(input.expectedTotalQty || 0),
-      notes: input.notes?.trim() || null,
+    p_scalev_order_id: order.id,
+    p_order_id: order.order_id,
+    p_status: order.status ?? null,
+    p_effective_at: order.shipped_time || order.completed_time || null,
+    p_expected: [], p_targets: [], p_reversal_note: null,
+    p_guard: {
+      synced_at: order.synced_at ?? null,
+      lines: input.assessment.productLines,
+      queue: 'refresh',
+      header: {
+        order_id: order.order_id,
+        business_code: order.business_code || null,
+        order_status: order.status || null,
+        scope: input.scope,
+        expected_total_qty: Number(input.expectedTotalQty || 0),
+        notes: input.notes?.trim() || null,
+      },
+      items: input.items,
     },
-    p_items: input.items,
   });
   if (error) throw error;
   if (!data?.verificationId) throw new Error('Antrean verifikasi RTS tidak tersedia.');

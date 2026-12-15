@@ -101,6 +101,7 @@ export async function loadScalevOrderWarehouseSnapshot(
         origin_registry_id,
         raw_data,
         status,
+        synced_at,
         shipped_time,
         completed_time
       `)
@@ -126,6 +127,7 @@ export async function loadScalevOrderWarehouseSnapshot(
       origin_registry_id,
       raw_data,
       status,
+      synced_at,
       shipped_time,
       completed_time
     `)
@@ -141,8 +143,8 @@ export async function assessScalevOrderWarehouseState(
   order: ScalevOrderWarehouseSnapshot,
   workspaceId: string,
 ): Promise<ScalevOrderWarehouseAssessment> {
-  const resolved = await resolveWarehouseTargetsForOrder(svc, order, workspaceId);
   const outstandingGroups = await loadOutstandingGroups(svc, workspaceId, order);
+  const resolved = await resolveWarehouseTargetsForOrder(svc, order, workspaceId);
 
   return {
     order,

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 import { warehouseHarness, WORKSPACE as W, OTHER_WORKSPACE as B } from './helpers/warehouse-actions-harness';
 
 const product = (id = 1, extra = {}) => ({ id, owner_workspace_id: W, name: 'Sample Product', entity: 'RLB', warehouse: 'BTN', is_active: true, ...extra });
@@ -113,12 +115,16 @@ test('pre-go-live reconciliation skips stock changes', async () => {
 });
 
 const transaction = 'warehouse_reconcile_scalev_order';
+const strictGuard = { synced_at: null, queue: 'keep', lines: [{
+  product_name: 'Sample Product', quantity: 2, variant_sku: null, item_name_raw: 'Sample Product',
+  item_owner_raw: null, stock_owner_business_code: null,
+}] };
 test('shipped orders dispatch one atomic FIFO request and skip matching retries', async () => {
   const h = warehouseHarness(reconciliation());
   h.control.rpcData[transaction] = { reversed: 0, deducted: 1 };
   assert.equal((await h.sync.reconcileScalevOrderWarehouse('ORDER-20', 20, W)).action, 'deducted');
   assert.deepEqual(h.rpcCalls, [{ name: transaction, args: {
-    p_workspace_id: W, p_scalev_order_id: 20, p_order_id: 'ORDER-20', p_status: 'shipped',
+    p_guard: strictGuard, p_workspace_id: W, p_scalev_order_id: 20, p_order_id: 'ORDER-20', p_status: 'shipped',
     p_effective_at: '2026-05-02T00:00:00Z', p_expected: [],
     p_targets: [{ warehouse_product_id: 1, quantity: 2, notes: `Auto workspace: Sample Product x2 [workspace:${W}]` }],
     p_reversal_note: 'Reversal workspace: reconcile before shipped deduction',
@@ -140,7 +146,7 @@ test('cancelled order reverses only its workspace deduction once and restores it
   h.control.rpcData[transaction] = { reversed: 1, deducted: 0 };
   assert.equal((await h.sync.reconcileScalevOrderWarehouse('ORDER-20', 20, W)).action, 'reversed');
   assert.deepEqual(h.rpcCalls, [{ name: transaction, args: {
-    p_workspace_id: W, p_scalev_order_id: 20, p_order_id: 'ORDER-20', p_status: 'cancelled',
+    p_guard: strictGuard, p_workspace_id: W, p_scalev_order_id: 20, p_order_id: 'ORDER-20', p_status: 'cancelled',
     p_effective_at: '2026-05-02T00:00:00Z', p_targets: [],
     p_expected: [{ warehouse_product_id: 1, batch_id: 1, quantity: 2 }],
     p_reversal_note: 'Reversal workspace: status changed to cancelled',
@@ -218,12 +224,12 @@ for (const scope of ['pre_go_live', 'post_go_live']) {
         reference_type: 'scalev_order', reference_id: 'ORDER-20', scalev_order_id: 20, batch_id: 1 }));
     }
     const before = structuredClone(h.db);
-    h.control.rpcFailures.push({code: 'PGRST202', message: 'Could not find the function public.warehouse_refresh_rts_queue in the schema cache'});
+    h.control.rpcFailures.push({code: 'PGRST202', message: 'Could not find the function public.warehouse_reconcile_scalev_order in the schema cache'});
     await assert.rejects(h.sync.reconcileScalevOrderWarehouse('ORDER-20', 20, W), {code: 'PGRST202'});
     assert.deepEqual(h.db, before);
     assert.deepEqual(writes(h), []);
-    assert.deepEqual(h.rpcCalls.map(c => c.name), ['warehouse_refresh_rts_queue']);
-    assert.equal(h.rpcCalls[0].args.p_header.scope, scope);
+    assert.deepEqual(h.rpcCalls.map(c => c.name), [transaction]);
+    assert.equal(h.rpcCalls[0].args.p_guard.header.scope, scope);
   });
 }
 
@@ -407,8 +413,14 @@ for (const mode of ['legacy_attribution', 'strict_mapping']) {
       oldDeduction(6, { quantity: -8, scalev_order_id: 21 }),
     );
     const run = () => h.sync.reconcileScalevOrderWarehouse('ORDER-20', 20, W);
+    h.control.rpcData[transaction] = { reversed: 0, deducted: 0 };
     assert.equal((await run()).action, 'unchanged');
-    assert.equal(h.rpcCalls.length, 0);
+    if (mode === 'legacy_attribution') {
+      assert.equal(h.rpcCalls[0].args.p_guard.queue, 'cancel');
+      assert.deepEqual(h.rpcCalls[0].args.p_targets, []);
+      assert.deepEqual(h.rpcCalls[0].args.p_expected, []);
+      h.rpcCalls.length = 0;
+    } else assert.equal(h.rpcCalls.length, 0);
     h.db.scalev_orders[0].status = 'cancelled';
     h.control.rpcData[transaction] = { reversed: 1, deducted: 0 };
     assert.equal((await run()).action, 'reversed');
@@ -482,3 +494,65 @@ test('worker reconciliation and legacy FIFO helpers are not public dashboard act
   }
   assert.equal(typeof h.sync.reconcileScalevOrderWarehouse, 'function');
 });
+
+for (const mode of ['strict_mapping', 'legacy_attribution']) {
+  test(`${mode} flags a completed RTS conflict without claiming any stock movement`, async () => {
+    const h = warehouseHarness(reconciliation());
+    h.db.workspaces[0].settings.warehouse_reconcile_mode = mode;
+    h.db.scalev_orders[0].status = 'deleted';
+    h.db.warehouse_stock_ledger.push(oldDeduction(3));
+    h.control.rpcFailures.push({ code: 'PWR01', message: 'RTS sudah diterima' });
+    const result = await h.actions.backfillSingleOrder('ORDER-20');
+    assert.equal(result.action, 'partial');
+    assert.equal(result.problem, 'rts_conflict');
+    assert.equal(result.reversed + result.deducted, 0);
+    assert.equal(result.skipped, 1);
+    assert.equal(h.rpcCalls.length, 1);
+    assert.deepEqual(writes(h), []);
+  });
+}
+
+// Exercise the real handler and lookup chain without credentials or an HTTP listener.
+function webhookFixture(h: ReturnType<typeof warehouseHarness>) {
+  const route = readFileSync(new URL('../app/api/scalev-webhook/route.ts', import.meta.url), 'utf8');
+  const code = transpileModule(route + '\nexport { handleOrderDeleted, handlePaymentStatusChanged, handleStatusChanged };',
+    { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
+  const modules: Record<string, unknown> = {
+    'next/server': { NextResponse: { json: (body: unknown) => body } },
+    '@supabase/supabase-js': { createClient: () => h.client },
+    '@/lib/warehouse-order-sync-internal': h.sync,
+    '@/lib/workspace-scope': h.load('workspace-scope'),
+    '@/lib/scalev-source-class': { buildScalevSourceClassFields: () => ({}) },
+    '@/lib/marketplace-tracking': { extractMarketplaceTrackingFromWebhookData: () => null },
+    '@/lib/scalev-header-financials': { parseScalevHeaderFinancialFields: () => ({}) },
+    '@/lib/scalev-id': { extractScalevNumericId: () => null },
+  };
+  const handlers: Record<string, (event: object, business: string, id: number, workspace: string) =>
+    Promise<{ warehouse_action: string }>> = {};
+  new Function('require', 'exports', 'process', code)((name: string) => modules[name] ?? {}, handlers, { env: {} });
+  return handlers;
+}
+
+for (const [handler, status] of [
+  ['handleOrderDeleted', 'deleted'], ['handlePaymentStatusChanged', 'cancelled'], ['handleStatusChanged', 'shipped'],
+]) {
+  test(`${handler} uses the persisted number when external_id matches a different event number`, async () => {
+    const h = warehouseHarness({ ...reconciliation(), scalev_sync_log: [], scalev_store_channels: [] });
+    h.db.scalev_orders[0].external_id = 'EXTERNAL';
+    h.db.scalev_orders.push({ ...h.db.scalev_orders[0], id: 21, workspace_id: B, order_id: 'OTHER' });
+    const shipped = status === 'shipped';
+    if (!shipped) h.db.warehouse_stock_ledger.push(oldDeduction(3));
+    h.control.rpcData[transaction] = { reversed: shipped ? 0 : 1, deducted: shipped ? 1 : 0 };
+    const response = await webhookFixture(h)[handler](
+      { order_id: 'EVENT-ALIAS', external_id: 'EXTERNAL', status }, 'RLB', 1, W,
+    );
+    assert.equal(response.warehouse_action, shipped ? 'deducted' : 'reversed');
+    assert.equal(h.rpcCalls.length, 1);
+    const { args } = h.rpcCalls[0];
+    assert.equal(args.p_workspace_id, W);
+    assert.equal(args.p_order_id, 'ORDER-20');
+    assert.equal(args.p_scalev_order_id, 20);
+    assert.equal(args.p_status, status);
+    assert.equal(h.db.scalev_orders[1].status, 'shipped');
+  });
+}

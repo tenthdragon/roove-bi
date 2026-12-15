@@ -16,6 +16,7 @@ export interface ScalevOrderWarehouseSnapshot {
   origin_registry_id?: number | null;
   raw_data?: unknown;
   status?: string | null;
+  synced_at?: string | null;
   shipped_time?: string | null;
   completed_time?: string | null;
 }

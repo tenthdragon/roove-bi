@@ -616,7 +616,7 @@ export async function repairPreGoLiveWrongAttributionOrder(orderId: string, scal
 
   const { reversed, deducted } = await postOrderReconciliation(
     svc, workspaceId, order, assessment.outstandingGroups, assessment.targets,
-    'Deduction lama dibatalkan karena target produk warehouse salah.', 'repair',
+    'Deduction lama dibatalkan karena target produk warehouse salah.', 'repair', assessment.productLines,
   );
 
   await recordWarehouseActivityLog({

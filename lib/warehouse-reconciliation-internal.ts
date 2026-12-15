@@ -1,5 +1,5 @@
 import type { createServiceSupabase } from './supabase-server';
-import type { ScalevOrderWarehouseSnapshot } from './warehouse-daily-orders-internal';
+import type { ScalevOrderWarehouseSnapshot, ScalevOrderLineForWarehouse } from './warehouse-daily-orders-internal';
 import type { ResolvedWarehouseTarget } from './warehouse-catalog-types';
 import { QUANTITY_EPSILON } from './warehouse-ledger-internal';
 
@@ -145,14 +145,16 @@ export async function postOrderReconciliation(
   targets: ResolvedWarehouseTarget[],
   reason: string,
   mode: 'strict' | 'legacy' | 'repair',
+  lines: ScalevOrderLineForWarehouse[],
 ): Promise<{ reversed: number; deducted: number }> {
-  if (!expected.length && !targets.length) return { reversed: 0, deducted: 0 };
+  if (!expected.length && !targets.length && mode !== 'legacy') return { reversed: 0, deducted: 0 };
   const { data, error } = await svc.rpc('warehouse_reconcile_scalev_order', {
     p_workspace_id: workspaceId,
     p_scalev_order_id: order.id,
     p_order_id: order.order_id,
     p_status: order.status ?? null,
     p_effective_at: order.shipped_time || order.completed_time || null,
+    p_guard: { synced_at: order.synced_at ?? null, lines, queue: mode === 'legacy' ? 'cancel' : 'keep' },
     p_expected: expected,
     p_targets: targets.map(target => ({
       warehouse_product_id: target.warehouse_product_id,

@@ -237,10 +237,11 @@ for (const mode of ['legacy_attribution', 'strict_mapping']) {
     assert.match(first.problem_detail!, /Paket Tea/);
     h.db.warehouse_stock_ledger.push({ id: 1, workspace_id: W, reference_type: 'scalev_order',
       reference_id: order.order_id, scalev_order_id: order.id, warehouse_product_id: 7, quantity: -6 });
+    h.control.rpcData.warehouse_reconcile_scalev_order = { reversed: 0, deducted: 0 };
     const retry = await h.actions.backfillSingleOrder(order.order_id);
     assert.equal(retry.action, 'partial');
     assert.equal(retry.deducted, 0);
-    assert.equal(h.rpcCalls.length, 1);
+    assert.equal(h.rpcCalls.filter(c => c.args.p_targets.length).length, 1);
     assert.equal(h.rpcCalls[0].args.p_targets.length, 1);
     const page = await h.actions.getUndeductedOrders('2026-05-01');
     assert.deepEqual(page.rows.map(row => [row.order_id, row.problem]), [['ORDER', 'no_product_mapping']]);

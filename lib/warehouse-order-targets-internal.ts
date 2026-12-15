@@ -182,7 +182,7 @@ async function resolveScalevLineOwnerBusinessCode(
   };
 }
 
-async function getScalevOrderWarehouseLines(
+export async function getScalevOrderWarehouseLines(
   svc: ReturnType<typeof createServiceSupabase>,
   scalevOrderDbId: number,
   workspaceId: string,
@@ -191,7 +191,8 @@ async function getScalevOrderWarehouseLines(
     .from('scalev_order_lines')
     .select('product_name, quantity, variant_sku, item_name_raw, item_owner_raw, stock_owner_business_code')
     .eq('workspace_id', workspaceId)
-    .eq('scalev_order_id', scalevOrderDbId);
+    .eq('scalev_order_id', scalevOrderDbId)
+    .order('id');
   if (error) throw error;
 
   return (data || [])
