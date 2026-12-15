@@ -91,14 +91,15 @@ export async function getActiveSOSession() {
 export async function getSOSessionItems(sessionId: number) {
   const { workspaceId } = await requireWarehouseAccess('Stock Opname');
   const svc = createServiceSupabase();
-  const { data, error } = await svc
+  const { data, error, count } = await svc
     .from('warehouse_stock_opname')
-    .select('*')
+    .select('*', { count: 'exact' })
     .eq('workspace_id', workspaceId)
     .eq('session_id', sessionId)
     .order('product_name');
   if (error) throw error;
-  return data || [];
+  if (!data || count !== data.length) throw new Error('Daftar item stock opname tidak lengkap.');
+  return data;
 }
 
 async function getSOSessionItemCount(

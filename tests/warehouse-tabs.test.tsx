@@ -480,6 +480,72 @@ test('Audit Produk clears previous history and opening balance when a new ledger
   assert.doesNotMatch(page.content(), /ORDER-TWO|Memuat history ledger/);
 });
 
+const sessionInfo = (id: number) => ({
+  id, workspace_id: 'workspace', entity: 'RLB', opname_date: '2026-12-15',
+  opname_label: 'Sesi ' + id, status: 'reviewing',
+});
+const sessionRows = (id: number) => [{
+  id, workspace_id: 'workspace', session_id: id, warehouse_product_id: 1,
+  product_name: 'Produk sesi ' + id, category: 'fg', sebelum_so: 10, sesudah_so: 8, selisih: -2,
+}];
+const noHistory = { getWarehouseStockOpname: async () => [], getWarehouseSOSummary: async () => [] };
+
+test('Opname hides previous items and all actions on load failure, then retries the whole session', async t => {
+  let active = 7;
+  let failing = false;
+  const page = await mount(t, { history: noHistory, opname: {
+    getActiveSOSession: async () => sessionInfo(active),
+    getSOSessionItems: async (id: number) => {
+      if (failing) throw new Error('offline');
+      return sessionRows(id);
+    },
+  } });
+  await page.click('Stock Opname');
+  assert.match(page.content(), /Produk sesi 7/);
+  await page.click('Daily Summary');
+  active = 8;
+  failing = true;
+  await page.click('Stock Opname');
+  assert.doesNotMatch(page.content(), /Produk sesi|Approve & Adjust|Simpan Draft|Mulai Stock Opname/);
+  assert.match(page.content(), /Gagal memuat stock opname/i);
+  failing = false;
+  await page.click('Coba lagi');
+  assert.match(page.content(), /Produk sesi 8/);
+  assert.match(page.content(), /Approve & Adjust/);
+});
+
+test('Opname ignores late responses after leaving and reopening the tab', async t => {
+  let finish!: (rows: ReturnType<typeof sessionRows>) => void;
+  const slow = new Promise<ReturnType<typeof sessionRows>>(resolve => { finish = resolve; });
+  let active = 7;
+  const page = await mount(t, { history: noHistory, opname: {
+    getActiveSOSession: async () => sessionInfo(active),
+    getSOSessionItems: async (id: number) => id === 7 ? slow : sessionRows(id),
+  } });
+  await page.click('Stock Opname');
+  assert.doesNotMatch(page.content(), /Approve & Adjust|Mulai Stock Opname/);
+  await page.click('Daily Summary');
+  active = 8;
+  await page.click('Stock Opname');
+  await act(async () => finish(sessionRows(7)));
+  assert.match(page.content(), /Produk sesi 8/);
+  assert.doesNotMatch(page.content(), /Produk sesi 7/);
+});
+
+for (const [name, rows] of [
+  ['empty', []], ['wrong session', sessionRows(8)],
+  ['wrong workspace', [{ ...sessionRows(7)[0], workspace_id: 'elsewhere' }]],
+] as const) {
+  test('Opname rejects ' + name + ' items without exposing actions', async t => {
+    const page = await mount(t, { history: noHistory, opname: {
+      getActiveSOSession: async () => sessionInfo(7), getSOSessionItems: async () => rows,
+    } });
+    await page.click('Stock Opname');
+    assert.match(page.content(), /Coba lagi/);
+    assert.doesNotMatch(page.content(), /Approve & Adjust|Produk sesi|Mulai Stock Opname/);
+  });
+}
+
 type Phase = 'counting' | 'reviewing' | null;
 
 async function opname(t: import('node:test').TestContext, initial: Phase, allowed = ['wh:opname_manage', 'wh:opname_approve']) {
@@ -504,7 +570,7 @@ async function opname(t: import('node:test').TestContext, initial: Phase, allowe
     { id: 2, product_name: 'Beta', category: 'fg', sebelum_so: 3, sesudah_so: 0, selisih: -3 },
     { id: 3, product_name: 'Gamma', category: 'fg', sebelum_so: 5, sesudah_so: 9, selisih: 4, is_skipped: true },
   ];
-  const history = { opname_date: '2026-01-02', opname_label: 'SO Januari', warehouse: 'BTN' };
+  const history = { workspace_id: 'workspace', opname_date: '2026-01-02', opname_label: 'SO Januari', warehouse: 'BTN' };
   const transition = (name: string, phase: Phase) => async (...args: unknown[]) => {
     calls.push([name, ...args]);
     if (state.reject === name) return { success: false, error: 'ditolak' };
@@ -524,7 +590,7 @@ async function opname(t: import('node:test').TestContext, initial: Phase, allowe
       },
       getSOSessionItems: async (id: number) => {
         assert.equal(id, 7);
-        return structuredClone(items);
+        return items.map(item => ({ ...item, session_id: id, workspace_id: 'workspace', warehouse_product_id: item.id }));
       },
       saveStockOpnameCounts: async (...args: unknown[]) => {
         calls.push(['save', ...args]);
