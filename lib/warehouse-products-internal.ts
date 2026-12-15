@@ -1,9 +1,9 @@
-// Internal persistence shared by RTS and reclassification. Callers check permissions.
+// Internal persistence for RTS. Callers check permissions.
 import type { createServiceSupabase } from './supabase-server';
 
-export const warehouseProductColumns = 'id, name, sku, category, unit, price_list, reorder_threshold, entity, warehouse, scalev_product_names, is_active, hpp, vendor, vendor_id, brand_id';
+const warehouseProductColumns = 'id, name, sku, category, unit, price_list, reorder_threshold, entity, warehouse, scalev_product_names, is_active, hpp, vendor, vendor_id, brand_id';
 
-export interface WarehouseProduct {
+interface WarehouseProduct {
   id: number;
   name: string;
   sku: string | null;

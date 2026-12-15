@@ -26,23 +26,6 @@ export type WarehouseMutationResult<T = void> =
   | { success: true; data?: T }
   | { success: false; error: string };
 
-export async function getCurrentBalance(
-  svc: ReturnType<typeof createServiceSupabase>,
-  workspaceId: string,
-  productId: number,
-): Promise<number> {
-  // Reclassification preflight only. Read the database aggregate, never a
-  // PostgREST page of ledger rows (large products exceed the row limit).
-  const { data, error } = await svc
-    .from('v_warehouse_stock_balance')
-    .select('current_stock')
-    .eq('workspace_id', workspaceId)
-    .eq('product_id', productId)
-    .single();
-  if (error) throw error;
-  return Number(data.current_stock);
-}
-
 export async function insertLedgerEntry(svc: ReturnType<typeof createServiceSupabase>, entry: LedgerEntry) {
   // PostgreSQL serializes postings per product and sets running_balance in
   // the insert transaction, including for reversals and backdated entries.

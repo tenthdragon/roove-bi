@@ -194,18 +194,6 @@ test('ledger postings use the database balance, even beyond the API row limit', 
   assert.ok(!('running_balance' in calls[0].payload!));
 });
 
-test('reclassification reads a single aggregate for the exact workspace and product', async () => {
-  const h = warehouseHarness({ v_warehouse_stock_balance: [
-    { workspace_id: B, product_id: 1, current_stock: 11000 },
-    { workspace_id: W, product_id: 2, current_stock: 5000 },
-    { workspace_id: W, product_id: 1, current_stock: '3001.25' },
-  ] });
-  const { getCurrentBalance } = h.load('warehouse-ledger-internal');
-  assert.equal(await getCurrentBalance(h.client, W, 1), 3001.25);
-  await assert.rejects(getCurrentBalance(h.client, W, 3));
-  assert.ok(h.calls.every(c => c.table === 'v_warehouse_stock_balance'));
-});
-
 for (const scope of ['pre_go_live', 'post_go_live']) {
   test('returned order never changes stock on RTS queue schema cache failure ' + scope, async () => {
     const h = warehouseHarness({
@@ -300,56 +288,6 @@ test('reclassification enriches only owned products and batches on matching requ
   assert.equal(rows[0].source_batch, null);
 });
 
-test('explicit target outside workspace never falls back to creating a counterpart', async () => {
-  const h = reclassFixture();
-  await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, targetCategory: 'wip',
-    targetProductId: 3 }), /target tidak ditemukan/);
-  assert.deepEqual(writes(h), []);
-  assert.equal(h.notifications.length, 0);
-});
-
-test('reclassification rejects foreign batches and insufficient stock before creating a counterpart', async () => {
-  const h = reclassFixture();
-  const input = { ...reclassInput, targetCategory: 'wip' };
-  await assert.rejects(h.actions.createStockReclassRequest({ ...input, sourceBatchId: 2 }), /Batch/);
-  await assert.rejects(h.actions.createStockReclassRequest({ ...input, quantity: 8 }), /saldo/);
-  await assert.rejects(h.actions.createStockReclassRequest({ ...input, sourceBatchId: 1, quantity: 11 }), /stok batch/);
-  await assert.rejects(h.actions.createStockReclassRequest({ ...input, quantity: NaN }), /Quantity/);
-  assert.deepEqual(writes(h), []);
-  assert.equal(h.notifications.length, 0);
-});
-
-test('request uses the selected lot and existing target with scoped notification and no stock mutation', async () => {
-  const h = reclassFixture();
-  const row = await h.actions.createStockReclassRequest({ ...reclassInput, sourceBatchId: 1,
-    targetProductId: 2, notes: ' Catatan ' });
-  assert.equal(row.source_batch_code_snapshot, 'BATCH-A');
-  assert.equal(row.source_expired_date_snapshot, '2027-01-01');
-  assert.equal(row.target_product_auto_created, false);
-  assert.equal(row.requested_by, 'actor');
-  assert.equal(row.reason, 'Alih kategori');
-  assert.equal(row.notes, 'Catatan');
-  assert.deepEqual(writes(h).map(call => call.table), ['warehouse_stock_reclass_requests']);
-  assert.equal(h.rpcCalls.length, 0);
-  assert.equal(h.notifications.length, 1);
-  assert.deepEqual(h.notifications[0].slice(0, 2), [W, 'local']);
-  assert.match(JSON.stringify(h.notifications[0][3]), /reclass:approve:1/);
-  assert.match(JSON.stringify(h.notifications[0][3]), /reclass:reject:1/);
-});
-
-test('FIFO request inherits master data only for a new local category and leaves stock unchanged', async () => {
-  const h = reclassFixture();
-  const row = await h.actions.createStockReclassRequest({ ...reclassInput, targetCategory: ' WIP ' });
-  assert.equal(row.source_batch_id, null);
-  assert.equal(row.target_product_auto_created, true);
-  assert.equal(row.target_warehouse_product_id, 4);
-  const target = h.db.warehouse_products.at(-1)!;
-  assert.deepEqual([target.owner_workspace_id, target.brand_id, target.unit, target.category, target.hpp,
-    target.scalev_product_names], [W, 8, 'box', 'wip', 120, []]);
-  assert.deepEqual(writes(h).map(call => call.table), ['warehouse_products', 'warehouse_stock_reclass_requests']);
-  assert.equal(h.rpcCalls.length, 0);
-});
-
 test('profile pages preserve global category and name order for a large workspace and ID filters', async () => {
   const h = reclassFixture();
   const ids = Array.from({ length: 410 }, (_, index) => 10 + index);
@@ -365,24 +303,63 @@ test('profile pages preserve global category and name order for a large workspac
   }
 });
 
-test('reclassification rejects invalid source, mismatched lot or inactive source before any writes', async () => {
+const committedRequest = {
+  id: 81, requested_at: '2026-12-15T00:00:00Z', reason: 'Alih kategori', quantity: 2,
+  source_product_name_snapshot: 'Sample Product', target_product_name_snapshot: 'Sample Product',
+  source_category_snapshot: 'fg', target_category_snapshot: 'bonus', source_warehouse_snapshot: 'BTN',
+  source_entity_snapshot: 'RLB', source_batch_code_snapshot: 'BATCH-A', target_product_auto_created: false,
+};
+
+test('one scoped RPC creates a request and only the committed snapshots reach local approvers', async () => {
   const h = reclassFixture();
-  h.db.warehouse_batches.push(batch(5, { warehouse_product_id: 2 }));
-  h.db.warehouse_products.push(product(4, { is_active: false, category: 'fg' }));
-  await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, sourceProductId: 3 }), /sumber tidak ditemukan/);
-  await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, sourceProductId: 4 }), /sumber sudah nonaktif/);
-  await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, sourceBatchId: 5 }), /Batch tidak cocok/);
-  await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, sourceBatchId: 0 }), /Batch/);
-  await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, targetProductId: 0 }), /target tidak ditemukan/);
-  await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, quantity: Infinity }), /Quantity/);
+  h.control.rpcData.warehouse_create_reclassification = committedRequest;
+  const row = await h.actions.createStockReclassRequest({ ...reclassInput, sourceBatchId: 1,
+    targetProductId: 2, notes: ' Catatan ' });
+  assert.deepEqual(row, committedRequest);
+  assert.deepEqual(h.rpcCalls, [{ name: 'warehouse_create_reclassification', args: {
+    p_workspace_id: W, p_actor_id: 'actor', p_source_product_id: 1, p_source_batch_id: 1,
+    p_target_product_id: 2, p_target_category: 'bonus', p_quantity: 2,
+    p_reason: 'Alih kategori', p_notes: 'Catatan',
+  } }]);
+  assert.deepEqual(writes(h), []);
+  assert.equal(h.notifications.length, 1);
+  assert.deepEqual(h.notifications[0].slice(0, 2), [W, 'local']);
+  assert.match(String(h.notifications[0][2]), /Batch: BATCH-A/);
+  assert.match(JSON.stringify(h.notifications[0][3]), /reclass:approve:81/);
+  assert.match(JSON.stringify(h.notifications[0][3]), /reclass:reject:81/);
+});
+
+test('FIFO sends null IDs, normalizes category and reports the actual auto-create decision', async () => {
+  const h = reclassFixture();
+  h.control.rpcData.warehouse_create_reclassification = {
+    ...committedRequest, source_batch_code_snapshot: null, target_category_snapshot: 'wip', target_product_auto_created: true,
+  };
+  await h.actions.createStockReclassRequest({ ...reclassInput, targetCategory: ' WIP ' });
+  assert.deepEqual(h.rpcCalls.map(c => [c.args.p_source_batch_id, c.args.p_target_product_id,
+    c.args.p_target_category, c.args.p_notes]), [[null, null, 'wip', null]]);
+  assert.match(String(h.notifications[0][2]), /Auto-create target: ya/);
   assert.deepEqual(writes(h), []);
 });
 
-test('request insert failure never notifies, posts a transaction or changes balances', async () => {
+test('invalid input or missing actor cannot call the request RPC or send notifications', async () => {
   const h = reclassFixture();
-  h.control.fail = table => table === 'warehouse_stock_reclass_requests' ? 'request failed' : null;
-  const before = structuredClone(h.db);
-  await assert.rejects(h.actions.createStockReclassRequest(reclassInput), { message: 'request failed' });
-  assert.deepEqual(h.db, before);
-  assert.equal(h.notifications.length + h.rpcCalls.length, 0);
+  for (const patch of [{ sourceProductId: 0 }, { sourceBatchId: 0 }, { targetProductId: 0 },
+    { targetCategory: ' ' }, { quantity: Infinity }, { quantity: NaN }, { quantity: 0 }, { reason: ' ' }]) {
+    await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, ...patch }));
+  }
+  h.control.userId = '';
+  await assert.rejects(h.actions.createStockReclassRequest(reclassInput), /Pengguna/);
+  assert.equal(h.rpcCalls.length + h.notifications.length + writes(h).length, 0);
 });
+
+for (const failure of ['rejected', 'transport', 'empty'] as const) {
+  test('request RPC ' + failure + ' never falls back to separate writes, retries or notifies', async () => {
+    const h = reclassFixture();
+    if (failure === 'rejected') h.control.rpcError = 'request failed';
+    if (failure === 'transport') h.control.rpcThrows = true;
+    await assert.rejects(h.actions.createStockReclassRequest(reclassInput),
+      failure === 'rejected' ? /request failed/ : failure === 'transport' ? /transport/ : /Periksa daftar/);
+    assert.equal(h.rpcCalls.length, 1);
+    assert.equal(h.notifications.length + writes(h).length, 0);
+  });
+}
