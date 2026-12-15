@@ -1,5 +1,4 @@
 // app/dashboard/warehouse/page.tsx
-// @ts-nocheck
 'use client';
 
 import { useWorkspace } from '@/lib/WorkspaceContext';
@@ -11,15 +10,10 @@ import {
   getStockBalance,
   getStockByBatch,
   getLedgerHistory,
-  getDailyMovementSummary,
   getWarehouseGoLiveState,
 } from '@/lib/warehouse-stock-read-actions';
-import {
-  getUndeductedOrders,
-  type WarehouseUndeductedOrdersResult,
-  backfillSingleOrder,
-  getDeductionLog,
-} from '@/lib/warehouse-ledger-actions';
+import { DailySummaryTab } from '@/components/warehouse/DailySummaryTab';
+import { dailyError, useDailySummary } from '@/components/warehouse/useDailySummary';
 import type { StockBalanceRow } from '@/components/warehouse/stock-types';
 import { StockBalanceTab } from '@/components/warehouse/StockBalanceTab';
 import { WipTab } from '@/components/warehouse/WipTab';
@@ -28,21 +22,15 @@ import { StockReclassTab } from '@/components/warehouse/StockReclassTab';
 import type { StockReclassRow } from '@/lib/warehouse-reclass-types';
 import { fmtRupiah } from '@/lib/utils';
 import { getCurrentProfile } from '@/lib/actions';
-import { usePermissions } from '@/lib/PermissionsContext';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, CartesianGrid } from 'recharts';
 import { toneText } from '@/lib/theme-tones';
 import { StockOpnamePanel } from '@/components/warehouse/StockOpnamePanel';
 import { ProductAuditTab } from '@/components/warehouse/ProductAuditTab';
-import { LedgerTab } from '@/components/warehouse/LedgerTab';
-import { BatchTab } from '@/components/warehouse/BatchTab';
-import { PreCutoffNotice, KPICard } from '@/components/warehouse/WarehousePrimitives';
+import { LedgerTab, type WarehouseLedgerRow } from '@/components/warehouse/LedgerTab';
+import { BatchTab, type WarehouseBatchRow } from '@/components/warehouse/BatchTab';
 import {
-  CATEGORY_COLORS,
   DEFAULT_WAREHOUSE_GO_LIVE_STATE,
   fullDateID,
   buildJakartaDayRange,
-  getWarehouseGoLiveDateValue,
-  isWarehouseGoLiveActive,
 } from '@/lib/warehouse-display';
 
 // ── Types ──
@@ -68,81 +56,6 @@ const SUB_TABS = [
   { id: 'ledger', label: 'Movement Log' },
 ];
 
-const EMPTY_DEDUCTION_LOG = { rows: [], totalUniqueOrders: 0 };
-const ALERTS_PAGE_SIZE = 100;
-const EMPTY_DEDUCTION_ALERTS: WarehouseUndeductedOrdersResult = {
-  rows: [],
-  totalCount: 0,
-  limit: ALERTS_PAGE_SIZE,
-  offset: 0,
-  hasMore: false,
-};
-
-const DEDUCTION_MATCH_STOP_WORDS = new Set([
-  'roove',
-  'sc',
-  'sachet',
-  'box',
-  'pcs',
-  'pc',
-  'free',
-  'bonus',
-]);
-
-// ── Helpers ──
-
-function shortDateID(d: string) {
-  const parts = d.split('-');
-  return `${parseInt(parts[2])}/${parseInt(parts[1])}`;
-}
-
-function normalizeDeductionLabel(value: string) {
-  return String(value || '')
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\s+/g, ' ');
-}
-
-function tokenizeDeductionLabel(value: string) {
-  return normalizeDeductionLabel(value)
-    .split(' ')
-    .map(token => token.trim())
-    .filter(token => token.length >= 2 && !DEDUCTION_MATCH_STOP_WORDS.has(token) && !/^\d+$/.test(token));
-}
-
-function deductionLabelsLookConsistent(scalevProduct: string, warehouseProduct: string) {
-  const scalevTokens = tokenizeDeductionLabel(scalevProduct);
-  const warehouseTokens = tokenizeDeductionLabel(warehouseProduct);
-  if (scalevTokens.length === 0 || warehouseTokens.length === 0) return false;
-
-  return scalevTokens.some(scalevToken =>
-    warehouseTokens.some(warehouseToken =>
-      warehouseToken.includes(scalevToken) || scalevToken.includes(warehouseToken)
-    )
-  );
-}
-
-function isDateBeforeWarehouseGoLive(date?: string | null, warehouseGoLive = DEFAULT_WAREHOUSE_GO_LIVE_STATE) {
-  return Boolean(date) && String(date) < getWarehouseGoLiveDateValue(warehouseGoLive);
-}
-
-function isWarehouseGoLiveDay(date?: string | null, warehouseGoLive = DEFAULT_WAREHOUSE_GO_LIVE_STATE) {
-  return Boolean(date) && String(date) === getWarehouseGoLiveDateValue(warehouseGoLive);
-}
-
-function shouldHideDailyMovementSummary(date?: string | null, warehouseGoLive = DEFAULT_WAREHOUSE_GO_LIVE_STATE) {
-  if (!date) return true;
-  if (!isWarehouseGoLiveActive(warehouseGoLive)) return true;
-  return String(date) < getWarehouseGoLiveDateValue(warehouseGoLive);
-}
-
-function canUseWarehouseGuardrail(date?: string | null, warehouseGoLive = DEFAULT_WAREHOUSE_GO_LIVE_STATE) {
-  if (!date) return false;
-  if (!isWarehouseGoLiveActive(warehouseGoLive)) return false;
-  return String(date) >= getWarehouseGoLiveDateValue(warehouseGoLive);
-}
-
 // ============================================================
 // MAIN PAGE
 // ============================================================
@@ -152,7 +65,6 @@ export default function WarehousePage() {
 }
 
 function WarehousePageContent() {
-  const { can } = usePermissions();
   const [activeTab, setActiveTab] = useState('daily-summary');
   const [loading, setLoading] = useState(true);
   const [warehouseGoLive, setWarehouseGoLive] = useState(DEFAULT_WAREHOUSE_GO_LIVE_STATE);
@@ -161,17 +73,10 @@ function WarehousePageContent() {
 
   // New ledger data
   const [stockBalance, setStockBalance] = useState<StockBalanceRow[]>([]);
-  const [batchStock, setBatchStock] = useState<any[]>([]);
+  const [batchStock, setBatchStock] = useState<WarehouseBatchRow[]>([]);
   const { activeWorkspace, switching } = useWorkspace();
-  const [ledgerHistory, setLedgerHistory] = useState<any[]>([]);
+  const [ledgerHistory, setLedgerHistory] = useState<WarehouseLedgerRow[]>([]);
   const [reclassRequests, setReclassRequests] = useState<StockReclassRow[]>([]);
-  const [dailySummary, setDailySummary] = useState<any[]>([]);
-  const [deductionAlerts, setDeductionAlerts] = useState<WarehouseUndeductedOrdersResult>(EMPTY_DEDUCTION_ALERTS);
-  const [deductionLog, setDeductionLog] = useState<{ rows: any[]; totalUniqueOrders: number }>(EMPTY_DEDUCTION_LOG);
-  const [dailySummaryDate, setDailySummaryDate] = useState(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  });
 
   // Filters
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -184,14 +89,16 @@ function WarehousePageContent() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [tabLoading, setTabLoading] = useState(false);
   const [tabError, setTabError] = useState('');
-  const [alertsLoading, setAlertsLoading] = useState(false);
-  const [alertsLoadedFor, setAlertsLoadedFor] = useState<string | null>(null);
-  const [alertsError, setAlertsError] = useState('');
-  const [deductionLogLoading, setDeductionLogLoading] = useState(false);
-  const [deductionLogLoadedFor, setDeductionLogLoadedFor] = useState<string | null>(null);
-  const [deductionLogError, setDeductionLogError] = useState('');
   const refreshData = () => setRefreshKey(k => k + 1);
-  const warehouseGoLiveKey = warehouseGoLive.goLiveAt || 'pending';
+  const workspaceId = switching ? null : activeWorkspace?.id ?? null;
+  const [configuredWorkspace, setConfiguredWorkspace] = useState<string | null>(null);
+  const dailyGoLive = configuredWorkspace === workspaceId ? warehouseGoLive : DEFAULT_WAREHOUSE_GO_LIVE_STATE;
+  const daily = useDailySummary(
+    !loading && activeTab === 'daily-summary', workspaceId,
+    dailyGoLive, refreshKey,
+  );
+  const currentLoading = activeTab === 'daily-summary' ? daily.movements.loading : tabLoading;
+  const currentError = activeTab === 'daily-summary' ? daily.movements.error : tabError;
 
   // Load profile on mount
   useEffect(() => {
@@ -206,13 +113,14 @@ function WarehousePageContent() {
   }, []);
 
   useEffect(() => {
-    if (loading) return;
+    if (loading || !workspaceId) return;
     let isActive = true;
 
     (async () => {
       try {
         const state = await getWarehouseGoLiveState();
         if (isActive && state) {
+          setConfiguredWorkspace(workspaceId);
           setWarehouseGoLive({
             baselineDate: state.baselineDate || DEFAULT_WAREHOUSE_GO_LIVE_STATE.baselineDate,
             baselineLabel: state.baselineLabel || DEFAULT_WAREHOUSE_GO_LIVE_STATE.baselineLabel,
@@ -228,11 +136,11 @@ function WarehousePageContent() {
     return () => {
       isActive = false;
     };
-  }, [loading, refreshKey]);
+  }, [loading, refreshKey, workspaceId]);
 
   // Load data when tab or period changes
   useEffect(() => {
-    if (loading || activeTab === 'stock-opname') return;
+    if (loading || activeTab === 'stock-opname' || activeTab === 'daily-summary') return;
     (async () => {
       setTabLoading(true);
       setTabError('');
@@ -243,13 +151,6 @@ function WarehousePageContent() {
         } else if (activeTab === 'reclass') {
           const data = await getStockReclassRequests();
           setReclassRequests(data);
-        } else if (activeTab === 'daily-summary') {
-          if (shouldHideDailyMovementSummary(dailySummaryDate, warehouseGoLive)) {
-            setDailySummary([]);
-          } else {
-            const summaryData = await getDailyMovementSummary(dailySummaryDate);
-            setDailySummary(summaryData);
-          }
         } else if (activeTab === 'ledger') {
           const dayRange = ledgerDateFilter ? buildJakartaDayRange(ledgerDateFilter) : null;
           const data = await getLedgerHistory({
@@ -266,77 +167,19 @@ function WarehousePageContent() {
           const data = await getWarehouseExpiring();
           setExpiringData(data);
         }
-      } catch (e: any) {
+      } catch (e) {
         console.error('Failed to load data:', e);
-        setTabError(e?.message || 'Gagal memuat data warehouse.');
+        setTabError(dailyError(e, 'Gagal memuat data warehouse.'));
       } finally {
         setTabLoading(false);
       }
     })();
-  }, [activeTab, loading, refreshKey, dailySummaryDate, ledgerDateFilter, warehouseGoLiveKey]);
+  }, [activeTab, loading, refreshKey, ledgerDateFilter, warehouseGoLive.goLiveAt]);
 
   const filteredExpiring = useMemo(() =>
     expiryFilter === 'all' ? expiringData : expiringData.filter(r => r.expiry_status === expiryFilter),
     [expiringData, expiryFilter]
   );
-
-  useEffect(() => {
-    setDeductionAlerts(EMPTY_DEDUCTION_ALERTS);
-    setDeductionLog(EMPTY_DEDUCTION_LOG);
-    setAlertsLoadedFor(null);
-    setAlertsError('');
-    setDeductionLogLoadedFor(null);
-    setDeductionLogError('');
-  }, [dailySummaryDate]);
-
-  useEffect(() => {
-    if (loading || activeTab !== 'daily-summary') return;
-    if (!canUseWarehouseGuardrail(dailySummaryDate, warehouseGoLive)) return;
-    if (alertsLoading || alertsLoadedFor === dailySummaryDate) return;
-    void loadDailyAlerts({ offset: 0 });
-  }, [activeTab, loading, dailySummaryDate, alertsLoadedFor, alertsLoading, warehouseGoLiveKey]);
-
-  async function loadDailyAlerts(options?: { force?: boolean; offset?: number }) {
-    if (!canUseWarehouseGuardrail(dailySummaryDate, warehouseGoLive)) {
-      setDeductionAlerts(EMPTY_DEDUCTION_ALERTS);
-      setAlertsLoadedFor(null);
-      setAlertsError('');
-      return;
-    }
-    const force = options?.force ?? false;
-    const offset = Math.max(options?.offset ?? 0, 0);
-    if (!force && alertsLoadedFor === dailySummaryDate && deductionAlerts.offset === offset) return;
-    setAlertsLoading(true);
-    setAlertsError('');
-    try {
-      const data = await getUndeductedOrders(dailySummaryDate, { limit: ALERTS_PAGE_SIZE, offset });
-      setDeductionAlerts(data);
-      setAlertsLoadedFor(dailySummaryDate);
-    } catch (e: any) {
-      console.error('Failed to load deduction alerts:', e);
-      setDeductionAlerts(EMPTY_DEDUCTION_ALERTS);
-      setAlertsError(e?.message || 'Gagal memuat order bermasalah.');
-    } finally {
-      setAlertsLoading(false);
-    }
-  }
-
-  async function loadDailyDeductionLog(force = false) {
-    if (!force && deductionLogLoadedFor === dailySummaryDate) return;
-    setDeductionLogLoading(true);
-    setDeductionLogError('');
-    try {
-      const data = await getDeductionLog(dailySummaryDate);
-      setDeductionLog(data);
-      setDeductionLogLoadedFor(dailySummaryDate);
-    } catch (e: any) {
-      console.error('Failed to load deduction log:', e);
-      setDeductionLog(EMPTY_DEDUCTION_LOG);
-      setDeductionLogError(e?.message || 'Gagal memuat deduction summary.');
-    } finally {
-      setDeductionLogLoading(false);
-    }
-  }
 
   if (loading) {
     return (
@@ -379,45 +222,24 @@ function WarehousePageContent() {
         ))}
       </div>
 
-      {activeTab !== 'rts' && activeTab !== 'stock-opname' && tabLoading && (
+      {activeTab !== 'rts' && activeTab !== 'stock-opname' && currentLoading && (
         <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--dim)', fontSize: 12 }}>
           Memuat data {SUB_TABS.find(t => t.id === activeTab)?.label?.toLowerCase() || 'warehouse'}...
         </div>
       )}
 
-      {activeTab !== 'rts' && activeTab !== 'stock-opname' && !!tabError && (
+      {activeTab !== 'rts' && activeTab !== 'stock-opname' && !!currentError && (
         <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid #ef444440', background: 'var(--card)', color: 'var(--tone-red)', fontSize: 12 }}>
-          {tabError}
+          {currentError}
         </div>
       )}
 
       {/* Tab content */}
       {activeTab === 'stock' && <StockBalanceTab data={stockBalance} searchQuery={searchQuery} setSearchQuery={setSearchQuery} categoryFilter={categoryFilter} setCategoryFilter={setCategoryFilter} onRefresh={refreshData} />}
       {activeTab === 'wip' && <WipTab data={stockBalance} onRefresh={refreshData} />}
-      {activeTab === 'rts' && !switching && <RtsVerificationTab key={activeWorkspace.id} onRefresh={refreshData} />}
-      {activeTab === 'daily-summary' && (
-        <DailySummaryTab
-          data={dailySummary}
-          warehouseGoLive={warehouseGoLive}
-          alerts={deductionAlerts.rows}
-          totalAlertsCount={deductionAlerts.totalCount}
-          alertsOffset={deductionAlerts.offset}
-          alertsPageSize={deductionAlerts.limit}
-          alertsHasMore={deductionAlerts.hasMore}
-          alertsLoaded={alertsLoadedFor === dailySummaryDate}
-          alertsLoading={alertsLoading}
-          alertsError={alertsError}
-          onLoadAlerts={loadDailyAlerts}
-          deductLog={deductionLog.rows}
-          deductLogLoaded={deductionLogLoadedFor === dailySummaryDate}
-          deductLogLoading={deductionLogLoading}
-          deductLogError={deductionLogError}
-          onLoadDeductLog={loadDailyDeductionLog}
-          totalDeductedOrders={deductionLog.totalUniqueOrders}
-          date={dailySummaryDate}
-          setDate={setDailySummaryDate}
-          onRefresh={refreshData}
-        />
+      {activeTab === 'rts' && !switching && activeWorkspace && <RtsVerificationTab key={activeWorkspace.id} onRefresh={refreshData} />}
+      {activeTab === 'daily-summary' && workspaceId && (
+        <DailySummaryTab key={workspaceId} report={daily} warehouseGoLive={dailyGoLive} onRefresh={refreshData} />
       )}
       {activeTab === 'audit' && <ProductAuditTab warehouseGoLive={warehouseGoLive} />}
       {activeTab === 'ledger' && (
@@ -440,616 +262,6 @@ function WarehousePageContent() {
       )}
       {/* Expired Monitor merged into Batch & Expiry tab */}
     </div>
-  );
-}
-
-// ============================================================
-// DAILY SUMMARY TAB
-// ============================================================
-function DailySummaryTab({
-  data,
-  warehouseGoLive,
-  alerts,
-  totalAlertsCount,
-  alertsOffset,
-  alertsPageSize,
-  alertsHasMore,
-  alertsLoaded,
-  alertsLoading,
-  alertsError,
-  onLoadAlerts,
-  deductLog,
-  deductLogLoaded,
-  deductLogLoading,
-  deductLogError,
-  onLoadDeductLog,
-  totalDeductedOrders,
-  date,
-  setDate,
-  onRefresh,
-}: {
-  data: any[];
-  warehouseGoLive: typeof DEFAULT_WAREHOUSE_GO_LIVE_STATE;
-  alerts: any[];
-  totalAlertsCount: number;
-  alertsOffset: number;
-  alertsPageSize: number;
-  alertsHasMore: boolean;
-  alertsLoaded: boolean;
-  alertsLoading: boolean;
-  alertsError: string;
-  onLoadAlerts: (options?: { force?: boolean; offset?: number }) => Promise<void>;
-  deductLog: any[];
-  deductLogLoaded: boolean;
-  deductLogLoading: boolean;
-  deductLogError: string;
-  onLoadDeductLog: (force?: boolean) => Promise<void>;
-  totalDeductedOrders: number;
-  date: string;
-  setDate: (v: string) => void;
-  onRefresh: () => void;
-}) {
-  const { can } = usePermissions();
-  const isGoLiveDate = isWarehouseGoLiveDay(date, warehouseGoLive);
-  const showOperationalMovementSummary = !shouldHideDailyMovementSummary(date, warehouseGoLive);
-  const isPartialGoLiveSummary = showOperationalMovementSummary && isGoLiveDate;
-  const guardrailActive = canUseWarehouseGuardrail(date, warehouseGoLive);
-  const [entityFilter, setEntityFilter] = useState('all');
-  const [syncingOrder, setSyncingOrder] = useState<string | null>(null);
-  const [syncResults, setSyncResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
-  const [bulkRepairRunning, setBulkRepairRunning] = useState(false);
-  const [bulkRepairResult, setBulkRepairResult] = useState<null | {
-    date: string;
-    checked: number;
-    deducted: number;
-    reversed: number;
-    skipped: number;
-  }>(null);
-  const [bulkRepairError, setBulkRepairError] = useState('');
-  const [showDeductLog, setShowDeductLog] = useState(false);
-
-  const entities = useMemo(() => {
-    const set = new Set<string>();
-    data.forEach(r => set.add(r.entity));
-    return Array.from(set).sort();
-  }, [data]);
-
-  const filtered = useMemo(() => {
-    if (entityFilter === 'all') return data;
-    return data.filter(r => r.entity === entityFilter);
-  }, [data, entityFilter]);
-
-  const totals = useMemo(() => {
-    return filtered.reduce((acc, r) => ({
-      total_in: acc.total_in + r.total_in,
-      total_out: acc.total_out + r.total_out,
-      total_adjust: acc.total_adjust + r.total_adjust,
-      net_change: acc.net_change + r.net_change,
-    }), { total_in: 0, total_out: 0, total_adjust: 0, net_change: 0 });
-  }, [filtered]);
-
-  const visibleAlertsStart = alerts.length > 0 ? alertsOffset + 1 : 0;
-  const visibleAlertsEnd = alertsOffset + alerts.length;
-  const queuePageStats = useMemo(() => {
-    return alerts.reduce((acc, alert) => {
-      acc.loaded += 1;
-      if (alert.problem === 'unknown') acc.readyToRepair += 1;
-      else if (alert.problem === 'no_product_mapping') acc.needsProductMapping += 1;
-      else if (alert.problem === 'no_business_mapping') acc.needsBusinessMapping += 1;
-      else if (alert.problem === 'no_order_lines') acc.needsOrderData += 1;
-      return acc;
-    }, {
-      loaded: 0,
-      readyToRepair: 0,
-      needsProductMapping: 0,
-      needsBusinessMapping: 0,
-      needsOrderData: 0,
-    });
-  }, [alerts]);
-
-  useEffect(() => {
-    setBulkRepairResult(null);
-    setBulkRepairError('');
-  }, [date]);
-
-  async function handleBulkRepair() {
-    if (!can('wh:mapping_sync')) return;
-    const confirmMessage = [
-      `Repair deduction untuk semua order shipped/completed pada ${fullDateID(date)}?`,
-      '',
-      'Aksi ini tidak menghapus ledger lama.',
-      'Sistem akan reconcile order satu per satu: reversal selisih lama lalu menulis deduction final yang benar bila perlu.',
-    ].join('\n');
-    if (typeof window !== 'undefined' && !window.confirm(confirmMessage)) return;
-
-    setBulkRepairRunning(true);
-    setBulkRepairError('');
-    try {
-      const response = await fetch('/api/warehouse-deduction-repair', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ date }),
-      });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok) {
-        throw new Error(payload?.error || 'Gagal menjalankan repair deduction harian.');
-      }
-      const result = payload || {};
-      setBulkRepairResult({
-        date,
-        checked: Number(result.checked || 0),
-        deducted: Number(result.deducted || 0),
-        reversed: Number(result.reversed || 0),
-        skipped: Number(result.skipped || 0),
-      });
-      onRefresh();
-      await onLoadAlerts({ force: true, offset: 0 });
-      if (deductLogLoaded) await onLoadDeductLog(true);
-    } catch (err: any) {
-      const message = String(err?.message || '').trim();
-      if (message === 'Load failed' || message === 'Failed to fetch') {
-        setBulkRepairError('Gagal menghubungi server repair. Coba refresh preview lalu jalankan lagi; jika masih muncul, kemungkinan proses melebihi batas request lama dan perlu endpoint repair khusus.');
-      } else {
-        setBulkRepairError(message || 'Gagal menjalankan repair deduction harian.');
-      }
-    } finally {
-      setBulkRepairRunning(false);
-    }
-  }
-
-  return (
-    <>
-      {/* Controls */}
-      <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input type="date" value={date} onChange={e => { setDate(e.target.value); setSyncResults({}); }}
-          style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 8, padding: '6px 12px', color: 'var(--text)', fontSize: 13 }} />
-        <div style={{ flex: 1 }} />
-        {!showOperationalMovementSummary ? (
-          <span style={{ padding: '4px 10px', borderRadius: 999, border: '1px solid rgba(245,158,11,0.28)', background: 'rgba(245,158,11,0.08)', color: 'var(--tone-amber)', fontSize: 11, fontWeight: 700 }}>
-            {isGoLiveDate ? 'Hari go-live warehouse' : 'Mode pra-go-live'}
-          </span>
-        ) : (
-          <>
-            <button onClick={() => setEntityFilter('all')}
-              style={{ padding: '4px 12px', borderRadius: 6, border: `1px solid ${entityFilter === 'all' ? 'var(--accent)' : 'var(--border)'}`, background: entityFilter === 'all' ? 'var(--accent-solid)' : 'transparent', color: entityFilter === 'all' ? '#fff' : 'var(--dim)', fontSize: 11, cursor: 'pointer', fontWeight: 600 }}>
-              Semua ({data.length})
-            </button>
-            {entities.map(e => (
-              <button key={e} onClick={() => setEntityFilter(entityFilter === e ? 'all' : e)}
-                style={{ padding: '4px 12px', borderRadius: 6, border: `1px solid ${entityFilter === e ? 'var(--accent)' : 'var(--border)'}`, background: entityFilter === e ? 'var(--accent-solid)' : 'transparent', color: entityFilter === e ? '#fff' : 'var(--dim)', fontSize: 11, cursor: 'pointer', fontWeight: 600 }}>
-                {e} ({data.filter(r => r.entity === e).length})
-              </button>
-            ))}
-          </>
-        )}
-      </div>
-
-      {!showOperationalMovementSummary ? (
-        <PreCutoffNotice
-          title={isGoLiveDate ? 'Hari Stock Opname / Go-Live' : 'Shipment Pra-Go-Live'}
-          body={isGoLiveDate
-            ? `Tanggal ini adalah hari stock opname warehouse. Summary movement campuran disembunyikan agar hitungan pagi sebelum SO tidak tercampur shipment yang baru boleh aktif setelah ${warehouseGoLive.notBeforeLabel}. Deduction Summary di bawah tetap bisa dipakai untuk melihat shipment keluar.`
-            : `Tanggal ini masih masuk era pra-go-live warehouse. Untuk menghindari kebingungan, halaman ini tidak menampilkan summary movement ledger campuran. Yang tetap dibuka adalah shipment keluar melalui Deduction Summary, sedangkan audit shipment/rekonsiliasi baru dianggap valid mulai ${warehouseGoLive.baselineLabel}.`}
-        />
-      ) : isPartialGoLiveSummary ? (
-        <>
-          <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(96,165,250,0.22)', background: 'rgba(96,165,250,0.08)', color: 'var(--tone-blue)', fontSize: 11, lineHeight: 1.55 }}>
-            Summary movement untuk {fullDateID(date)} hanya menghitung ledger setelah go-live warehouse aktif pada {warehouseGoLive.notBeforeLabel}. Pergerakan sebelum cutoff tetap disembunyikan agar tidak mencampur baseline stock opname.
-          </div>
-          {filtered.length === 0 ? (
-            <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)', background: 'var(--card)', borderRadius: 12, border: '1px solid var(--border)' }}>
-              Belum ada pergerakan barang setelah cutoff go-live pada {date}
-            </div>
-          ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                    {['Produk', 'Entity', 'Kategori', 'IN', 'OUT', 'Adjust', 'Net'].map(h => (
-                      <th key={h} style={{ padding: '8px 10px', textAlign: ['Produk', 'Entity', 'Kategori'].includes(h) ? 'left' : 'right', color: 'var(--dim)', fontWeight: 600, whiteSpace: 'nowrap' }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.map(r => (
-                    <tr key={r.product_id} style={{ borderBottom: '1px solid var(--bg-deep)' }}>
-                      <td style={{ padding: '6px 10px', fontWeight: 500 }}>{r.product_name}</td>
-                      <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontSize: 11 }}>{r.entity}</td>
-                      <td style={{ padding: '6px 10px' }}>
-                        <span style={{ padding: '2px 8px', borderRadius: 5, fontSize: 10, fontWeight: 700, background: `color-mix(in srgb, ${CATEGORY_COLORS[r.category] || '#94a3b8'} 12%, transparent)`, color: toneText(CATEGORY_COLORS[r.category] || 'var(--dim)') }}>
-                          {r.category}
-                        </span>
-                      </td>
-                      <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: r.total_in > 0 ? 'var(--green)' : 'var(--text-muted)' }}>
-                        {r.total_in > 0 ? `+${r.total_in.toLocaleString('id-ID')}` : '-'}
-                      </td>
-                      <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: r.total_out < 0 ? 'var(--tone-orange)' : 'var(--text-muted)' }}>
-                        {r.total_out < 0 ? r.total_out.toLocaleString('id-ID') : '-'}
-                      </td>
-                      <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: r.total_adjust !== 0 ? 'var(--tone-violet)' : 'var(--text-muted)' }}>
-                        {r.total_adjust !== 0 ? (r.total_adjust > 0 ? '+' : '') + r.total_adjust.toLocaleString('id-ID') : '-'}
-                      </td>
-                      <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: r.net_change > 0 ? 'var(--green)' : r.net_change < 0 ? 'var(--tone-orange)' : 'var(--text-muted)' }}>
-                        {r.net_change > 0 ? '+' : ''}{r.net_change.toLocaleString('id-ID')}
-                      </td>
-                    </tr>
-                  ))}
-                  <tr style={{ borderTop: '2px solid var(--border)', background: 'var(--bg)' }}>
-                    <td colSpan={3} style={{ padding: '8px 10px', fontWeight: 700, fontSize: 11 }}>TOTAL ({filtered.length} produk)</td>
-                    <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--green)' }}>
-                      {totals.total_in > 0 ? `+${totals.total_in.toLocaleString('id-ID')}` : '-'}
-                    </td>
-                    <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--tone-orange)' }}>
-                      {totals.total_out < 0 ? totals.total_out.toLocaleString('id-ID') : '-'}
-                    </td>
-                    <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--tone-violet)' }}>
-                      {totals.total_adjust !== 0 ? (totals.total_adjust > 0 ? '+' : '') + totals.total_adjust.toLocaleString('id-ID') : '-'}
-                    </td>
-                    <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: totals.net_change > 0 ? 'var(--green)' : totals.net_change < 0 ? 'var(--tone-orange)' : 'var(--text-muted)' }}>
-                      {totals.net_change > 0 ? '+' : ''}{totals.net_change.toLocaleString('id-ID')}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          )}
-        </>
-      ) : filtered.length === 0 ? (
-        <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)', background: 'var(--card)', borderRadius: 12, border: '1px solid var(--border)' }}>
-          Tidak ada pergerakan barang pada {date}
-        </div>
-      ) : (
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                {['Produk', 'Entity', 'Kategori', 'IN', 'OUT', 'Adjust', 'Net'].map(h => (
-                  <th key={h} style={{ padding: '8px 10px', textAlign: ['Produk', 'Entity', 'Kategori'].includes(h) ? 'left' : 'right', color: 'var(--dim)', fontWeight: 600, whiteSpace: 'nowrap' }}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map(r => (
-                <tr key={r.product_id} style={{ borderBottom: '1px solid var(--bg-deep)' }}>
-                  <td style={{ padding: '6px 10px', fontWeight: 500 }}>{r.product_name}</td>
-                  <td style={{ padding: '6px 10px', color: 'var(--text-secondary)', fontSize: 11 }}>{r.entity}</td>
-                  <td style={{ padding: '6px 10px' }}>
-                    <span style={{ padding: '2px 8px', borderRadius: 5, fontSize: 10, fontWeight: 700, background: `color-mix(in srgb, ${CATEGORY_COLORS[r.category] || '#94a3b8'} 12%, transparent)`, color: toneText(CATEGORY_COLORS[r.category] || 'var(--dim)') }}>
-                      {r.category}
-                    </span>
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: r.total_in > 0 ? 'var(--green)' : 'var(--text-muted)' }}>
-                    {r.total_in > 0 ? `+${r.total_in.toLocaleString('id-ID')}` : '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: r.total_out < 0 ? 'var(--tone-orange)' : 'var(--text-muted)' }}>
-                    {r.total_out < 0 ? r.total_out.toLocaleString('id-ID') : '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: r.total_adjust !== 0 ? 'var(--tone-violet)' : 'var(--text-muted)' }}>
-                    {r.total_adjust !== 0 ? (r.total_adjust > 0 ? '+' : '') + r.total_adjust.toLocaleString('id-ID') : '-'}
-                  </td>
-                  <td style={{ padding: '6px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: r.net_change > 0 ? 'var(--green)' : r.net_change < 0 ? 'var(--tone-orange)' : 'var(--text-muted)' }}>
-                    {r.net_change > 0 ? '+' : ''}{r.net_change.toLocaleString('id-ID')}
-                  </td>
-                </tr>
-              ))}
-              <tr style={{ borderTop: '2px solid var(--border)', background: 'var(--bg)' }}>
-                <td colSpan={3} style={{ padding: '8px 10px', fontWeight: 700, fontSize: 11 }}>TOTAL ({filtered.length} produk)</td>
-                <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--green)' }}>
-                  {totals.total_in > 0 ? `+${totals.total_in.toLocaleString('id-ID')}` : '-'}
-                </td>
-                <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--tone-orange)' }}>
-                  {totals.total_out < 0 ? totals.total_out.toLocaleString('id-ID') : '-'}
-                </td>
-                <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: 'var(--tone-violet)' }}>
-                  {totals.total_adjust !== 0 ? (totals.total_adjust > 0 ? '+' : '') + totals.total_adjust.toLocaleString('id-ID') : '-'}
-                </td>
-                <td style={{ padding: '8px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: totals.net_change > 0 ? 'var(--green)' : totals.net_change < 0 ? 'var(--tone-orange)' : 'var(--text-muted)' }}>
-                  {totals.net_change > 0 ? '+' : ''}{totals.net_change.toLocaleString('id-ID')}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {guardrailActive && (
-        <>
-      {/* ── Deduction Guardrail ── */}
-      <div style={{ marginTop: 20, background: 'var(--card)', border: `1px solid ${totalAlertsCount > 0 ? 'rgba(245,158,11,0.28)' : 'var(--border)'}`, borderRadius: 12, padding: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-          <div>
-            <div style={{ fontSize: 13, fontWeight: 700, color: totalAlertsCount > 0 ? 'var(--tone-amber)' : 'var(--green)' }}>
-              Guardrail Deduction Harian
-            </div>
-            <div style={{ fontSize: 11, color: 'var(--dim)', marginTop: 2, maxWidth: 720 }}>
-              Monitor ini membandingkan deduction ledger terhadap target canonical order shipped/completed pada tanggal terpilih. Jika mismatch, backlog akan muncul di sini sebelum tim menyadarinya dari stok minus.
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              onClick={() => onLoadAlerts({ force: true, offset: 0 })}
-              disabled={alertsLoading || bulkRepairRunning}
-              style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'transparent', color: alertsLoading || bulkRepairRunning ? 'var(--dim)' : 'var(--accent)', fontSize: 11, cursor: alertsLoading || bulkRepairRunning ? 'wait' : 'pointer', fontWeight: 600 }}>
-              {alertsLoading ? 'Memuat Queue...' : 'Refresh Guardrail'}
-            </button>
-            {can('wh:mapping_sync') && (
-              <button
-                onClick={handleBulkRepair}
-                disabled={bulkRepairRunning}
-                style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid rgba(245,158,11,0.32)', background: bulkRepairRunning ? 'transparent' : 'rgba(245,158,11,0.12)', color: bulkRepairRunning ? 'var(--dim)' : 'var(--tone-amber)', fontSize: 11, cursor: bulkRepairRunning ? 'wait' : 'pointer', fontWeight: 700 }}>
-                {bulkRepairRunning ? 'Repair Berjalan...' : 'Repair Semua Order Tanggal Ini'}
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginTop: 14 }}>
-          <KPICard
-            label="Backlog Total"
-            value={alertsLoaded ? totalAlertsCount.toLocaleString('id-ID') : alertsLoading ? '...' : '-'}
-            color={totalAlertsCount > 0 ? '#f59e0b' : 'var(--green)'}
-            sub={alertsLoaded ? `Tanggal ${fullDateID(date)}` : 'Queue sedang dimuat otomatis'}
-          />
-          <KPICard
-            label="Siap Direpair"
-            value={alertsLoaded ? queuePageStats.readyToRepair.toLocaleString('id-ID') : '-'}
-            color="#60a5fa"
-            sub={alertsLoaded ? 'Pada halaman queue aktif' : 'Menunggu queue'}
-          />
-          <KPICard
-            label="Butuh Item Mapping"
-            value={alertsLoaded ? (queuePageStats.needsProductMapping + queuePageStats.needsBusinessMapping).toLocaleString('id-ID') : '-'}
-            color="#f59e0b"
-            sub={alertsLoaded ? 'Produk/business mapping di page aktif' : 'Menunggu queue'}
-          />
-          <KPICard
-            label="Butuh Data Order"
-            value={alertsLoaded ? queuePageStats.needsOrderData.toLocaleString('id-ID') : '-'}
-            color="#94a3b8"
-            sub={alertsLoaded ? 'No lines / perlu re-sync order' : 'Menunggu queue'}
-          />
-        </div>
-
-        {alertsLoaded && (
-          <div style={{ marginTop: 12, padding: '10px 12px', borderRadius: 10, border: `1px solid ${totalAlertsCount > 0 ? 'rgba(245,158,11,0.24)' : 'rgba(16,185,129,0.24)'}`, background: totalAlertsCount > 0 ? 'rgba(245,158,11,0.08)' : 'rgba(16,185,129,0.08)', color: totalAlertsCount > 0 ? 'var(--tone-amber)' : 'var(--tone-green)', fontSize: 11, lineHeight: 1.5 }}>
-            {totalAlertsCount > 0
-              ? `Masih ada ${totalAlertsCount.toLocaleString('id-ID')} order yang deduction ledger-nya belum sama dengan target final. Breakdown kartu di atas mengikuti halaman queue aktif${alertsHasMore ? ' karena backlog lebih besar dari satu halaman' : ''}.`
-              : 'Tidak ada mismatch deduction yang terdeteksi untuk tanggal ini. Jalur deduction dan ledger saat ini konsisten.'}
-          </div>
-        )}
-
-        {!!bulkRepairError && (
-          <div style={{ marginTop: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(239,68,68,0.25)', background: 'rgba(239,68,68,0.08)', color: 'var(--tone-red)', fontSize: 11 }}>
-            {bulkRepairError}
-          </div>
-        )}
-
-        {bulkRepairResult && (
-          <div style={{ marginTop: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(96,165,250,0.22)', background: 'rgba(96,165,250,0.08)', color: 'var(--tone-blue)', fontSize: 11, lineHeight: 1.5 }}>
-            {`Repair ${fullDateID(bulkRepairResult.date)} selesai. Dicek ${bulkRepairResult.checked.toLocaleString('id-ID')} order, menulis ${bulkRepairResult.deducted.toLocaleString('id-ID')} deduction baru, membuat ${bulkRepairResult.reversed.toLocaleString('id-ID')} reversal, dan melewati ${bulkRepairResult.skipped.toLocaleString('id-ID')} item yang masih butuh mapping/data order.`}
-          </div>
-        )}
-      </div>
-
-      {/* ── Deduction Alerts ── */}
-      <div style={{ marginTop: 20, background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12, padding: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: alertsLoaded ? 10 : 0 }}>
-          <div>
-            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--tone-amber)' }}>Order Belum Deduct</div>
-            <div style={{ fontSize: 11, color: 'var(--dim)', marginTop: 2 }}>
-              Queue ini dimuat per halaman agar tetap stabil saat shipment harian ribuan.
-            </div>
-            {alertsLoaded && (
-              <div style={{ fontSize: 11, color: 'var(--dim)', marginTop: 6 }}>
-                {totalAlertsCount > 0
-                  ? `Menampilkan ${visibleAlertsStart}-${visibleAlertsEnd} dari ${totalAlertsCount} order bermasalah`
-                  : 'Tidak ada order bermasalah untuk tanggal ini.'}
-              </div>
-            )}
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {alertsLoaded && totalAlertsCount > alertsPageSize && (
-              <>
-                <button
-                  onClick={() => onLoadAlerts({ offset: Math.max(alertsOffset - alertsPageSize, 0) })}
-                  disabled={alertsLoading || alertsOffset === 0}
-                  style={{ padding: '5px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'transparent', color: alertsLoading || alertsOffset === 0 ? 'var(--dim)' : 'var(--text)', fontSize: 11, cursor: alertsLoading || alertsOffset === 0 ? 'not-allowed' : 'pointer', fontWeight: 600 }}>
-                  Sebelumnya
-                </button>
-                <button
-                  onClick={() => onLoadAlerts({ offset: alertsOffset + alertsPageSize })}
-                  disabled={alertsLoading || !alertsHasMore}
-                  style={{ padding: '5px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'transparent', color: alertsLoading || !alertsHasMore ? 'var(--dim)' : 'var(--text)', fontSize: 11, cursor: alertsLoading || !alertsHasMore ? 'not-allowed' : 'pointer', fontWeight: 600 }}>
-                  Berikutnya
-                </button>
-              </>
-            )}
-            <button
-              onClick={() => onLoadAlerts({ force: true, offset: 0 })}
-              disabled={alertsLoading}
-              style={{ padding: '5px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'transparent', color: alertsLoading ? 'var(--dim)' : 'var(--accent)', fontSize: 11, cursor: alertsLoading ? 'wait' : 'pointer', fontWeight: 600 }}>
-              {alertsLoading ? 'Memuat...' : alertsLoaded ? 'Refresh Halaman 1' : 'Muat Queue'}
-            </button>
-          </div>
-        </div>
-
-        {!!alertsError && (
-          <div style={{ marginTop: 10, fontSize: 11, color: 'var(--tone-red)' }}>{alertsError}</div>
-        )}
-
-        {alertsLoaded && !alertsLoading && alerts.length === 0 && !alertsError && (
-          <div style={{ marginTop: 10, fontSize: 12, color: 'var(--dim)' }}>Tidak ada order bermasalah untuk tanggal ini.</div>
-        )}
-
-        {alertsLoaded && alerts.length > 0 && (
-          <div style={{ overflowX: 'auto', marginTop: 10 }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                  {['Order ID', 'Business', 'Produk', 'Masalah', 'Aksi'].map(h => (
-                    <th key={h} style={{ padding: '6px 10px', textAlign: 'left', color: 'var(--dim)', fontWeight: 600, fontSize: 10, textTransform: 'uppercase' }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {alerts.map(a => {
-                  const result = syncResults[a.order_id];
-                  if (result?.ok) return null;
-                  const problemColors = {
-                    no_business_mapping: { bg: 'var(--badge-red-bg)', color: 'var(--red)', label: 'No Mapping' },
-                    no_product_mapping: { bg: 'var(--badge-yellow-bg)', color: 'var(--yellow)', label: 'Produk?' },
-                    no_order_lines: { bg: 'rgba(148,163,184,0.18)', color: 'var(--dim)', label: 'No Lines' },
-                    unknown: { bg: 'var(--accent-subtle)', color: 'var(--tone-indigo)', label: 'Belum Sync' },
-                  };
-                  const pc = problemColors[a.problem] || problemColors.unknown;
-                  const canSyncThisOrder = a.problem === 'unknown' && can('wh:mapping_sync');
-                  return (
-                    <tr key={a.order_id} style={{ borderBottom: '1px solid var(--bg-deep)' }}>
-                      <td style={{ padding: '6px 10px', fontFamily: 'monospace', fontSize: 11, fontWeight: 600 }}>{a.order_id}</td>
-                      <td style={{ padding: '6px 10px', fontFamily: 'monospace', fontSize: 11 }}>{a.business_code}</td>
-                      <td style={{ padding: '6px 10px', fontSize: 11, color: 'var(--text-secondary)', maxWidth: 200 }}>
-                        {a.product_lines.map(p => `${p.product_name} x${p.quantity}`).join(', ')}
-                      </td>
-                      <td style={{ padding: '6px 10px' }}>
-                        <span style={{ padding: '2px 8px', borderRadius: 4, fontSize: 10, fontWeight: 600, background: pc.bg, color: toneText(pc.color) }}>{pc.label}</span>
-                        <div style={{ fontSize: 10, color: 'var(--dim)', marginTop: 2 }}>{a.problem_detail}</div>
-                      </td>
-                      <td style={{ padding: '6px 10px' }}>
-                        {result && !result.ok ? (
-                          <span style={{ fontSize: 10, color: 'var(--red)' }}>{result.msg}</span>
-                        ) : !can('wh:mapping_sync') ? (
-                          <span style={{ fontSize: 10, color: 'var(--dim)' }}>Read only</span>
-                        ) : !canSyncThisOrder ? (
-                          a.problem === 'no_product_mapping' ? (
-                            <a
-                              href="/dashboard/warehouse-settings?tab=catalog-mapping"
-                              style={{ fontSize: 10, color: 'var(--accent)', textDecoration: 'none', fontWeight: 600 }}
-                            >
-                              Benahi Item Mapping
-                            </a>
-                          ) : (
-                            <span style={{ fontSize: 10, color: 'var(--dim)' }}>
-                              {a.problem === 'no_business_mapping' ? 'Benahi mapping business' : 'Cek data order'}
-                            </span>
-                          )
-                        ) : (
-                          <button
-                            onClick={async () => {
-                              setSyncingOrder(a.order_id);
-                              try {
-                                const r = await backfillSingleOrder(a.order_id);
-                                if (r.deducted > 0) {
-                                  setSyncResults(prev => ({ ...prev, [a.order_id]: { ok: true, msg: `${r.deducted} dideduct` } }));
-                                  onRefresh();
-                                  await onLoadAlerts({ force: true, offset: alertsOffset });
-                                } else {
-                                  setSyncResults(prev => ({ ...prev, [a.order_id]: { ok: false, msg: r.message || `0 dideduct, ${r.skipped} dilewati` } }));
-                                }
-                              } catch (err: any) {
-                                setSyncResults(prev => ({ ...prev, [a.order_id]: { ok: false, msg: err.message } }));
-                              }
-                              setSyncingOrder(null);
-                            }}
-                            disabled={syncingOrder === a.order_id}
-                            style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--accent)', fontSize: 11, cursor: syncingOrder === a.order_id ? 'wait' : 'pointer', fontWeight: 600, opacity: syncingOrder === a.order_id ? 0.5 : 1 }}>
-                            {syncingOrder === a.order_id ? '...' : 'Sync'}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-        </>
-      )}
-
-      {/* ── Deduction Summary (grouped by entity blocks) ── */}
-      <div style={{ marginTop: 20 }}>
-        {!showOperationalMovementSummary && (
-          <div style={{ marginBottom: 10, padding: '10px 12px', borderRadius: 10, border: '1px solid rgba(96,165,250,0.22)', background: 'rgba(96,165,250,0.08)', color: 'var(--tone-blue)', fontSize: 11, lineHeight: 1.55 }}>
-            Untuk {isGoLiveDate ? 'hari go-live ini' : 'periode pra-go-live'}, yang ditampilkan di bawah hanya deduction shipment `OUT` per tanggal kirim. Koreksi sistem bertipe `Masuk` tidak dimasukkan ke ringkasan ini.
-          </div>
-        )}
-        <button onClick={async () => {
-          const next = !showDeductLog;
-          setShowDeductLog(next);
-          if (next && !deductLogLoaded && !deductLogLoading) {
-            await onLoadDeductLog();
-          }
-        }}
-          style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center', gap: 6, color: 'var(--dim)', fontSize: 12, fontWeight: 600 }}>
-          <span style={{ transform: showDeductLog ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.2s', fontSize: 10 }}>&#9660;</span>
-          {deductLogLoaded
-            ? `Deduction Summary (${totalDeductedOrders} orders, ${deductLog.length} produk)`
-            : 'Deduction Summary (muat saat dibuka)'}
-        </button>
-        {showDeductLog && deductLogLoading && (
-          <div style={{ marginTop: 10, fontSize: 12, color: 'var(--dim)' }}>Memuat deduction summary...</div>
-        )}
-        {showDeductLog && !!deductLogError && (
-          <div style={{ marginTop: 10, fontSize: 12, color: 'var(--tone-red)' }}>{deductLogError}</div>
-        )}
-        {showDeductLog && deductLogLoaded && deductLog.length > 0 && (() => {
-          // Group by entity
-          const byEntity = new Map<string, typeof deductLog>();
-          deductLog.forEach(d => {
-            if (!byEntity.has(d.entity)) byEntity.set(d.entity, []);
-            byEntity.get(d.entity)!.push(d);
-          });
-          return (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 10 }}>
-              {Array.from(byEntity.entries()).sort(([a], [b]) => a.localeCompare(b)).map(([entity, rows]) => {
-                const totalQty = rows.reduce((s, r) => s + r.total_qty, 0);
-                return (
-                  <div key={entity} style={{ background: 'var(--bg)', borderRadius: 10, border: '1px solid var(--border)', overflow: 'hidden' }}>
-                    <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--text)' }}>{entity}</span>
-                      <span style={{ fontSize: 11, color: 'var(--dim)' }}>{rows.length} produk &middot; {totalQty.toLocaleString('id-ID')} unit</span>
-                    </div>
-                    <div style={{ overflowX: 'auto' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
-                        <thead>
-                          <tr style={{ borderBottom: '1px solid var(--border)' }}>
-                            {['Scalev Product', 'Warehouse Product', 'Business', 'Total Qty', 'Orders'].map(h => (
-                              <th key={h} style={{ padding: '6px 10px', textAlign: ['Total Qty', 'Orders'].includes(h) ? 'right' : 'left', color: 'var(--dim)', fontWeight: 600, fontSize: 10, textTransform: 'uppercase' }}>{h}</th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rows.map((d, i) => (
-                            <tr key={i} style={{ borderBottom: '1px solid var(--bg-deep)' }}>
-                              <td style={{ padding: '5px 10px', fontSize: 11, color: 'var(--text-secondary)' }}>{d.scalev_product}</td>
-                              <td style={{
-                                padding: '5px 10px',
-                                fontSize: 11,
-                                fontWeight: 600,
-                                color: deductionLabelsLookConsistent(d.scalev_product, d.warehouse_product) ? 'var(--text)' : 'var(--tone-amber)'
-                              }}>{d.warehouse_product}</td>
-                              <td style={{ padding: '5px 10px', fontFamily: 'monospace', fontSize: 10 }}>{d.business_codes}</td>
-                              <td style={{ padding: '5px 10px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, fontSize: 12 }}>{d.total_qty.toLocaleString('id-ID')}</td>
-                              <td style={{ padding: '5px 10px', textAlign: 'right', fontFamily: 'monospace', color: 'var(--dim)', fontSize: 11 }}>{d.order_count}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          );
-        })()}
-        {showDeductLog && deductLogLoaded && deductLog.length === 0 && !deductLogLoading && !deductLogError && (
-          <div style={{ marginTop: 10, fontSize: 12, color: 'var(--dim)' }}>Tidak ada deduction tercatat untuk tanggal ini.</div>
-        )}
-      </div>
-    </>
   );
 }
 

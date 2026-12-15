@@ -4,6 +4,13 @@ import {
   type WarehouseRtsAllocationSnapshot, type WarehouseRtsReturnMode,
   buildWarehouseRtsItemStoredNotes, sanitizeWarehouseRtsReturnMode,
 } from './warehouse-rts-notes';
+import {
+  fetchScalevOrdersForDate, fetchOutstandingLedgerByOrderProduct, readDailyQueuePage,
+  type ScalevOrderWarehouseSnapshot, type ScalevOrderLineForWarehouse,
+  type WarehouseUndeductedOrderIssue, type WarehouseUndeductedOrdersResult,
+} from './warehouse-daily-orders-internal';
+import { readDailyDeductionLog } from './warehouse-deduction-log-internal';
+export type { WarehouseUndeductedOrderIssue, WarehouseUndeductedOrdersResult } from './warehouse-daily-orders-internal';
 import { loadWarehouseProductsByIds } from './warehouse-products-internal';
 import {
   getStockReclassRequests as getStockReclassRequestsAction,
@@ -40,6 +47,7 @@ import {
   cancelSOSession as cancelSOSessionAction,
 } from './warehouse-stock-opname-actions';
 import {
+  chunkArray, QUANTITY_EPSILON, isMissingScalevOrderIdColumnError, isMissingScalevOrderIdParamError, isMissingRpcFunctionError,
   getCurrentUserId,
   getWarehouseMutationErrorMessage,
   type WarehouseMutationResult,
@@ -122,31 +130,6 @@ interface WarehouseDeductFifoParams {
   p_notes?: string | null;
   p_created_at?: string | null;
   p_scalev_order_id?: number | null;
-}
-
-interface ScalevOrderWarehouseSnapshot {
-  id: number;
-  order_id: string;
-  business_code: string | null;
-  business_name_raw?: string | null;
-  origin_business_name_raw?: string | null;
-  origin_raw?: string | null;
-  seller_business_code?: string | null;
-  origin_operator_business_code?: string | null;
-  origin_registry_id?: number | null;
-  raw_data?: any;
-  status?: string | null;
-  shipped_time?: string | null;
-  completed_time?: string | null;
-}
-
-interface ScalevOrderLineForWarehouse {
-  product_name: string;
-  quantity: number;
-  variant_sku?: string | null;
-  item_name_raw?: string | null;
-  item_owner_raw?: string | null;
-  stock_owner_business_code?: string | null;
 }
 
 interface ResolvedWarehouseTarget {
@@ -343,48 +326,9 @@ interface ResolvedScalevOrderWarehouseContext {
   raw_origin_name: string | null;
 }
 
-export interface WarehouseUndeductedOrderIssue {
-  order_id: string;
-  business_code: string | null;
-  product_lines: ScalevOrderLineForWarehouse[];
-  problem: string;
-  problem_detail: string;
-}
-
-export interface WarehouseUndeductedOrdersResult {
-  rows: WarehouseUndeductedOrderIssue[];
-  totalCount: number;
-  limit: number;
-  offset: number;
-  hasMore: boolean;
-}
-
 // ============================================================
 // HELPERS
 // ============================================================
-
-function getRpcErrorText(error: any) {
-  return [error?.message, error?.details, error?.hint].filter(Boolean).join(' | ');
-}
-
-function isMissingScalevOrderIdColumnError(error: any) {
-  const text = getRpcErrorText(error).toLowerCase();
-  return text.includes('scalev_order_id') && text.includes('column');
-}
-
-function isMissingScalevOrderIdParamError(error: any, functionName: string) {
-  const text = getRpcErrorText(error).toLowerCase();
-  return text.includes(functionName.toLowerCase()) && text.includes('p_scalev_order_id');
-}
-
-function isMissingRpcFunctionError(error: any, functionName: string) {
-  const text = getRpcErrorText(error).toLowerCase();
-  return (
-    text.includes(functionName.toLowerCase()) &&
-    (text.includes('function') || text.includes('schema cache')) &&
-    (text.includes('not find') || text.includes('does not exist') || text.includes('find the function'))
-  );
-}
 
 export async function callWarehouseDeductFifoCompat(
   svc: ReturnType<typeof createServiceSupabase>,
@@ -434,7 +378,6 @@ async function callWarehouseDeductFifoForWorkspace(
 
 const TERMINAL_SCALEV_ORDER_STATUSES = new Set(['shipped', 'completed']);
 const RETURNED_SCALEV_ORDER_STATUSES = new Set(['returned', 'rts', 'shipped_rts']);
-const QUANTITY_EPSILON = 0.000001;
 
 function isTerminalScalevOrderStatus(status?: string | null) {
   return TERMINAL_SCALEV_ORDER_STATUSES.has((status || '').toLowerCase());
@@ -1348,14 +1291,6 @@ async function queueWarehouseRtsVerification(
   };
 }
 
-function chunkArray<T>(items: T[], size: number) {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size));
-  }
-  return chunks;
-}
-
 function buildWarehouseFallbackLookupKey(scalevName: string, entity?: string | null, warehouse?: string | null) {
   return `${scalevName}::${entity || ''}::${warehouse || ''}`;
 }
@@ -1935,48 +1870,6 @@ function buildWarehouseIssueSummaryFromState(args: {
   };
 }
 
-async function fetchScalevOrdersForDate(
-  svc: ReturnType<typeof createServiceSupabase>,
-  date: string,
-  workspaceId: string,
-) {
-  const dayStart = `${date}T00:00:00+07:00`;
-  const dayEnd = `${date}T23:59:59.999+07:00`;
-  const orders: ScalevOrderWarehouseSnapshot[] = [];
-  let offset = 0;
-
-  while (true) {
-    const { data: page, error } = await svc
-      .from('scalev_orders')
-      .select(`
-        id,
-        order_id,
-        business_code,
-        business_name_raw,
-        origin_business_name_raw,
-        origin_raw,
-        seller_business_code,
-        origin_operator_business_code,
-        origin_registry_id,
-        status,
-        shipped_time,
-        completed_time
-      `)
-      .eq('workspace_id', workspaceId)
-      .in('status', ['shipped', 'completed'])
-      .gte('shipped_time', dayStart)
-      .lt('shipped_time', dayEnd)
-      .range(offset, offset + 999);
-    if (error) throw error;
-    if (!page || page.length === 0) break;
-    orders.push(...(page as ScalevOrderWarehouseSnapshot[]));
-    if (page.length < 1000) break;
-    offset += 1000;
-  }
-
-  return orders;
-}
-
 async function fetchScalevOrderLinesByOrderIds(
   svc: ReturnType<typeof createServiceSupabase>,
   workspaceId: string,
@@ -2432,104 +2325,6 @@ async function fetchFallbackWarehouseProducts(
     warehouse: row.warehouse,
     scalev_product_names: Array.isArray(row.scalev_product_names) ? row.scalev_product_names : [],
   })) as WarehouseFallbackProductRow[];
-}
-
-async function fetchOutstandingLedgerByOrderProduct(
-  svc: ReturnType<typeof createServiceSupabase>,
-  orders: ScalevOrderWarehouseSnapshot[],
-  workspaceId: string,
-) {
-  if (orders.length === 0) return new Map<string, Map<number, number>>();
-  const loadRows = async (useScalevOrderId: boolean) => {
-    const byOrder = new Map<string, Map<number, number>>();
-    const orderIdByDbId = new Map<number, string>();
-    const orderIdSet = new Set<string>();
-
-    for (const order of orders) {
-      orderIdByDbId.set(order.id, order.order_id);
-      orderIdSet.add(order.order_id);
-    }
-
-    for (const chunk of chunkArray(orders, 500)) {
-      const scalevOrderIds = chunk.map(order => order.id);
-      const rawOrderChunk = chunk.map(order => order.order_id);
-
-      const selectFields = useScalevOrderId
-        ? 'scalev_order_id, reference_id, warehouse_product_id, quantity'
-        : 'reference_id, warehouse_product_id, quantity';
-
-      let offset = 0;
-      while (true) {
-        let query = svc
-          .from('warehouse_stock_ledger')
-          .select(selectFields)
-          .eq('workspace_id', workspaceId)
-          .eq('reference_type', 'scalev_order');
-
-        query = useScalevOrderId
-          ? query.in('scalev_order_id', scalevOrderIds)
-          : query.in('reference_id', rawOrderChunk);
-
-        const { data, error } = await query.range(offset, offset + 999);
-        if (error) {
-          if (useScalevOrderId && isMissingScalevOrderIdColumnError(error)) {
-            return null;
-          }
-          throw error;
-        }
-        if (!data || data.length === 0) break;
-
-        for (const row of data as any[]) {
-          const resolvedOrderId = useScalevOrderId
-            ? orderIdByDbId.get(Number(row.scalev_order_id)) || row.reference_id
-            : row.reference_id;
-          if (!resolvedOrderId || !orderIdSet.has(resolvedOrderId)) continue;
-          const productId = Number(row.warehouse_product_id);
-          if (!byOrder.has(resolvedOrderId)) byOrder.set(resolvedOrderId, new Map<number, number>());
-          const productMap = byOrder.get(resolvedOrderId)!;
-          productMap.set(productId, (productMap.get(productId) || 0) + Number(row.quantity || 0));
-        }
-
-        if (data.length < 1000) break;
-        offset += 1000;
-      }
-    }
-
-    return byOrder;
-  };
-
-  const netByOrder = await loadRows(true) ?? await loadRows(false) ?? new Map<string, Map<number, number>>();
-  const outstandingByOrder = new Map<string, Map<number, number>>();
-  for (const [orderId, productMap] of Array.from(netByOrder.entries())) {
-    const outstanding = new Map<number, number>();
-    for (const [productId, netQty] of Array.from(productMap.entries())) {
-      if (netQty < -QUANTITY_EPSILON) {
-        outstanding.set(productId, Math.abs(netQty));
-      }
-    }
-    outstandingByOrder.set(orderId, outstanding);
-  }
-  return outstandingByOrder;
-}
-
-function normalizeWarehouseOrderLines(input: any): ScalevOrderLineForWarehouse[] {
-  let raw = input;
-  if (typeof raw === 'string') {
-    try {
-      raw = JSON.parse(raw);
-    } catch {
-      raw = [];
-    }
-  }
-
-  if (!Array.isArray(raw)) return [];
-
-  return raw
-    .map((line) => ({
-      product_name: String(line?.product_name || ''),
-      quantity: Number(line?.quantity || 0),
-    }))
-    .filter((line) => line.product_name && Number.isFinite(line.quantity) && line.quantity > 0);
 }
 
 export async function getStockReclassRequests(...args: Parameters<typeof getStockReclassRequestsAction>) {
@@ -3711,32 +3506,8 @@ export async function getUndeductedOrders(
   const isGoLiveDay = isWarehouseGoLiveDate(date, goLiveAt);
 
   if (!isGoLiveDay && reconcileMode === 'legacy_attribution') {
-    const rpcResult = await svc.rpc('warehouse_daily_undeducted_orders', {
-      p_workspace_id: workspaceId,
-      p_date: date,
-      p_limit: limit,
-      p_offset: offset,
-    });
-    if (rpcResult.error && !isMissingRpcFunctionError(rpcResult.error, 'warehouse_daily_undeducted_orders')) {
-      throw rpcResult.error;
-    }
-    if (!rpcResult.error && Array.isArray(rpcResult.data)) {
-      const rows = (rpcResult.data || []).map((row: any) => ({
-        order_id: row.order_id,
-        business_code: row.business_code || null,
-        product_lines: normalizeWarehouseOrderLines(row.product_lines),
-        problem: row.problem,
-        problem_detail: row.problem_detail,
-      })) as WarehouseUndeductedOrderIssue[];
-      const totalCount = Number((rpcResult.data || [])[0]?.total_count || 0);
-      return {
-        rows,
-        totalCount,
-        limit,
-        offset,
-        hasMore: offset + rows.length < totalCount,
-      };
-    }
+    const page = await readDailyQueuePage(svc, workspaceId, date, limit, offset);
+    if (page) return page;
   }
 
   const orders = (await fetchScalevOrdersForDate(svc, date, workspaceId))
@@ -3871,157 +3642,7 @@ export async function backfillSingleOrder(orderId: string) {
 export async function getDeductionLog(date: string) {
   const { workspaceId } = await requireWarehouseAccess('Daily Summary');
   const svc = createServiceSupabase();
-  const rpcResult = await svc.rpc('workspace_daily_deduction_summary', {
-    p_workspace_id: workspaceId,
-    p_date: date,
-  });
-  if (rpcResult.error && !isMissingRpcFunctionError(rpcResult.error, 'workspace_daily_deduction_summary')) {
-    throw rpcResult.error;
-  }
-  if (!rpcResult.error && Array.isArray(rpcResult.data)) {
-    const rows = (rpcResult.data || []).map((row: any) => ({
-      scalev_product: row.scalev_product,
-      warehouse_product: row.warehouse_product,
-      entity: row.entity,
-      total_qty: Number(row.total_qty || 0),
-      order_count: Number(row.order_count || 0),
-      business_codes: row.business_codes || '',
-    }));
-    return {
-      rows,
-      totalUniqueOrders: Number((rpcResult.data || [])[0]?.total_unique_orders || 0),
-    };
-  }
-
-  const dayStart = `${date}T00:00:00+07:00`;
-  const dayEnd = `${date}T23:59:59.999+07:00`;
-
-  // Paginate to avoid Supabase max_rows limit (default 1000)
-  const allData: any[] = [];
-  const PAGE_SIZE = 1000;
-  let offset = 0;
-  let includeScalevOrderId = true;
-  while (true) {
-    const selectFields = includeScalevOrderId
-      ? `
-        scalev_order_id,
-        reference_id,
-        quantity,
-        notes,
-        created_at,
-        warehouse_products!inner(name, entity)
-      `
-      : `
-        reference_id,
-        quantity,
-        notes,
-        created_at,
-        warehouse_products!inner(name, entity)
-      `;
-
-    const { data: page, error: pgErr } = await svc
-      .from('warehouse_stock_ledger')
-      .select(selectFields)
-      .eq('workspace_id', workspaceId)
-      .eq('reference_type', 'scalev_order')
-      .eq('movement_type', 'OUT')
-      .gte('created_at', dayStart)
-      .lt('created_at', dayEnd)
-      .order('created_at', { ascending: false })
-      .range(offset, offset + PAGE_SIZE - 1);
-    if (pgErr && includeScalevOrderId && isMissingScalevOrderIdColumnError(pgErr)) {
-      includeScalevOrderId = false;
-      offset = 0;
-      allData.length = 0;
-      continue;
-    }
-    if (pgErr) throw pgErr;
-    if (!page || page.length === 0) break;
-    allData.push(...page);
-    if (page.length < PAGE_SIZE) break;
-    offset += PAGE_SIZE;
-  }
-  const data = allData;
-
-  if (data.length === 0) return { rows: [], totalUniqueOrders: 0 };
-
-  // Get business_code for each order
-  const orderIds = Array.from(new Set(data.map(d => d.reference_id)));
-  const orderDbIds = includeScalevOrderId
-    ? Array.from(new Set(data.map(d => d.scalev_order_id).filter((id): id is number => typeof id === 'number')))
-    : [];
-  const bizByOrderId = new Map<string, string>();
-  const bizByDbId = new Map<number, string>();
-
-  for (let i = 0; i < orderDbIds.length; i += 200) {
-    const chunk = orderDbIds.slice(i, i + 200);
-    const { data: orders } = await svc
-      .from('scalev_orders')
-      .select('id, business_code')
-      .eq('workspace_id', workspaceId)
-      .in('id', chunk);
-    (orders || []).forEach(o => bizByDbId.set(o.id, o.business_code));
-  }
-
-  for (let i = 0; i < orderIds.length; i += 200) {
-    const chunk = orderIds.slice(i, i + 200);
-    const { data: orders } = await svc
-      .from('scalev_orders')
-      .select('order_id, business_code')
-      .eq('workspace_id', workspaceId)
-      .in('order_id', chunk);
-    (orders || []).forEach(o => bizByOrderId.set(o.order_id, o.business_code));
-  }
-
-  // Aggregate by scalev_product + warehouse_product + entity
-  const grouped = new Map<string, {
-    scalev_product: string; warehouse_product: string; entity: string;
-    total_qty: number; order_count: number;
-    order_ids: Set<string>; business_codes: Set<string>;
-  }>();
-  const allOrderIds = new Set<string>();
-
-  for (const d of data) {
-    const notesMatch = (d.notes || '').match(/(?:Auto|Backfill|Auto-deduct): (.+?) x[\d.]+/);
-    const wp = d.warehouse_products as any;
-    const scalevProduct = notesMatch ? notesMatch[1] : d.notes || '-';
-    const warehouseProduct = wp?.name || '-';
-    const entity = wp?.entity || '-';
-    const key = `${scalevProduct}||${warehouseProduct}||${entity}`;
-
-    if (!grouped.has(key)) {
-      grouped.set(key, {
-        scalev_product: scalevProduct,
-        warehouse_product: warehouseProduct,
-        entity,
-        total_qty: 0,
-        order_count: 0,
-        order_ids: new Set(),
-        business_codes: new Set(),
-      });
-    }
-    const row = grouped.get(key)!;
-    row.total_qty += Math.abs(Number(d.quantity));
-    row.order_ids.add(d.reference_id);
-    allOrderIds.add(d.reference_id);
-    const biz = includeScalevOrderId && typeof d.scalev_order_id === 'number'
-      ? bizByDbId.get(d.scalev_order_id) || bizByOrderId.get(d.reference_id)
-      : bizByOrderId.get(d.reference_id);
-    if (biz) row.business_codes.add(biz);
-  }
-
-  const rows = Array.from(grouped.values())
-    .map(g => ({
-      scalev_product: g.scalev_product,
-      warehouse_product: g.warehouse_product,
-      entity: g.entity,
-      total_qty: g.total_qty,
-      order_count: g.order_ids.size,
-      business_codes: Array.from(g.business_codes).join(', '),
-    }))
-    .sort((a, b) => b.total_qty - a.total_qty);
-
-  return { rows, totalUniqueOrders: allOrderIds.size };
+  return readDailyDeductionLog(svc, workspaceId, date);
 }
 
 // Next.js requires explicit async exports in a use-server module. These wrappers

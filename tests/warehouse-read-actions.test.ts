@@ -226,3 +226,95 @@ test('RTS batches include later pages and never return a partial selection on re
   h.control.fail = table => table === 'warehouse_batches' ? 'offline' : null;
   await assert.rejects(h.reads.getRtsBatches([1]), { message: 'offline' });
 });
+
+const dailyWorkspace = () => workspace({ warehouse_reconcile_mode: 'legacy_attribution' });
+
+test('Daily reads check Warehouse access before any queries and protect repair separately', async () => {
+  const h = warehouseHarness();
+  h.control.denyTab = true;
+  await assert.rejects(h.actions.getDeductionLog('2026-05-02'), /Forbidden/);
+  await assert.rejects(h.actions.getUndeductedOrders('2026-05-02'), /Forbidden/);
+  h.control.denyTab = false;
+  h.control.denyPermission = true;
+  await assert.rejects(h.actions.backfillSingleOrder('A'), /Forbidden/);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.rpcCalls, []);
+});
+
+test('Daily queue enforces cutoff, scopes and clamps RPC pagination and decodes only valid product lines', async () => {
+  const h = warehouseHarness({ workspaces: [dailyWorkspace()] });
+  h.control.rpcData.warehouse_daily_undeducted_orders = [{
+    order_id: 'A', total_count: '503', problem: 'unknown', product_lines: JSON.stringify([
+      { product_name: 'Tea', quantity: '2' }, { product_name: 'Skip', quantity: 0 },
+    ]),
+  }];
+  assert.equal((await h.actions.getUndeductedOrders('2026-04-30')).totalCount, 0);
+  assert.equal((await h.actions.getUndeductedOrders('2026-05-01')).totalCount, 0);
+  assert.equal(h.rpcCalls.length, 0);
+  const page = await h.actions.getUndeductedOrders('2026-05-02', { limit: 650, offset: 500 });
+  assert.deepEqual(h.rpcCalls, [{ name: 'warehouse_daily_undeducted_orders',
+    args: { p_workspace_id: W, p_date: '2026-05-02', p_limit: 500, p_offset: 500 } }]);
+  assert.deepEqual(page.rows[0].product_lines, [{ product_name: 'Tea', quantity: 2 }]);
+  assert.deepEqual([page.totalCount, page.hasMore, page.offset, page.limit], [503, true, 500, 500]);
+});
+
+test('Daily deduction summary uses scoped RPC totals even for historical dates', async () => {
+  const h = warehouseHarness();
+  h.control.rpcData.workspace_daily_deduction_summary = [{
+    scalev_product: 'Tea', warehouse_product: 'Tea FG', entity: 'JHN', total_qty: '8', order_count: '4', total_unique_orders: '3',
+  }];
+  const log = await h.actions.getDeductionLog('2026-04-30');
+  assert.deepEqual(h.rpcCalls, [{ name: 'workspace_daily_deduction_summary', args: { p_workspace_id: W, p_date: '2026-04-30' } }]);
+  assert.deepEqual([log.totalUniqueOrders, log.rows[0].total_qty, log.rows[0].order_count, log.rows[0].business_codes], [3, 8, 4, '']);
+  assert.equal(h.calls.length, 0);
+});
+
+test('Daily log fallback pages past 1000 OUT entries and groups unique orders inside the active workspace', async () => {
+  const out = (id: number, extra = {}) => ledger(id, { movement_type: 'OUT', quantity: -2, reference_type: 'scalev_order',
+    reference_id: 'A', scalev_order_id: 3, notes: 'Auto: Tea x2', warehouse_products: { name: 'Tea FG', entity: 'JHN' }, ...extra });
+  const h = warehouseHarness({ warehouse_stock_ledger: [
+    ...Array.from({ length: 1001 }, (_, i) => out(i + 1)), out(1002, { workspace_id: B }),
+    out(1003, { movement_type: 'IN' }), out(1004, { created_at: '2026-05-02T17:00:00Z' }),
+  ], scalev_orders: [{ id: 3, order_id: 'A', workspace_id: W, business_code: 'RTI' },
+    { id: 4, order_id: 'A', workspace_id: B, business_code: 'OTHER' }] });
+  h.control.rpcError = 'function workspace_daily_deduction_summary does not exist';
+  const log = await h.actions.getDeductionLog('2026-05-02');
+  assert.deepEqual(log, { totalUniqueOrders: 1, rows: [{ scalev_product: 'Tea', warehouse_product: 'Tea FG',
+    total_qty: 2002, order_count: 1, entity: 'JHN', business_codes: 'RTI' }] });
+  assert.ok(h.calls.some(c => c.bounds?.[0] === 1000));
+  assert.ok(h.calls.every(c => c.operation === 'read'));
+});
+
+test('Daily RPC errors other than missing functions do not trigger fallback reads', async () => {
+  const h = warehouseHarness({ workspaces: [dailyWorkspace()] });
+  h.control.rpcError = 'unavailable';
+  await assert.rejects(h.actions.getDeductionLog('2026-05-02'), { message: 'unavailable' });
+  await assert.rejects(h.actions.getUndeductedOrders('2026-05-02'), { message: 'unavailable' });
+  assert.ok(h.calls.every(c => c.table === 'workspaces'));
+});
+
+test('Daily fallback scopes shipped orders by Jakarta day and nets reversals per order and product', async () => {
+  const order = (id: number, extra = {}) => ({
+    id, order_id: 'ORDER-' + id, workspace_id: W, business_code: 'RTI', status: 'shipped',
+    shipped_time: '2026-05-01T17:00:00.000Z', ...extra,
+  });
+  const entry = (id: number, quantity: number, extra = {}) => ledger(id, {
+    reference_type: 'scalev_order', scalev_order_id: 1, reference_id: 'OLD-REF', quantity, ...extra,
+  });
+  const h = warehouseHarness({
+    scalev_orders: [order(1), order(2, { status: 'completed' }), order(3, { workspace_id: B }),
+      order(4, { status: 'cancelled' }), order(5, { shipped_time: '2026-05-02T17:00:00.000Z' })],
+    warehouse_stock_ledger: [
+      entry(1, -7), entry(2, 2), entry(3, -3, { workspace_id: B }),
+      entry(4, -1, { warehouse_product_id: 2 }), entry(5, 1, { warehouse_product_id: 2 }),
+      entry(6, -6, { scalev_order_id: 2 }), entry(7, -1, { reference_type: 'manual' }),
+    ],
+  });
+  const reads = h.load('warehouse-daily-orders-internal') as typeof import('../lib/warehouse-daily-orders-internal');
+  const client = h.client as unknown as Parameters<typeof reads.fetchScalevOrdersForDate>[0];
+  const orders = await reads.fetchScalevOrdersForDate(client, '2026-05-02', W);
+  assert.deepEqual(orders.map(row => row.id), [1, 2]);
+  const net = await reads.fetchOutstandingLedgerByOrderProduct(client, orders, W);
+  assert.deepEqual(net, new Map([['ORDER-1', new Map([[1, 5]])], ['ORDER-2', new Map([[1, 6]])]]));
+  assert.ok(h.calls.every(c => c.operation === 'read'));
+});
