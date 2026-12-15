@@ -68,13 +68,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       },
     },
     '@/lib/warehouse-stock-opname-actions': {},
-    '@/lib/warehouse-stock-movement-actions': {
-      getDisposeBatchOptions: options.disposeOptions,
-      recordDispose: async (productId: number, batchId: number | null, quantity: number) => {
-        requests.push({ action:'dispose', productId, batchId, quantity });
-        throw new Error('Stop after inspecting submission');
-      },
-    },
+    '@/lib/warehouse-stock-movement-actions': {},
     '@/lib/warehouse-ledger-actions': {
       getWarehouseRTSVerifications: async () => [{ id: 8, status: 'pending', order_id: 'RTS-8',
         expected_total_qty: 2, items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] }],
@@ -107,6 +101,15 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
     recharts: Object.fromEntries(['BarChart', 'Bar', 'XAxis', 'YAxis', 'Tooltip', 'ResponsiveContainer', 'Legend', 'CartesianGrid'].map(name => [name, ({ children }: any) => <div>{children}</div>])),
   };
+  if (options.disposeOptions) {
+    stubs['@/lib/warehouse-stock-movement-actions'] = {
+      getDisposeBatchOptions: options.disposeOptions,
+      recordDispose: async (productId: number, batchId: number | null, quantity: number) => {
+        requests.push({ action:'dispose', productId, batchId, quantity });
+        throw new Error('Stop after inspecting submission');
+      },
+    };
+  }
   const cache = new Map<string, any>();
   function load(file: string): any {
     if (cache.has(file)) return cache.get(file);
