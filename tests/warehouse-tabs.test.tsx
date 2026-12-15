@@ -46,6 +46,12 @@ type AuditRow = Omit<(typeof ledgerRows)[number], 'quantity' | 'running_balance'
 };
 type AuditData = { stock: number; opening: number; rows: AuditRow[] };
 type MountOptions = {
+  confirmRepair?: (message: string) => boolean;
+  repair?: (url: string, init: RequestInit) => Promise<Response>;
+  daily?: (date: string) => Promise<unknown>;
+  alerts?: (date: string, options: { limit: number; offset: number }) => Promise<unknown>;
+  log?: (date: string) => Promise<unknown>;
+  sync?: (id: string) => Promise<unknown>;
   can?: (permission: string) => boolean;
   history?: Record<string, unknown>;
   reclass?: Record<string, unknown>;
@@ -107,14 +113,15 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       ...options.reclass,
     },
     '@/lib/warehouse-ledger-actions': {
-      backfillSingleOrder: options.rtsResync,
+      backfillSingleOrder: options.sync ?? options.rtsResync,
       getWarehouseRTSReturnTargets: async () => options.rtsTargets ?? [],
       completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
         requests.push({ action: 'completeRTS', id, payload });
         if (options.rtsComplete) return options.rtsComplete();
         return { success: true };
       },
-      getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
+      getDeductionLog: options.log,
+      getUndeductedOrders: options.alerts ?? (async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false })),
     },
     '@/lib/warehouse-stock-read-actions': {
       getWipEventHistory: options.wipHistory ?? (async () => []),
@@ -126,7 +133,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       getBatches: options.productBatches ?? (async () => [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }]),
       getWarehouseStockCheck: options.check ?? (async () => null),
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
-      getDailyMovementSummary: async () => [],
+      getDailyMovementSummary: options.daily ?? (async () => []),
       getStockByBatch: async () => { requests.push({ action: 'batch' }); return data.batches; },
       getStockBalance: async (productId: number) => {
         requests.push({ action: 'balance', productId });
@@ -160,13 +167,19 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     const source = readFileSync(file, 'utf8');
     const code = transpileModule(source, { compilerOptions: { jsx: JsxEmit.ReactJSX, module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
     const exports: any = {};
-    new Function('require', 'exports', code)((name: string) => {
+    const requireLocal = (name: string) => {
       if (name in stubs) return stubs[name];
       const base = name.startsWith('@/') ? resolve(repository, name.slice(2)) : resolve(dirname(file), name);
       assert.ok(base.startsWith(resolve(repository, 'components/warehouse') + '/') || base.startsWith(resolve(repository, 'lib/warehouse-')), `Unexpected dependency: ${name}`);
       const target = ['.tsx', '.ts'].map(extension => base + extension).find(existsSync);
       assert.ok(target, `Missing local module: ${name}`); return load(target);
-    }, exports);
+    };
+    if (file.endsWith('/DailyDeductionQueue.tsx')) {
+      const fakeWindow = { confirm: options.confirmRepair ?? (() => false) };
+      new Function('require', 'exports', 'window', 'fetch', code)(requireLocal, exports, fakeWindow, options.repair);
+    } else {
+      new Function('require', 'exports', code)(requireLocal, exports);
+    }
     cache.set(file, exports); return exports;
   }
   const Page = load(resolve(repository, 'app/dashboard/warehouse/page.tsx')).default;
@@ -1722,4 +1735,250 @@ test('RTS remount clears previous draft quantities, batch choices and errors aft
   await page.click(rtsDone);
   const [item] = page.sent()[0].payload.items;
   assert.deepEqual([item.restockQty, item.targetBatchId], [2, 12]);
+});
+
+const dailyRow = (name: string, entity = 'RLB') => ({
+  product_id: 1, product_name: name, category: 'fg', entity,
+  total_in: 10, total_out: -4, total_adjust: -1, net_change: 5,
+});
+const dailyIssue = (order_id: string, problem = 'unknown') => ({
+  order_id, problem, business_code: 'RTI', product_lines: [{ product_name: 'Teh', quantity: 2 }], problem_detail: problem,
+});
+function dailyQueue(offset = 0) {
+  return {
+    rows: [dailyIssue('ORDER-' + offset), dailyIssue('NEED-MAP', 'no_product_mapping')],
+    offset, limit: 100, hasMore: !offset, totalCount: 102,
+  };
+}
+const logButton = '▼Deduction Summary (muat saat dibuka)';
+
+test('Daily Summary keeps pre-go-live history read-only and filters signed movement totals on the cutoff day', async t => {
+  const dates: string[] = [];
+  const page = await mount(t, {
+    daily: async date => { dates.push(date); return [dailyRow('Alpha'), { ...dailyRow('Beta', 'JHN'), product_id: 2 }]; },
+    alerts: async date => { dates.push(date); return dailyQueue(); },
+    log: async date => ({ rows: [], totalUniqueOrders: 0, date }),
+  });
+  await page.change('date', '2020-04-20');
+  assert.match(page.content(), /Shipment Pra-Go-Live/);
+  assert.doesNotMatch(page.content(), /Guardrail Deduction|Repair Semua|ORDER-0|Alpha/);
+  assert.ok(!dates.includes('2020-04-20'));
+  await page.click(logButton);
+  assert.match(page.content(), /Tidak ada deduction tercatat/);
+  await page.change('date', '2020-04-21');
+  assert.match(page.content(), /hanya menghitung ledger setelah go-live/);
+  assert.match(page.content(), /TOTAL \(2 produk\)\+20-8-2\+10/);
+  await page.click('JHN (1)');
+  assert.doesNotMatch(page.content(), /Alpha/);
+  assert.match(page.content(), /Beta.*TOTAL \(1 produk\)\+10-4-1\+5/);
+  await page.click('JHN (1)');
+  await page.change('date', '2020-04-22');
+  assert.doesNotMatch(page.content(), /hanya menghitung ledger/);
+  assert.match(page.content(), /Alpha.*Beta/);
+});
+
+test('Daily Summary pending activation never requests movements or a repair queue', async t => {
+  let reads = 0;
+  const page = await mount(t, { state: { goLiveAt: null },
+    daily: async () => { reads++; return []; }, alerts: async () => { reads++; return dailyQueue(); } });
+  await page.change('date', '2020-04-21');
+  assert.equal(reads, 0);
+  assert.match(page.content(), /Hari Stock Opname/);
+  assert.doesNotMatch(page.content(), /Repair Semua|Guardrail Deduction/);
+});
+
+test('Daily Summary pages by 100, resets on date change and hides all repair actions without mapping permission', async t => {
+  const calls: number[] = [];
+  const page = await mount(t, { can: key => key !== 'wh:mapping_sync', alerts: async (_date, options) => {
+    assert.equal(options.limit, 100);
+    calls.push(options.offset);
+    return dailyQueue(options.offset);
+  } });
+  assert.match(page.content(), /Read only/);
+  assert.doesNotMatch(page.content(), /Repair Semua|Benahi Item Mapping/);
+  await page.click('Berikutnya');
+  assert.match(page.content(), /Menampilkan 101-102 dari 102.*ORDER-100/);
+  assert.equal(page.button('Berikutnya').props.disabled, true);
+  await page.click('Sebelumnya');
+  await page.click('Berikutnya');
+  await page.change('date', '2020-04-22');
+  assert.deepEqual(calls, [0, 100, 0, 100, 0]);
+  assert.equal(page.button('Sebelumnya').props.disabled, true);
+});
+
+test('Daily Summary only offers sync on eligible rows and reloads the current page on success', async t => {
+  const calls: number[] = [];
+  const page = await mount(t, {
+    alerts: async (_date, options) => { calls.push(options.offset); return dailyQueue(options.offset); },
+    sync: async id => { assert.equal(id, 'ORDER-100'); return { deducted: 1 }; },
+  });
+  await page.click('Berikutnya');
+  assert.match(page.content(), /Repair Semua Order Tanggal Ini.*Benahi Item Mapping/);
+  await page.click('Sync');
+  assert.deepEqual(calls, [0, 100, 100]);
+  assert.doesNotMatch(page.content(), /ORDER-100/);
+});
+
+test('Daily Summary opens the deduction log lazily, sorts by entity and keeps unique order totals', async t => {
+  const reads: string[] = [];
+  const page = await mount(t, { log: async date => {
+    reads.push(date);
+    return { rows: ['RLB', 'JHN'].map(entity => ({
+      scalev_product: 'Tea-' + entity, warehouse_product: 'Tea', entity, total_qty: 2, order_count: 1, business_codes: 'RTI',
+    })), totalUniqueOrders: 1 };
+  } });
+  assert.equal(reads.length, 0);
+  await page.click(logButton);
+  assert.match(page.content(), /1 orders, 2 produk.*Tea-JHN.*Tea-RLB/);
+  await page.click('▼Deduction Summary (1 orders, 2 produk)');
+  await page.click('▼Deduction Summary (1 orders, 2 produk)');
+  assert.equal(reads.length, 1);
+});
+
+test('Daily Summary ignores the previous date when a slow movement read finishes last', async t => {
+  let finish!: (rows: unknown[]) => void;
+  const page = await mount(t, { daily: async date => date === '2020-04-22'
+    ? new Promise(resolve => { finish = resolve; }) : [dailyRow('NEW-DATE')] });
+  await page.change('date', '2020-04-22');
+  await page.change('date', '2020-04-23');
+  await act(async () => finish([dailyRow('OLD-DATE')]));
+  assert.match(page.content(), /NEW-DATE/);
+  assert.doesNotMatch(page.content(), /OLD-DATE/);
+});
+
+test('Daily Summary leaves a failed queue visible until an explicit retry', async t => {
+  let reads = 0;
+  const page = await mount(t, { alerts: async () => {
+    if (++reads === 1) throw new Error('Queue unavailable');
+    return dailyQueue();
+  } });
+  assert.equal(reads, 1);
+  assert.match(page.content(), /Queue unavailable/);
+  assert.doesNotMatch(page.content(), /Queue sedang dimuat otomatis/);
+  await page.click('Muat Queue');
+  assert.equal(reads, 2);
+  assert.match(page.content(), /ORDER-0/);
+});
+
+test('Daily Summary does not report zero movements if the read failed', async t => {
+  const page = await mount(t, { daily: async () => { throw new Error('Movement unavailable'); } });
+  assert.match(page.content(), /Movement unavailable/);
+  assert.doesNotMatch(page.content(), /Tidak ada pergerakan|Semua \(0\)/);
+});
+
+test('Daily Summary discards late queue and deduction log responses after a date change', async t => {
+  let finishQueue!: (result: unknown) => void;
+  let finishLog!: (result: unknown) => void;
+  const page = await mount(t, {
+    alerts: async date => date === '2020-04-22'
+      ? new Promise(resolve => { finishQueue = resolve; }) : dailyQueue(),
+    log: async date => date === '2020-04-22'
+      ? new Promise(resolve => { finishLog = resolve; }) : { rows: [], totalUniqueOrders: 0 },
+  });
+  await page.change('date', '2020-04-22');
+  let pending!: Promise<void>;
+  await act(async () => { pending = page.button(logButton).props.onClick(); });
+  await page.change('date', '2020-04-23');
+  await page.click(logButton);
+  await act(async () => {
+    finishQueue(dailyQueue(100));
+    finishLog({ rows: [], totalUniqueOrders: 81 });
+    await pending;
+  });
+  assert.match(page.content(), /ORDER-0.*0 orders, 0 produk/);
+  assert.doesNotMatch(page.content(), /ORDER-100|81 orders/);
+});
+
+test('Daily Summary confirms the original repair date and keeps bulk repair locked across date changes', async t => {
+  const requests: unknown[] = [];
+  let approve = false;
+  let complete!: (response: Response) => void;
+  const page = await mount(t, {
+    alerts: async () => dailyQueue(),
+    confirmRepair: () => approve,
+    repair: async (url, init) => {
+      requests.push([url, init.method, JSON.parse(String(init.body))]);
+      return new Promise(resolve => { complete = resolve; });
+    },
+  });
+  const label = 'Repair Semua Order Tanggal Ini';
+  await page.change('date', '2020-04-22');
+  await page.click(label);
+  assert.deepEqual(requests, []);
+  approve = true;
+  let pending!: Promise<void>;
+  await act(async () => { pending = page.button(label).props.onClick(); });
+  await page.change('date', '2020-04-23');
+  assert.equal(page.button('Repair Berjalan...').props.disabled, true);
+  await act(async () => {
+    complete(Response.json({ checked: 19 }));
+    await pending;
+  });
+  assert.equal(page.button(label).props.disabled, false);
+  assert.deepEqual(requests, [['/api/warehouse-deduction-repair', 'POST', { date: '2020-04-22' }]]);
+});
+
+for (const mode of ['single', 'bulk'] as const) {
+  test(`Daily Summary keeps ${mode} locked and reloads the live queue and log after leaving and returning to a date`, async t => {
+    let finish!: () => void;
+    let calls = 0;
+    let committed = false;
+    const waitForCommit = async () => {
+      calls++;
+      await new Promise<void>(resolve => { finish = resolve; });
+      committed = true;
+    };
+    const page = await mount(t, {
+      alerts: async () => committed ? { ...dailyQueue(), rows: [], totalCount: 0, hasMore: false } : dailyQueue(),
+      log: async () => ({ rows: [], totalUniqueOrders: committed ? 7 : 0 }),
+      sync: async () => { await waitForCommit(); return { deducted: 1 }; },
+      confirmRepair: () => true,
+      repair: async () => { await waitForCommit(); return Response.json({ checked: 1 }); },
+    });
+    await page.change('date', '2020-04-22');
+    const bulk = 'Repair Semua Order Tanggal Ini';
+    const start = page.button(mode === 'single' ? 'Sync' : bulk).props.onClick;
+    let pending!: Promise<void>;
+    await act(async () => { pending = start(); });
+    await page.change('date', '2020-04-23');
+    await page.change('date', '2020-04-22');
+    await page.click(logButton);
+    assert.match(page.content(), /0 orders, 0 produk/);
+    assert.equal(page.button(mode === 'single' ? '...' : 'Sync').props.disabled, true);
+    assert.equal(page.button(mode === 'single' ? bulk : 'Repair Berjalan...').props.disabled, true);
+    await act(async () => { await start(); });
+    assert.equal(calls, 1);
+    await act(async () => { finish(); await pending; });
+    assert.equal(page.button(bulk).props.disabled, false);
+    assert.doesNotMatch(page.content(), /ORDER-0/);
+    assert.match(page.content(), /7 orders, 0 produk/);
+  });
+}
+
+test('Daily Summary shows all entities when the selected entity is absent on the next date', async t => {
+  const page = await mount(t, { daily: async date => date === '2020-04-23'
+    ? [dailyRow('Beta', 'JHN')] : [dailyRow('Alpha')] });
+  await page.change('date', '2020-04-22');
+  await page.click('RLB (1)');
+  await page.change('date', '2020-04-23');
+  assert.match(page.content(), /Beta.*TOTAL \(1 produk\)/);
+  assert.doesNotMatch(page.content(), /Tidak ada pergerakan/);
+});
+
+test('Daily Summary returns to the first page when sync empties the last page', async t => {
+  const calls: number[] = [];
+  let done = false;
+  const page = await mount(t, {
+    alerts: async (_date, { offset }) => {
+      calls.push(offset);
+      if (!done) return dailyQueue(offset);
+      return { ...dailyQueue(offset), rows: offset ? [] : [dailyIssue('REMAINING')], totalCount: offset ? 0 : 1, hasMore: false };
+    },
+    sync: async () => { done = true; return { deducted: 1 }; },
+  });
+  await page.click('Berikutnya');
+  await page.click('Sync');
+  assert.deepEqual(calls, [0, 100, 100, 0]);
+  assert.match(page.content(), /REMAINING/);
+  assert.doesNotMatch(page.content(), /Tidak ada mismatch/);
 });

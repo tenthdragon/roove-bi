@@ -190,3 +190,38 @@ export async function incrementBatchQuantityOrThrow(
 
   return batch;
 }
+
+export const QUANTITY_EPSILON = 0.000001;
+
+export function chunkArray<T>(items: T[], size: number) {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function getRpcErrorText(error: unknown) {
+  if (!error || typeof error !== 'object') return '';
+  const detail = error as { message?: unknown; details?: unknown; hint?: unknown };
+  return [detail.message, detail.details, detail.hint].filter(Boolean).join(' | ');
+}
+
+export function isMissingScalevOrderIdColumnError(error: unknown) {
+  const text = getRpcErrorText(error).toLowerCase();
+  return text.includes('scalev_order_id') && text.includes('column');
+}
+
+export function isMissingScalevOrderIdParamError(error: unknown, functionName: string) {
+  const text = getRpcErrorText(error).toLowerCase();
+  return text.includes(functionName.toLowerCase()) && text.includes('p_scalev_order_id');
+}
+
+export function isMissingRpcFunctionError(error: unknown, functionName: string) {
+  const text = getRpcErrorText(error).toLowerCase();
+  return (
+    text.includes(functionName.toLowerCase()) &&
+    (text.includes('function') || text.includes('schema cache')) &&
+    (text.includes('not find') || text.includes('does not exist') || text.includes('find the function'))
+  );
+}
