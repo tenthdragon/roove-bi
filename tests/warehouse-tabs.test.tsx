@@ -118,6 +118,11 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
     '@/lib/warehouse-stock-read-actions': {
       getWipEventHistory: options.wipHistory ?? (async () => []),
+      getRtsBatches: async (ids: number[]) => {
+        requests.push({ action: 'rtsBatches', ids });
+        return Object.fromEntries(await Promise.all(ids.map(async id => [id, options.productBatches
+          ? await options.productBatches(id) : [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }]])));
+      },
       getBatches: options.productBatches ?? (async () => [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }]),
       getWarehouseStockCheck: options.check ?? (async () => null),
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
@@ -1590,7 +1595,7 @@ test('RTS rechecks the active lot count at submit and keeps the operator quantit
   await page.click(rtsDone);
   const [item] = page.sent()[0].payload.items;
   assert.deepEqual([item.targetBatchId, item.restockQty], [13, 1]);
-  assert.ok(!('manualReview' in item));
+  assert.ok(!('batchReview' in item));
 });
 
 test('RTS rechecks a manually chosen WIP lot when its risk changes', async t => {
@@ -1625,3 +1630,44 @@ test('RTS refuses to save on batch refresh failure and accepts one retry despite
   assert.equal(page.sent().length, 1);
   assert.equal(reads, 3);
 });
+
+test('RTS checks all distinct receipt products in one action and skips zero receipts', async t => {
+  const page = await openRts(t, { queue: async () => ({
+    pendingCount: 1, pendingQty: 4, completedCount: 0, next: null,
+    rows: [{ id: 8, status: 'pending', order_id: 'RTS-8', expected_total_qty: 4,
+      items: [10, 20, 10, 30].map((id, i) => ({ id: 80 + i, warehouse_product_id: id,
+        expected_qty: 1, restock_qty: id === 30 ? 0 : 1, warehouse_products: auditProducts[0] })) }],
+  }) });
+  await page.click(rtsDone);
+  assert.equal(page.sent().length, 1);
+  assert.deepEqual(page.requests.filter(r => r.action === 'rtsBatches').map(r => r.ids), [[10, 20, 30], [10, 20]]);
+});
+
+for (const change of [{ batch_code: 'NEW' }, { expired_date: '2099-12-01' }, { current_qty: -1 }]) {
+  test('RTS keeps each order tied to its original lot after another order refreshes ' + Object.keys(change)[0], async t => {
+    let reads = 0;
+    const page = await openRts(t, {
+      queue: async () => ({
+        pendingCount: 2, pendingQty: 4, completedCount: 0, next: null,
+        rows: [8, 9].map(id => ({ id, status: 'pending', order_id: 'RTS-' + id, expected_total_qty: 2,
+          items: [{ id: id * 10, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] })),
+      }),
+      productBatches: async () => [++reads === 1 ? safeLot : { ...safeLot, ...change }],
+    });
+    await page.change('number', '1');
+    const show = async (id: number) => {
+      const header = page.renderer.root.findAllByType('button').find((n: unknown) => text(n).includes('RTS-' + id));
+      assert.ok(header);
+      await act(async () => header.props.onClick());
+    };
+    await show(9);
+    await page.click(rtsDone);
+    await show(8);
+    assert.equal(page.renderer.root.findByType('select').props.value, '');
+    await page.click(rtsDone);
+    assert.equal(page.sent().length, 0);
+    await page.selectOption(change.batch_code ?? 'LOT-OK', '12');
+    await page.click(rtsDone);
+    assert.equal(page.sent()[0].payload.items[0].restockQty, 1);
+  });
+}

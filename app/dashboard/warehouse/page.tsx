@@ -19,7 +19,7 @@ import {
   getStockByBatch,
   getLedgerHistory,
   getDailyMovementSummary,
-  getBatches,
+  getRtsBatches,
   getWarehouseGoLiveState,
 } from '@/lib/warehouse-stock-read-actions';
 import {
@@ -541,13 +541,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
     const missing = Array.from(new Set(productIds.filter((productId) => productId > 0 && (refresh || batchOptionsByProduct[productId] === undefined))));
     if (missing.length === 0) return {};
 
-    const entries = await Promise.all(
-      missing.map(async (productId) => ([productId, await getBatches(productId, { includeInactive: true })])),
-    );
-    const next: Record<number, any[]> = {};
-    entries.forEach(([productId, rows]) => {
-      next[Number(productId)] = rows as any[];
-    });
+    const next = await getRtsBatches(missing);
     setBatchOptionsByProduct((current) => ({ ...current, ...next }));
     return next;
   };
@@ -667,7 +661,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
       const fresh = await ensureProductBatches(rtsReceiptProducts(form), true).catch(() => {
         throw new Error('Gagal memeriksa ulang batch. Belum ada data yang disimpan. Silakan coba lagi.');
       });
-      const checked = recheckRtsDraft(form, batchOptionsByProduct, fresh);
+      const checked = recheckRtsDraft(form, fresh);
       if (checked !== form) {
         setFormByVerification(current => ({ ...current, [verificationId]: checked }));
         setErrorByVerification(current => ({

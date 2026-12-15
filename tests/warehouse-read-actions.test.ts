@@ -10,7 +10,7 @@ const workspace = (extra = {}) => ({ id: W, settings: { warehouse_go_live_at: GO
 for (const [name, args] of [
   ['getWarehouseStockCheck', []], ['getWarehouseGoLiveState', []], ['getStockBalance', []], ['getWipEventHistory', []],
   ['getStockByBatch', []], ['getLedgerHistory', []], ['getLedgerQuantitySum', [{ productId: 1 }]],
-  ['getDailyMovementSummary', ['2026-05-01']], ['getBatches', [1]],
+  ['getDailyMovementSummary', ['2026-05-01']], ['getBatches', [1]], ['getRtsBatches', [[1]]],
 ] as const) {
   test(`${name} checks Warehouse access before reading`, async () => {
     const h = warehouseHarness(); h.control.allowedTabs = new Set(['ppic']);
@@ -188,4 +188,41 @@ test('stock check reads only the last report for the active workspace and cannot
   h.control.fail = () => 'Report unavailable';
   await assert.rejects(h.reads.getWarehouseStockCheck(), { message: 'Report unavailable' });
   assert.deepEqual(h.rpcCalls, []);
+});
+
+test('RTS batches read ten products together and exclude lots from another workspace', async () => {
+  const ids = Array.from({ length: 10 }, (_, i) => i + 1);
+  const h = warehouseHarness({
+    warehouse_products: ids.map(id => product(id)),
+    warehouse_batches: [
+      ...ids.map(id => ({ id, warehouse_product_id: id, workspace_id: W, is_active: false })),
+      { id: 90, warehouse_product_id: 1, workspace_id: B, is_active: true },
+      { id: 91, warehouse_product_id: 1, workspace_id: W, is_active: true },
+    ],
+  });
+  const lots = await h.reads.getRtsBatches([...ids, 1]);
+  assert.deepEqual(lots[1].map(row => row.id), [91, 1]);
+  assert.equal(lots[10][0].id, 10);
+  assert.deepEqual(h.calls.map(c => c.table), ['warehouse_products', 'warehouse_batches']);
+});
+
+test('RTS batches reject invalid or foreign products before listing any batches', async () => {
+  const h = warehouseHarness({ warehouse_products: [product(), product(2, { owner_workspace_id: B })] });
+  assert.deepEqual(await h.reads.getRtsBatches([]), {});
+  await assert.rejects(h.reads.getRtsBatches([1, 1.5]), /tidak valid/);
+  await assert.rejects(h.reads.getRtsBatches([1, 2]), /workspace aktif/);
+  assert.deepEqual(h.calls.map(c => c.table), ['warehouse_products']);
+});
+
+test('RTS batches include later pages and never return a partial selection on read failure', async () => {
+  const h = warehouseHarness({
+    warehouse_products: [product(), product(2)],
+    warehouse_batches: Array.from({ length: 1001 }, (_, i) =>
+      ({ id: i + 1, warehouse_product_id: 1, workspace_id: W, is_active: true })),
+  });
+  const lots = await h.reads.getRtsBatches([1, 2]);
+  assert.equal(lots[1].length, 1001);
+  assert.deepEqual(lots[2], []);
+  h.control.fail = table => table === 'warehouse_batches' ? 'offline' : null;
+  await assert.rejects(h.reads.getRtsBatches([1]), { message: 'offline' });
 });

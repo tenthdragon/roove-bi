@@ -1,4 +1,4 @@
-import { automaticRtsBatchId, rtsBatchWarnings, type RtsBatch, type RtsBatchChoice } from './warehouse-rts-batches';
+import { automaticRtsBatchChoice, automaticRtsBatchId, rtsBatchWarnings, type RtsBatch, type RtsBatchChoice } from './warehouse-rts-batches';
 import type { getWarehouseRtsQueue } from './warehouse-rts-queue-actions';
 import type { completeWarehouseRTSVerification } from './warehouse-ledger-actions';
 import type { WarehouseRtsReturnMode } from './warehouse-rts-notes';
@@ -55,9 +55,7 @@ export function prepareRtsDraft(row: RtsRow, previous: RtsDraft | undefined, bat
     const mode = item.return_mode || 'same_product';
     const allocations = (item.allocations ?? []).map(allocation => ({
       targetProductId: Number(allocation.warehouse_product_id),
-      targetBatchId: mode === 'decompose'
-        ? automaticRtsBatchId(batches[allocation.warehouse_product_id], allocation.target_batch_id)
-        : null,
+      ...automaticRtsBatchChoice(mode === 'decompose' ? batches[allocation.warehouse_product_id] : [], allocation.target_batch_id),
       quantity: Number(allocation.quantity || 0),
       notes: allocation.notes || '',
     }));
@@ -66,13 +64,13 @@ export function prepareRtsDraft(row: RtsRow, previous: RtsDraft | undefined, bat
       expectedQty: Number(item.expected_qty),
       mode,
       restockQty: Number(item.restock_qty ?? item.expected_qty ?? 0),
-      targetBatchId: automaticRtsBatchId(batches[sourceProductId], item.target_batch_id),
+      ...automaticRtsBatchChoice(batches[sourceProductId], item.target_batch_id),
       notes: item.notes || '',
       allocationDefaultNotes: '',
       allocations: mode === 'decompose' && allocations.length === 0 ? [blankRtsAllocation()] : allocations,
     };
   }
-  return { items, notes: previous?.notes ?? row.notes ?? '' };
+  return recheckRtsDraft({ items, notes: previous?.notes ?? row.notes ?? '' }, batches, 'reopen');
 }
 
 export function setRtsMode(item: RtsItemDraft, mode: WarehouseRtsReturnMode): RtsItemDraft {
@@ -85,8 +83,7 @@ export function editRtsAllocation(item: RtsItemDraft, index: number, patch: Part
     if (i !== index) return line;
     if (patch.targetProductId === undefined) return { ...line, ...patch };
     return {
-      ...line, ...patch, manualReview: undefined,
-      targetBatchId: patch.targetProductId ? automaticRtsBatchId(batches[patch.targetProductId]) : null,
+      ...line, ...patch, ...automaticRtsBatchChoice(patch.targetProductId ? batches[patch.targetProductId] : []),
     };
   });
   return { ...item, allocations };
@@ -108,30 +105,29 @@ export function rtsReceiptProducts(draft: RtsDraft) {
   return [...new Set(ids)];
 }
 
-export function recheckRtsDraft(draft: RtsDraft, previous: RtsBatches, fresh: RtsBatches): RtsDraft {
+export function recheckRtsDraft(draft: RtsDraft, fresh: RtsBatches, scope: 'receipt' | 'reopen' = 'receipt'): RtsDraft {
   function check<T extends RtsBatchChoice>(entry: T, productId: number): T {
     const id = entry.targetBatchId;
     if (!id) return entry;
-    const old = previous[productId]?.find(b => Number(b.id) === id);
     const rows = fresh[productId];
     const current = rows?.find(b => Number(b.id) === id);
-    const review = entry.manualReview;
+    const review = entry.batchReview;
     if (review && current && review.code === current.batch_code && review.expiry === current.expired_date
-        && review.warnings.join() === rtsBatchWarnings(current).join()) return entry;
-    if (!review && old && current && old.batch_code === current.batch_code && old.expired_date === current.expired_date
-        && automaticRtsBatchId(rows) === id) return entry;
-    return { ...entry, targetBatchId: null, manualReview: undefined };
+        && (review.manual ? review.warnings.join() === rtsBatchWarnings(current).join()
+          : automaticRtsBatchId(rows) === id)) return entry;
+    return { ...entry, targetBatchId: null, batchReview: undefined };
   }
 
   let next = draft;
   for (const [key, item] of Object.entries(draft.items)) {
     let updated = item;
-    if (item.mode === 'same_product' && Number(item.restockQty) > 0) {
+    if (scope === 'reopen' || (item.mode === 'same_product' && Number(item.restockQty) > 0)) {
       updated = check(item, item.sourceProductId);
-    } else if (item.mode === 'decompose') {
-      const allocations = item.allocations.map(line => Number(line.quantity) > 0 && line.targetProductId
+    }
+    if (scope === 'reopen' || item.mode === 'decompose') {
+      const allocations = item.allocations.map(line => (scope === 'reopen' || Number(line.quantity) > 0) && line.targetProductId
         ? check(line, line.targetProductId) : line);
-      if (allocations.some((line, index) => line !== item.allocations[index])) updated = { ...item, allocations };
+      if (allocations.some((line, index) => line !== item.allocations[index])) updated = { ...updated, allocations };
     }
     if (updated !== item) {
       if (next === draft) next = { ...draft, items: { ...draft.items } };

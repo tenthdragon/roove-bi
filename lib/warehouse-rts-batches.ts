@@ -36,13 +36,25 @@ export function automaticRtsBatchId(batches: RtsBatch[] = [], savedId?: number |
 
 export interface RtsBatchChoice {
   targetBatchId: number | null;
-  manualReview?: { code: string; expiry?: string | null; warnings: string[] };
+  batchReview?: { manual: boolean; code: string; expiry?: string | null; warnings: string[] };
 }
 
 export function manualRtsBatchChoice(batch: RtsBatch | undefined): RtsBatchChoice {
-  if (!batch) return { targetBatchId: null, manualReview: undefined };
+  if (!batch) return { targetBatchId: null, batchReview: undefined };
   return {
     targetBatchId: Number(batch.id),
-    manualReview: { code: batch.batch_code, expiry: batch.expired_date, warnings: rtsBatchWarnings(batch) },
+    batchReview: { manual: true, code: batch.batch_code, expiry: batch.expired_date, warnings: rtsBatchWarnings(batch) },
+  };
+}
+
+// A shared product cache can be refreshed by another order. Keep the identity
+// of the original lot on this line until the operator makes a new choice.
+export function automaticRtsBatchChoice(batches: RtsBatch[] = [], savedId?: number | null): RtsBatchChoice {
+  const id = automaticRtsBatchId(batches, savedId);
+  const batch = batches.find(row => Number(row.id) === id);
+  if (!batch) return { targetBatchId: null, batchReview: undefined };
+  return {
+    targetBatchId: id,
+    batchReview: { manual: false, code: batch.batch_code, expiry: batch.expired_date, warnings: [] },
   };
 }
