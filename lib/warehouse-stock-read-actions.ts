@@ -11,6 +11,7 @@ import {
   isWarehouseGoLiveActive,
   isWarehouseGoLiveDate,
 } from './warehouse-go-live';
+import type { RtsBatch } from './warehouse-rts-batches';
 import type { WarehouseStockCheck } from './warehouse-stock-check';
 import { type MovementType } from './warehouse-ledger-types';
 
@@ -505,4 +506,45 @@ export async function getBatches(productId: number, options?: { includeInactive?
     .order('created_at', { ascending: true });
   if (error) throw error;
   return data || [];
+}
+
+// Next dispatches client Server Actions sequentially. Check the whole receipt
+// in one action, keeping the same access and ownership checks as getBatches.
+export async function getRtsBatches(productIds: number[]) {
+  const { workspaceId } = await requireWarehouseAccess('Batch Stock');
+  if (!Array.isArray(productIds) || productIds.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+    throw new Error('Produk RTS tidak valid.');
+  }
+  const ids = [...new Set(productIds)];
+  const result: Record<number, RtsBatch[]> = {};
+  const svc = createServiceSupabase();
+  // Limit the length of PostgREST IN filters, not the number of receipt lines.
+  for (let i = 0; i < ids.length; i += 100) {
+    const group = ids.slice(i, i + 100);
+    const { data: products, error } = await svc.from('warehouse_products')
+      .select('id').eq('owner_workspace_id', workspaceId).in('id', group);
+    if (error) throw error;
+    if (products?.length !== group.length) throw new Error('Produk gudang tidak ditemukan di workspace aktif.');
+    for (const id of group) result[id] = [];
+
+    let offset = 0;
+    let total: number | undefined;
+    do {
+      const { data, count, error: batchError } = await svc.from('warehouse_batches')
+        .select('id, warehouse_product_id, batch_code, is_active, expired_date, current_qty', { count: 'exact' })
+        .eq('workspace_id', workspaceId).in('warehouse_product_id', group)
+        .order('is_active', { ascending: false })
+        .order('expired_date', { ascending: true, nullsFirst: false })
+        .order('created_at', { ascending: true }).order('id')
+        .range(offset, offset + 999);
+      if (batchError) throw batchError;
+      if (!data || count == null || (total !== undefined && total !== count) || (!data.length && offset < count)) {
+        throw new Error('Data batch berubah atau tidak lengkap. Silakan coba lagi.');
+      }
+      total = count;
+      for (const { warehouse_product_id, ...lot } of data) result[warehouse_product_id].push(lot);
+      offset += data.length;
+    } while (offset < total);
+  }
+  return result;
 }

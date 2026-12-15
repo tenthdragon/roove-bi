@@ -81,3 +81,15 @@ test('RTS requires Warehouse access and scopes headers, items, joined records an
   assert.deepEqual(await rts.getWarehouseRtsQueue(query),
     {pendingCount:0, completedCount:0, pendingQty:0, rows:[], next:null});
 });
+
+test('RTS batch preflight returns only owned lot fields including inactive lots via PostgREST', async () => {
+  const { reads } = fixture();
+  sql(`ALTER TABLE warehouse_batches ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now();
+    INSERT INTO warehouse_batches(warehouse_product_id,workspace_id,batch_code,current_qty,is_active)
+    VALUES (1,:'a','INACTIVE',-2,false),(1,:'b','OTHER',9,true);`);
+  const lots = await reads.getRtsBatches([1, 2, 1]);
+  assert.deepEqual(lots[1].map(b => b.batch_code), ['LOT', 'INACTIVE']);
+  assert.equal(lots[1][1].current_qty, -2);
+  assert.deepEqual(lots[2], [{ id: 2, batch_code: 'LOT', current_qty: 0, is_active: true, expired_date: null }]);
+  await assert.rejects(reads.getRtsBatches([1, 3]), /workspace aktif/);
+});

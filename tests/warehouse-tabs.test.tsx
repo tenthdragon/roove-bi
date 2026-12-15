@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { JsxEmit, ModuleKind, ScriptTarget, transpileModule } from 'typescript';
 import * as utils from '../lib/utils';
 import * as tones from '../lib/theme-tones';
+import { formatJakartaDateValue } from '../lib/warehouse-display';
+import { rtsBatchWarnings, automaticRtsBatchId } from '../lib/warehouse-rts-batches';
 
 const require = createRequire(import.meta.url);
 const { create, act } = require('react-test-renderer');
@@ -116,6 +118,11 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
     '@/lib/warehouse-stock-read-actions': {
       getWipEventHistory: options.wipHistory ?? (async () => []),
+      getRtsBatches: async (ids: number[]) => {
+        requests.push({ action: 'rtsBatches', ids });
+        return Object.fromEntries(await Promise.all(ids.map(async id => [id, options.productBatches
+          ? await options.productBatches(id) : [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }]])));
+      },
       getBatches: options.productBatches ?? (async () => [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }]),
       getWarehouseStockCheck: options.check ?? (async () => null),
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
@@ -1423,7 +1430,7 @@ test('RTS prevents edits until loading succeeds and allows reopening after a fai
   let attempt = 0;
   const page = await openRts(t, { productBatches: async () => {
     if (++attempt === 1) throw new Error('offline');
-    return [{ id: 12, batch_code: 'AKTIF-10', is_active: true }];
+    return [{ id: 12, batch_code: 'AKTIF-10', is_active: true, current_qty: 2 }];
   } });
   assert.match(page.content(), /Gagal memuat produk atau batch/);
   assert.doesNotMatch(page.content(), /Selesaikan Verifikasi RTS|Bongkar/);
@@ -1493,3 +1500,174 @@ test('RTS initializes new items after resync before allowing edits or completion
   const [item] = page.sent()[0].payload.items;
   assert.deepEqual([item.itemId, item.expectedQty, item.restockQty, item.targetBatchId], [9, 2, 1, 12]);
 });
+
+const safeLot = { id: 12, batch_code: 'LOT-OK', is_active: true, current_qty: 0, expired_date: null };
+
+for (const [label, changes, warning] of [
+  ['negative', { current_qty: '-3' }, /saldo negatif/i],
+  ['expired', { expired_date: '2020-01-31' }, /kedaluwarsa/i],
+  ['inactive', { is_active: false }, /nonaktif/i],
+] as const) {
+  test('RTS requires a manual choice for a single ' + label + ' batch, then displays its warning', async t => {
+    const page = await openRts(t, { productBatches: async () => [{ ...safeLot, ...changes }] });
+    await page.click(rtsDone);
+    assert.equal(page.sent().length, 0);
+    assert.match(page.content(), /Pilih batch tujuan/);
+    await page.selectOption('LOT-OK', '12');
+    assert.match(page.content(), /Cocokkan.*fisik/i);
+    const [alert] = page.renderer.root.findAllByProps({ role: 'alert' });
+    assert.ok(alert);
+    assert.match(text(alert), warning);
+    if (label === 'negative') assert.match(text(alert), /masih negatif/);
+    if (label === 'inactive') assert.match(text(alert), /mengaktifkan kembali/);
+    await page.toggle();
+    await page.toggle();
+    await page.click(rtsDone);
+    assert.equal(page.sent()[0].payload.items[0].targetBatchId, 12);
+  });
+}
+
+test('RTS does not silently choose between active lots, even if only one looks safe', async t => {
+  for (const qty of [2, -2]) {
+    const page = await openRts(t, { productBatches: async () => [
+      { ...safeLot, id: 11, batch_code: 'FIRST', current_qty: qty }, safeLot,
+    ] });
+    await page.click(rtsDone);
+    assert.equal(page.sent().length, 0);
+    assert.match(page.content(), /beberapa batch aktif/i);
+    await page.selectOption('LOT-OK', '12');
+    await page.click(rtsDone);
+    assert.equal(page.sent()[0].payload.items[0].targetBatchId, 12);
+  }
+});
+
+test('RTS treats a risky saved WIP allocation as unconfirmed even with cached options', async t => {
+  const page = await openRts(t, {
+    queue: savedRtsAllocation(32),
+    productBatches: async id => id === 30
+      ? [{ ...safeLot, id: 32, batch_code: 'WIP-OLD', current_qty: -1, is_active: false, expired_date: '2020-01-31' }]
+      : [safeLot],
+  });
+  await page.click(rtsDone);
+  assert.equal(page.sent().length, 0);
+  await page.selectOption('WIP-OLD', '32');
+  assert.match(page.content(), /saldo negatif/i);
+  assert.match(page.content(), /kedaluwarsa/i);
+  assert.match(page.content(), /nonaktif/i);
+  await page.selectOption('Film A', '40');
+  await page.selectOption('Sachet A', '30');
+  await page.click(rtsDone);
+  assert.equal(page.sent().length, 0);
+  await page.selectOption('WIP-OLD', '32');
+  await page.click(rtsDone);
+  assert.equal(page.sent()[0].payload.items[0].allocations[0].targetBatchId, 32);
+});
+
+test('RTS only preselects a single safe active lot and permits zero without choosing a lot', async t => {
+  const page = await openRts(t, { productBatches: async () => [safeLot] });
+  await page.click(rtsDone);
+  assert.equal(page.sent()[0].payload.items[0].targetBatchId, 12);
+  const loss = await openRts(t, { productBatches: async () => [{ ...safeLot, current_qty: -3 }] });
+  await loss.change('number', '0');
+  await loss.click(rtsDone);
+  assert.equal(loss.sent()[0].payload.items[0].targetBatchId, null);
+});
+
+test('RTS compares expiry at midnight in Jakarta and never picks lots with incomplete data', () => {
+  const lot = { ...safeLot, expired_date: '2026-12-15' };
+  assert.deepEqual(rtsBatchWarnings(lot, formatJakartaDateValue('2026-12-15T16:59:59Z')), []);
+  assert.deepEqual(rtsBatchWarnings(lot, formatJakartaDateValue('2026-12-15T17:00:00Z')), ['kedaluwarsa']);
+  for (const patch of [{ current_qty: null }, { current_qty: '' }, { expired_date: '2099-02-29' }, { batch_code: '  ' }]) {
+    assert.equal(automaticRtsBatchId([{ ...safeLot, ...patch }]), null);
+  }
+  assert.equal(automaticRtsBatchId([safeLot], 99), null);
+});
+
+test('RTS rechecks the active lot count at submit and keeps the operator quantity', async t => {
+  let reads = 0;
+  const page = await openRts(t, { productBatches: async () => ++reads === 1 ? [safeLot] :
+    [safeLot, { ...safeLot, id: 13, batch_code: 'NEW' }] });
+  await page.change('number', '1');
+  await page.click(rtsDone);
+  assert.match(page.content(), /Data batch berubah/);
+  assert.equal(page.sent().length, 0);
+  await page.selectOption('NEW', '13');
+  await page.click(rtsDone);
+  const [item] = page.sent()[0].payload.items;
+  assert.deepEqual([item.targetBatchId, item.restockQty], [13, 1]);
+  assert.ok(!('batchReview' in item));
+});
+
+test('RTS rechecks a manually chosen WIP lot when its risk changes', async t => {
+  let reads = 0;
+  const page = await openRts(t, { productBatches: async id => id === 30
+    ? [{ ...safeLot, id: 32, batch_code: 'WIP-X', current_qty: ++reads === 1 ? 1 : -1 }] : [safeLot] });
+  await page.click(rtsSplit);
+  await page.selectOption('Sachet A', '30');
+  await page.selectOption('WIP-X', '32');
+  await page.change('number', '1');
+  await page.click(rtsDone);
+  assert.match(page.content(), /Data batch berubah/);
+  assert.equal(page.sent().length, 0);
+  await page.selectOption('WIP-X', '32');
+  assert.match(page.content(), /saldo negatif/);
+  await page.click(rtsDone);
+  assert.deepEqual(page.sent()[0].payload.items[0].allocations,
+    [{ targetProductId: 30, targetBatchId: 32, quantity: 1, notes: '' }]);
+});
+
+test('RTS refuses to save on batch refresh failure and accepts one retry despite duplicate clicks', async t => {
+  let reads = 0;
+  const page = await openRts(t, { productBatches: async () => {
+    if (++reads === 2) throw new Error('offline');
+    return [safeLot];
+  } });
+  await page.click(rtsDone);
+  assert.match(page.content(), /Gagal memeriksa ulang batch/);
+  assert.equal(page.sent().length, 0);
+  const save = page.button(rtsDone).props.onClick;
+  await act(async () => { await Promise.all([save(), save()]); });
+  assert.equal(page.sent().length, 1);
+  assert.equal(reads, 3);
+});
+
+test('RTS checks all distinct receipt products in one action and skips zero receipts', async t => {
+  const page = await openRts(t, { queue: async () => ({
+    pendingCount: 1, pendingQty: 4, completedCount: 0, next: null,
+    rows: [{ id: 8, status: 'pending', order_id: 'RTS-8', expected_total_qty: 4,
+      items: [10, 20, 10, 30].map((id, i) => ({ id: 80 + i, warehouse_product_id: id,
+        expected_qty: 1, restock_qty: id === 30 ? 0 : 1, warehouse_products: auditProducts[0] })) }],
+  }) });
+  await page.click(rtsDone);
+  assert.equal(page.sent().length, 1);
+  assert.deepEqual(page.requests.filter(r => r.action === 'rtsBatches').map(r => r.ids), [[10, 20, 30], [10, 20]]);
+});
+
+for (const change of [{ batch_code: 'NEW' }, { expired_date: '2099-12-01' }, { current_qty: -1 }]) {
+  test('RTS keeps each order tied to its original lot after another order refreshes ' + Object.keys(change)[0], async t => {
+    let reads = 0;
+    const page = await openRts(t, {
+      queue: async () => ({
+        pendingCount: 2, pendingQty: 4, completedCount: 0, next: null,
+        rows: [8, 9].map(id => ({ id, status: 'pending', order_id: 'RTS-' + id, expected_total_qty: 2,
+          items: [{ id: id * 10, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] })),
+      }),
+      productBatches: async () => [++reads === 1 ? safeLot : { ...safeLot, ...change }],
+    });
+    await page.change('number', '1');
+    const show = async (id: number) => {
+      const header = page.renderer.root.findAllByType('button').find((n: unknown) => text(n).includes('RTS-' + id));
+      assert.ok(header);
+      await act(async () => header.props.onClick());
+    };
+    await show(9);
+    await page.click(rtsDone);
+    await show(8);
+    assert.equal(page.renderer.root.findByType('select').props.value, '');
+    await page.click(rtsDone);
+    assert.equal(page.sent().length, 0);
+    await page.selectOption(change.batch_code ?? 'LOT-OK', '12');
+    await page.click(rtsDone);
+    assert.equal(page.sent()[0].payload.items[0].restockQty, 1);
+  });
+}
