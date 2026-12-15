@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { usePermissions } from '@/lib/PermissionsContext';
 import { toneText } from '@/lib/theme-tones';
 import { fmtCompact } from '@/lib/utils';
@@ -13,7 +13,10 @@ import {
   approveStockOpname,
   cancelSOSession,
 } from '@/lib/warehouse-stock-opname-actions';
+import { createCountDraft, prepareCounts, type SOSessionItem } from './stock-opname-counts';
 import { KPICard } from './WarehousePrimitives';
+
+export type { SOSessionItem } from './stock-opname-counts';
 
 export interface SOSession {
   id: number;
@@ -21,16 +24,6 @@ export interface SOSession {
   opname_date: string;
   opname_label: string;
   status: 'counting' | 'reviewing';
-}
-
-export interface SOSessionItem {
-  id: number;
-  product_name: string;
-  category: string;
-  sebelum_so: number;
-  sesudah_so: number | null;
-  selisih: number | null;
-  is_skipped?: boolean;
 }
 
 export interface SORow {
@@ -68,25 +61,17 @@ export function StockOpnameTab({ soData, soSummary, expandedSO, setExpandedSO, s
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [approving, setApproving] = useState(false);
-  const [counts, setCounts] = useState<Record<number, string>>({});
-  const [skippedItems, setSkippedItems] = useState<Record<number, boolean>>({});
+  const [draft, setDraft] = useState(() => createCountDraft(sessionItems));
+  // A fresh server snapshot replaces local edits even when the item IDs are unchanged.
+  if (draft.items !== sessionItems) setDraft(createCountDraft(sessionItems));
+  const { counts, skippedItems } = draft;
 
-  // Initialize counts from session items
-  useEffect(() => {
-    if (sessionItems.length > 0) {
-      const init: Record<number, string> = {};
-      const skipped: Record<number, boolean> = {};
-      sessionItems.forEach(item => {
-        if (item.sesudah_so != null) init[item.id] = String(item.sesudah_so);
-        skipped[item.id] = Boolean(item.is_skipped);
-      });
-      setCounts(init);
-      setSkippedItems(skipped);
-    } else {
-      setCounts({});
-      setSkippedItems({});
-    }
-  }, [sessionItems]);
+  function skipAll(skipped: boolean) {
+    setDraft(prev => ({
+      ...prev,
+      skippedItems: Object.fromEntries(prev.items.map(item => [item.id, skipped])),
+    }));
+  }
 
   const handleCreate = async () => {
     if (!newLabel.trim()) return;
@@ -113,57 +98,13 @@ export function StockOpnameTab({ soData, soSummary, expandedSO, setExpandedSO, s
     const skipRefresh = options?.skipRefresh ?? false;
     setSaving(true);
     try {
-      const updates = sessionItems.map(item => {
-        const isSkipped = Boolean(skippedItems[item.id]);
-        const rawValue = counts[item.id];
-        const trimmedValue = typeof rawValue === 'string' ? rawValue.trim() : '';
-
-        if (isSkipped) {
-          return {
-            id: item.id,
-            product_name: item.product_name,
-            sesudah_so: null,
-            sebelum_so: Number(item.sebelum_so),
-            is_skipped: true,
-          };
-        }
-
-        if (trimmedValue === '') {
-          return {
-            id: item.id,
-            product_name: item.product_name,
-            sesudah_so: null,
-            sebelum_so: Number(item.sebelum_so),
-            is_skipped: false,
-          };
-        }
-
-        const parsed = Number(trimmedValue);
-        return {
-          id: item.id,
-          product_name: item.product_name,
-          sesudah_so: Number.isFinite(parsed) ? parsed : NaN,
-          sebelum_so: Number(item.sebelum_so),
-          is_skipped: false,
-        };
-      });
-
-      const invalidItem = updates.find(item => !item.is_skipped && item.sesudah_so != null && (!Number.isFinite(item.sesudah_so) || item.sesudah_so < 0));
-      if (invalidItem) {
-        alert(`Stok fisik untuk ${invalidItem.product_name} harus berupa angka 0 atau lebih besar.`);
+      const prepared = prepareCounts(draft, requireComplete);
+      if ('error' in prepared) {
+        alert(prepared.error);
         return false;
       }
 
-      const incompleteItem = requireComplete ? updates.find(item => !item.is_skipped && item.sesudah_so == null) : null;
-      if (incompleteItem) {
-        alert(`Masih ada item yang belum diisi stok fisiknya, mulai dari ${incompleteItem.product_name}.`);
-        return false;
-      }
-
-      const result = await saveStockOpnameCounts(
-        session.id,
-        updates.map(({ id, sesudah_so, sebelum_so, is_skipped }) => ({ id, sesudah_so, sebelum_so, is_skipped }))
-      );
+      const result = await saveStockOpnameCounts(session.id, prepared.updates);
       if (!result.success) {
         alert('Gagal menyimpan: ' + result.error);
         return false;
@@ -276,14 +217,14 @@ export function StockOpnameTab({ soData, soSummary, expandedSO, setExpandedSO, s
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
-              onClick={() => setSkippedItems(Object.fromEntries(sessionItems.map(item => [item.id, true])))}
+              onClick={() => skipAll(true)}
               style={{ padding: '6px 12px', fontSize: 12, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--text)', cursor: 'pointer' }}
             >
               Check All Tidak ikut SO
             </button>
             <button
               type="button"
-              onClick={() => setSkippedItems(Object.fromEntries(sessionItems.map(item => [item.id, false])))}
+              onClick={() => skipAll(false)}
               style={{ padding: '6px 12px', fontSize: 12, borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--dim)', cursor: 'pointer' }}
             >
               Reset Pilihan
@@ -313,7 +254,10 @@ export function StockOpnameTab({ soData, soSummary, expandedSO, setExpandedSO, s
                     <input
                       type="checkbox"
                       checked={isSkipped}
-                      onChange={e => setSkippedItems(prev => ({ ...prev, [item.id]: e.target.checked }))}
+                      onChange={e => {
+                        const checked = e.target.checked;
+                        setDraft(prev => ({ ...prev, skippedItems: { ...prev.skippedItems, [item.id]: checked } }));
+                      }}
                     />
                     Skip
                   </label>
@@ -322,7 +266,10 @@ export function StockOpnameTab({ soData, soSummary, expandedSO, setExpandedSO, s
                   <input
                     type="number"
                     value={counts[item.id] ?? ''}
-                    onChange={e => setCounts(prev => ({ ...prev, [item.id]: e.target.value }))}
+                    onChange={e => {
+                      const value = e.target.value;
+                      setDraft(prev => ({ ...prev, counts: { ...prev.counts, [item.id]: value } }));
+                    }}
                     disabled={isSkipped}
                     placeholder="—"
                     style={{ width: 90, padding: '4px 8px', textAlign: 'right', fontFamily: 'monospace', fontSize: 12, background: isSkipped ? 'var(--bg-deep)' : 'var(--bg)', border: '1px solid var(--border)', borderRadius: 6, color: isSkipped ? 'var(--dim)' : 'var(--text)' }}

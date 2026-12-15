@@ -582,6 +582,23 @@ test('Opname validates before review and stops after a failed save or thrown err
   assert.equal(page.state.refreshes, 1);
 });
 
+test('Opname retains changes to multiple inputs before the next render', async t => {
+  const page = await opname(t, 'counting');
+  const inputs = page.renderer.root.findAllByProps({ type: 'number' });
+  const skips = page.renderer.root.findAllByProps({ type: 'checkbox' });
+  await act(async () => {
+    inputs[0].props.onChange({ target: { value: '11' } });
+    inputs[1].props.onChange({ target: { value: '7' } });
+    skips[2].props.onChange({ target: { checked: false } });
+  });
+  await page.click('Simpan Draft');
+  assert.deepEqual(page.calls, [['save', 7, [
+    { id: 1, sesudah_so: 11, sebelum_so: 8, is_skipped: false },
+    { id: 2, sesudah_so: 7, sebelum_so: 3, is_skipped: false },
+    { id: 3, sesudah_so: 9, sebelum_so: 5, is_skipped: false },
+  ]]]);
+});
+
 test('Opname reloads the saved snapshot after a draft save, even with the same item IDs', async t => {
   const page = await opname(t, 'counting');
   await page.change('number', '17');
