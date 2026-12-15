@@ -1,18 +1,18 @@
 # Masterplan teknis Roove BI
 
-**Pembaruan 15 Desember 2026 WIB** · [main 2637540](https://github.com/tenthdragon/roove-bi/commit/26375407f6ac736b85fea357d95cf5e881c114da) · [CI main](https://github.com/tenthdragon/roove-bi/actions/runs/49418799920)
+**Pembaruan 15 Desember 2026 WIB** · main [`4e9802e`](https://github.com/tenthdragon/roove-bi/commit/4e9802eecf50943e6a3ce1b873cc146cc3b80d1d) · [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49437108825) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49437108784)
 
-**Posisi saat penyusunan** — [PR #117](https://github.com/tenthdragon/roove-bi/pull/117) masih draft, [CI PR lulus](https://github.com/tenthdragon/roove-bi/actions/runs/49420545790), dan perubahan belum masuk main maupun produksi. Ukuran halaman pada main adalah 5.200 baris. Angka 4.576 baris berlaku di cabang 1A.
+**Titik awal** — Sebelum tahap 1A, halaman Warehouse berisi 5.200 baris. Setelah [#117](https://github.com/tenthdragon/roove-bi/pull/117) dirilis di `8add6d7`, ukurannya menjadi 4.576 baris.
 
 [Prioritas](#lima-pilar-dan-prioritas) · [Fase A–E](#tahapan-lintas-pilar) · [Tiga pekerjaan terdekat](#antrean-terdekat) · [Refaktor 1A–10](#urutan-yang-diusulkan) · [Catatan progres](#cara-menjaga-konteks)
 
-**Progres terbaru fase B · 15 Des 2026** — [#117](https://github.com/tenthdragon/roove-bi/pull/117) dirilis di `8add6d7`. Main `d21394b` juga memuat dokumentasi [#118](https://github.com/tenthdragon/roove-bi/pull/118). Hasil uji awal [#119](https://github.com/tenthdragon/roove-bi/pull/119) menjadi pembanding. Gunakan tes regresi pada draft [#121](https://github.com/tenthdragon/roove-bi/pull/121) untuk reklasifikasi dan [#122](https://github.com/tenthdragon/roove-bi/pull/122) untuk RTS. Kedua perbaikan perlu ditinjau sebelum rilis. UI Stock Opname [#120](https://github.com/tenthdragon/roove-bi/pull/120) tetap terpisah.
+**Fase B · Integritas data** — Reklasifikasi [#121](https://github.com/tenthdragon/roove-bi/pull/121) dan RTS [#122](https://github.com/tenthdragon/roove-bi/pull/122) sudah masuk main dan dirilis bertahap. Hasil uji awal [#119](https://github.com/tenthdragon/roove-bi/pull/119) tetap menjadi pembanding. Tes regresi kedua alur sudah berjalan di CI main.
 
 ## Mulai di sini
 
-**Status** — Tahap 1A sudah diimplementasikan di [PR #117](https://github.com/tenthdragon/roove-bi/pull/117). Tab [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [perhitungan saldo periode](components/warehouse/product-audit.ts) sudah dipisahkan. Lihat PR untuk status review dan merge terbaru. Rilis produksi dicatat terpisah.
+**Status** — Tahap 1A selesai. [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [perhitungan saldo periode](components/warehouse/product-audit.ts) sudah dipisahkan. Setelah fase B, `warehouse-ledger-actions.ts` berisi 4.692 baris dan halaman Warehouse 4.586 baris.
 
-**Langkah berikut yang diusulkan** — Periksa CI dan hasil review tahap 1A sebelum melanjutkan ke tes perilaku serta pemisahan tampilan Stock Opname (1B). Tampilan Stock Opname masih berada di [halaman Warehouse](app/dashboard/warehouse/page.tsx). Aksi servernya sudah dipisahkan di PR #107.
+**Berikutnya** — Tinjau cabang `codex/warehouse-rts-queue` dan perbaikan Dispose secara terpisah. Tunda draft [#120](https://github.com/tenthdragon/roove-bi/pull/120) untuk UI Stock Opname (fase C, tahap 1B) terhadap main terbaru. Aksi servernya sudah dipisahkan di [#107](https://github.com/tenthdragon/roove-bi/pull/107).
 
 **Tujuan** — Lindungi stok dan nilai transaksi, percepat deteksi gangguan, dan mudahkan perubahan tanpa mengubah izin, isolasi workspace, hasil perhitungan atau perilaku pengguna.
 
@@ -52,9 +52,17 @@ Huruf A–E menunjukkan urutan pekerjaan lintas pilar. Nomor 1A–10 di bagian W
 
 ### Antrean terdekat
 
-1. **Review 1A** — Periksa [PR #117](https://github.com/tenthdragon/roove-bi/pull/117), khususnya pembacaan saldo awal, tanggal Jakarta, filter lokal dan respons yang datang terlambat. Tinjau tiga peringatan React yang ikut berpindah.
-2. **Buktikan risiko sebelum memperbesar perubahan** — Siapkan dua paket tes terpisah untuk reklasifikasi dan RTS. Mulai dengan data sintetis dan dua workspace. Catat jumlah baris ledger, kuantitas per batch, status permintaan dan identitas pelaku sebelum dan sesudah. Uji pengulangan pada database terisolasi.
-3. **Lanjutkan modularisasi 1B** — Setelah 1A ditinjau, tulis tes tab Stock Opname pada versi lama. Pisahkan UI dengan tipe eksplisit, lalu ulangi tes yang sama. Perubahan transaksi dan SQL keluar dari lingkup 1B.
+1. **Lengkapi antrean RTS** — Pada 15 Desember 2026 pukul 08.26 WIB, tab menampilkan 21 retur tertunda (54 unit) dari 1.000 catatan terbaru semua status. Database memuat 53 retur tertunda. Sebanyak 32 retur lama (30 unit) berada di luar daftar. Kueri baca sama sebelum dan sesudah fase B. Cabang RTS memindahkan pencarian dan filter status ke server, menghitung total per workspace dan menampilkan 25 retur per halaman menurut waktu dan ID. Terapkan migrasi `20261215020809_warehouse_rts_queue_page.sql` sebelum aplikasi saat rilis yang diizinkan.
+2. **Lindungi stok** — Pisahkan perbaikan Dispose dari RTS. Wajibkan pilihan batch untuk produk dengan stok batch, pertahankan jalur produk yang hanya menggunakan Ledger. Uji transaksi bersamaan dan rollback. Audit sisa selisih dengan bukti per batch. Rekonsiliasi perlu persetujuan tersendiri.
+3. **Kembali ke fase C** — Tinjau [#120](https://github.com/tenthdragon/roove-bi/pull/120) di atas main terbaru. Periksa input kosong, nol, lewati, simpan dan transisi persetujuan. Setelah 1B, lanjut ke saldo dan WIP.
+
+### Audit stok baca saja · 15 Desember 2026 WIB
+
+- Monitor membandingkan stok batch aktif positif dengan Ledger. Dari 22 produk, 16 lebih tinggi dan 6 lebih rendah. Hanya dua produk menjadi sama bila saldo batch negatif ikut dijumlahkan. Enam produk berselisih tanpa batch negatif.
+- Dari 279 batch aktif negatif, 214 sama dengan jumlah mutasi Ledger per batch. Saat mutasi diurutkan menurut ID, peralihan terakhir dari saldo nonnegatif ke negatif pada seluruh 214 batch terjadi di pengeluaran ScaleV setelah pengeluaran ScaleV lain. ID menunjukkan urutan alokasi ID, bukan waktu commit.
+- Simulasi dua penarikan serentak masing-masing satu unit dari dua batch berisi satu unit menghasilkan saldo −1 dan +1 pada FIFO lama (migrasi 100). FIFO pada main menghasilkan 0 dan 0. Ini membuktikan mekanisme kegagalan lama dalam simulasi. Penyebab historis tiap transaksi masih memerlukan bukti.
+- Pada 65 batch sisanya, jumlah mutasi per batch berbeda dari saldo tersimpan. Jumlah Ledger per batch negatif pada 40, nol pada 5 dan positif pada 20. Periksa saldo awal, opname, mutasi tanpa batch dan perpindahan status aktif sebelum mengoreksi.
+- Ditemukan 17 mutasi Dispose tanpa batch pada tujuh produk yang berselisih. Dua produk tanpa batch negatif memiliki selisih persis sebesar Dispose tanpa batch. Belum ada konfirmasi fisik. Tidak ada koreksi produksi.
 
 ### Bukti dan kriteria selesai per pilar
 
@@ -120,10 +128,10 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 
 | Tahap | Status | Lingkup | Bukti yang perlu diperiksa |
 |---|---|---|---|
-| 1A | Implementasi [#117](https://github.com/tenthdragon/roove-bi/pull/117) | Pisahkan ProductAuditTab | Saldo awal, filter, batas waktu Jakarta, urutan mutasi dan pergantian produk |
-| 1B | Belum mulai | Pisahkan StockOpnameTab | Nilai kosong, nol, lewati, simpan, tinjau, kembalikan, setujui dan batalkan |
+| 1A | Dirilis [#117](https://github.com/tenthdragon/roove-bi/pull/117) | Pisahkan ProductAuditTab | Saldo awal, filter, batas waktu Jakarta, urutan mutasi dan pergantian produk |
+| 1B | Draft [#120](https://github.com/tenthdragon/roove-bi/pull/120) | Pisahkan StockOpnameTab | Nilai kosong, nol, lewati, simpan, tinjau, kembalikan, setujui dan batalkan |
 | 2 | Belum mulai | Saldo Stock, WIP, modal mutasi dan konversi | Izin, pilihan batch, jumlah, pembatalan dan pemuatan ulang |
-| 3 | Tunda pemindahan aksi sampai perbaikan [#121](https://github.com/tenthdragon/roove-bi/pull/121) diverifikasi | Reklasifikasi, pisahkan UI dan aksi server dalam PR berbeda | Hak akses web dan Telegram, persetujuan bersamaan, kegagalan sebagian |
+| 3 | Integritas [#121](https://github.com/tenthdragon/roove-bi/pull/121) terverifikasi, pemisahan belum dimulai | Reklasifikasi, pisahkan UI dan aksi server dalam PR berbeda | Hak akses web dan Telegram, persetujuan bersamaan, kegagalan sebagian |
 | 4 | Belum mulai | Verifikasi RTS, mulai dengan perhitungan alokasi | Produk asal, penguraian, total kuantitas dan pengiriman ulang permintaan |
 | 5 | Belum mulai | Daily Summary, log potongan dan pembacaan pesanan | Tanggal go-live, paginasi, filter dan izin perbaikan |
 | 6 | Belum mulai | Resolusi katalog dan mapping ScaleV | Prioritas identifier, bundle, pemilik produk dan workspace |
@@ -138,14 +146,14 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 - **1B** — [StockOpnameTab saat audit](https://github.com/tenthdragon/roove-bi/blob/8326ece/app/dashboard/warehouse/page.tsx#L4661-L5119) berisi sekitar 459 baris. Pastikan kegagalan simpan menghentikan pengajuan, pembatalan konfirmasi tidak menulis data, dan tampilan disegarkan setelah aksi berhasil. Gunakan [tes aksi server](tests/warehouse-stock-opname-actions.test.ts) sebagai rujukan.
 - **Di luar tahap 1** — Perubahan SQL, izin, transaksi stok, algoritme FIFO, desain ulang UI dan perubahan integrasi. Beri tipe eksplisit pada komponen baru tanpa menyalin @ts-nocheck.
 
-### Risiko yang harus dibuktikan sebelum memindahkan alur tulis
+### Risiko saat audit dan hasil pengujian fase B
 
 1. [Persetujuan reklasifikasi](https://github.com/tenthdragon/roove-bi/blob/8326ece/lib/warehouse-ledger-actions.ts#L3491-L3528) menerapkan mutasi sebelum memperbarui status permintaan. Uji dua persetujuan untuk permintaan yang sama dan kegagalan setelah mutasi.
 
-   **Fase B · Integritas · 15 Des 2026** — Tiga kegagalan reklasifikasi dari [#119](https://github.com/tenthdragon/roove-bi/pull/119) diperbaiki di draft [#121](https://github.com/tenthdragon/roove-bi/pull/121). Dua belas tes PostgreSQL terisolasi lulus, termasuk persetujuan web dan Telegram bersamaan, penolakan, rollback, FIFO dan batas workspace. Sebanyak 170 tes Warehouse, typecheck, lint dan build lokal lulus. Belum masuk main atau produksi. Sebelum rilis, tinjau migrasi `20261215002501_warehouse_apply_reclassification.sql` dan hentikan sementara penulisan versi lama. Periksa permintaan lama yang masih terbuka dengan mutasi Ledger secara terpisah. Lanjut ke RTS.
+   **Fase B · Integritas · 15 Des 2026** — [#121](https://github.com/tenthdragon/roove-bi/pull/121) memperbaiki tiga kegagalan dari [#119](https://github.com/tenthdragon/roove-bi/pull/119). Setelah review, biaya sumber yang kosong kembali menghasilkan nol untuk batch tujuan baru dan mempertahankan biaya batch tujuan yang sudah ada. Semua 12 tes PostgreSQL lulus, termasuk persetujuan web dan Telegram bersamaan, penolakan, rollback, FIFO dan batas workspace. Migrasi `20261215002501_warehouse_apply_reclassification.sql` tercatat di produksi sebagai `20261215011631`.
 2. [Penyelesaian RTS](https://github.com/tenthdragon/roove-bi/blob/8326ece/lib/warehouse-ledger-actions.ts#L3759-L4036) mencatat penerimaan, memperbarui item, lalu menyelesaikan status. Uji kegagalan antaroperasi dan permintaan ulang.
 
-   **Fase B · Integritas · 15 Des 2026** — Empat kegagalan RTS sudah memiliki perbaikan di draft [#122](https://github.com/tenthdragon/roove-bi/pull/122). Semua 13 tes PostgreSQL lokal lulus, termasuk antrean bersamaan, retur rusak dan kegagalan alokasi kedua. Antrean yang gagal dimuat tidak boleh mengubah stok. Tolak formulir dengan item atau kuantitas yang berubah. Sebanyak 173 tes Warehouse, typecheck, lint dan build lokal lulus. Belum masuk main atau produksi. Tinjau migrasi `20261215002502_warehouse_complete_rts.sql` dan hentikan sementara penulis lama termasuk worker sinkronisasi saat rilis. Perubahan batch lama tanpa Ledger tidak dapat diidentifikasi hanya dari referensi pesanan.
+   **Fase B · Integritas · 15 Des 2026** — [#122](https://github.com/tenthdragon/roove-bi/pull/122) memperbaiki empat kegagalan RTS. Setelah review, kegagalan memuat antrean menghentikan proses tanpa mutasi stok. Formulir dengan item atau kuantitas yang berubah ditolak. Muat ulang tab lama sebelum memverifikasi retur. Semua 13 tes PostgreSQL lulus, termasuk antrean bersamaan, retur rusak dan kegagalan alokasi kedua. Migrasi `20261215002502_warehouse_complete_rts.sql` tercatat di produksi sebagai `20261215012446`. Referensi pesanan saja tidak cukup untuk mendeteksi perubahan batch lama tanpa Ledger.
 
 Bukti di atas berasal dari skema uji sintetis. Selisih stok produksi perlu diperiksa secara terpisah. Jalankan `node --import tsx --test --test-concurrency=1 tests/warehouse-integrity/*.test.ts` dengan Docker lokal dan image yang tercantum dalam [workflow integritas](.github/workflows/warehouse-integrity.yml).
 
@@ -163,7 +171,7 @@ Bukti di atas berasal dari skema uji sintetis. Selisih stok produksi perlu diper
 
 ## Cara menjaga konteks
 
-**Catatan per 15 Desember 2026** — Rencana lima pilar disusun pada fase A. Pengukuran p95 dan tingkat timeout belum tersedia. Dua risiko pada fase B belum diuji dalam rencana ini. Tidak ada perubahan operasional untuk perluasan dokumen ini.
+**Catatan per 15 Desember 2026** — Kedua risiko fase B sudah memiliki tes regresi. Latensi p95 dan tingkat timeout belum diukur. Sebelum rilis, monitor mencatat 22 produk berselisih dan 279 batch negatif. Rilis ini tidak merekonsiliasi stok lama.
 
 Untuk setiap pembaruan, tulis fase, pilar, nomor tahap jika ada, commit atau PR, indikator sebelum dan sesudah, hasil tes, status di main, status produksi, risiko tersisa dan satu tindakan berikutnya. Gunakan “belum diukur” untuk nilai yang belum diketahui. Pertahankan tabel audit awal sebagai pembanding.
 
@@ -176,4 +184,9 @@ Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singka
 | Tanggal WIB | Tahap | Bukti dan hasil | Status rilis | Lanjut |
 |---|---|---|---|---|
 | 15 Des 2026 | Audit ulang | main 8326ece, CI lulus, dua risiko perlu pengujian | Dokumentasi saja | 1A, tes perilaku Audit Produk |
-| 15 Des 2026 | 1A | [#117](https://github.com/tenthdragon/roove-bi/pull/117) · Halaman Warehouse 5.200 → 4.576 baris. 15 tes tab lulus sebelum dan sesudah, termasuk 5 tes baru. 170 tes Warehouse, typecheck, lint dan build lokal lulus. Tiga peringatan React terkait pembaruan state di effect tetap ada di tab hasil pemisahan. | Belum dirilis saat PR dibuka | Tinjau urutan mutasi, filter dan respons saat berganti produk. Berikutnya 1B. |
+| 15 Des 2026 | 1A | [#117](https://github.com/tenthdragon/roove-bi/pull/117) · Halaman Warehouse 5.200 → 4.576 baris. 15 tes tab lulus sebelum dan sesudah, termasuk 5 tes baru. 170 tes Warehouse, typecheck, lint dan build lokal lulus. Tiga peringatan React terkait pembaruan state di effect tetap ada di tab hasil pemisahan. | Dirilis di `8add6d7` | Lanjut ke fase B. |
+| 15 Des 2026 | B · Reklasifikasi | [#121](https://github.com/tenthdragon/roove-bi/pull/121) · Aksi Ledger 5.364 → 4.963 baris. 170 tes Warehouse dan 12 tes PostgreSQL lulus. [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49435977500) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49435977550) | Main dan produksi [`e23c7ba`](https://github.com/tenthdragon/roove-bi/commit/e23c7ba21558f1452d422e7f8dbd1eb870a2317b). Saldo dan antrean reklasifikasi terverifikasi. | Lanjut ke RTS. |
+| 15 Des 2026 | B · RTS | [#122](https://github.com/tenthdragon/roove-bi/pull/122) · Aksi Ledger 4.963 → 4.692 baris. Halaman 4.576 → 4.586 baris. 173 tes Warehouse dan 25 tes PostgreSQL gabungan lulus. [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49437108825) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49437108784) | Main dan produksi [`4e9802e`](https://github.com/tenthdragon/roove-bi/commit/4e9802eecf50943e6a3ce1b873cc146cc3b80d1d). Saldo dan tab RTS dapat dimuat. Daftar hanya menampilkan 21 dari 53 retur tertunda. | Perbaiki pembacaan RTS dan audit stok. |
+| 15 Des 2026 | B · Antrean RTS | `codex/warehouse-rts-queue` · Aksi Ledger 4.692 → 4.532 baris. Halaman 4.586 → 4.572 baris. Semua 53 retur tertunda pada data uji dapat dibuka. 175 tes Warehouse, 28 tes PostgreSQL, pemeriksaan tipe, lint dan build lulus. | Belum masuk main atau produksi. | Review, lalu cocokkan angka dengan database saat rilis. |
+
+Kedua PR lolos review independen setelah perbaikan, pemeriksaan tipe, lint dan build. Verifikasi produksi mencakup hak akses fungsi, penolakan masukan tidak valid dan pembacaan Warehouse tanpa mengirim transaksi nyata.

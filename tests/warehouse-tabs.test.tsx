@@ -43,6 +43,7 @@ type MountOptions = {
   state?: typeof goLive | { goLiveAt: null };
   empty?: boolean;
   ledgerError?: string;
+  queue?: (query: import('../lib/warehouse-rts-queue-actions').RtsQuery) => Promise<unknown>;
   check?: () => Promise<unknown>;
   audit?: (productId: number) => Promise<AuditData>;
 };
@@ -68,9 +69,14 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
     '@/lib/warehouse-stock-opname-actions': {},
     '@/lib/warehouse-stock-movement-actions': {},
+    '@/lib/warehouse-rts-queue-actions': {
+      getWarehouseRtsQueue: options.queue ?? (async () => ({
+        pendingCount: 1, pendingQty: 2, completedCount: 0, next: null,
+        rows: [{ id: 8, status: 'pending', order_id: 'RTS-8',
+          expected_total_qty: 2, items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] }],
+      })),
+    },
     '@/lib/warehouse-ledger-actions': {
-      getWarehouseRTSVerifications: async () => [{ id: 8, status: 'pending', order_id: 'RTS-8',
-        expected_total_qty: 2, items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] }],
       getWarehouseRTSReturnTargets: async () => [],
       completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
         requests.push({ action: 'completeRTS', id, payload });
@@ -143,6 +149,49 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
   };
 }
+
+test('RTS shows workspace totals, pages in both directions and resets the cursor for filters', async t => {
+  const cursor = { at: '2026-01-01T00:00:00Z', id: '26' };
+  const calls: import('../lib/warehouse-rts-queue-actions').RtsQuery[] = [];
+  const page = await mount(t, { queue: async q => {
+    calls.push(q);
+    return { pendingCount: 53, completedCount: 3375, pendingQty: 84, next: q.before ? null : cursor,
+      rows: [{id: 8, status: 'pending', order_id: q.before ? 'OLDER' : 'NEWEST', items: []}] };
+  } });
+  await page.click('Verifikasi RTS');
+  assert.match(page.content(), /Pending Verifikasi53Selesai Diverifikasi3375Qty Menunggu Cek84/);
+  await page.click('Berikutnya');
+  assert.match(page.content(), /Halaman 2.*OLDER/);
+  assert.deepEqual(calls.at(-1)?.before, cursor);
+  await page.click('Sebelumnya');
+  assert.match(page.content(), /Halaman 1.*NEWEST/);
+  await page.click('Berikutnya');
+  await page.click('Selesai');
+  assert.deepEqual(calls.at(-1), {status:'completed', search:'', before:null});
+  await page.change('text', 'old');
+  await page.change('text', 'older');
+  assert.doesNotMatch(page.content(), /NEWEST/);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+  assert.deepEqual(calls.filter(c => c.search), [{status:'completed', search:'older', before:null}]);
+});
+
+test('RTS discards late pages and allows retry without suggesting a failed queue is empty', async t => {
+  let resolveSlow!: (value: unknown) => void;
+  let attempts = 0;
+  const page = await mount(t, {queue: async q => {
+    if (q.status === 'pending') return new Promise(resolve => { resolveSlow = resolve; });
+    if (!attempts++) throw new Error('offline');
+    return { pendingCount: 53, completedCount: 3375, pendingQty: 84, next: null, rows: [] };
+  }});
+  await page.click('Verifikasi RTS');
+  await page.click('Batal');
+  assert.match(page.content(), /Gagal memuat antrean RTS/);
+  assert.doesNotMatch(page.content(), /Tidak ada antrean/);
+  await page.click('Coba lagi');
+  await act(async () => resolveSlow({pendingCount: 999, rows: []}));
+  assert.match(page.content(), /Pending Verifikasi53/);
+  assert.match(page.content(), /Tidak ada antrean/);
+});
 
 test('RTS submits the reviewed expected quantity separately from the actual return', async t => {
   const page = await mount(t);
