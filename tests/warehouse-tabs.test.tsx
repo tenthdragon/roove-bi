@@ -40,6 +40,7 @@ const auditProducts = [
 
 type AuditData = { stock: number; opening: number; rows: typeof ledgerRows };
 type MountOptions = {
+  disposeOptions?: (productId: number) => Promise<unknown>;
   state?: typeof goLive | { goLiveAt: null };
   empty?: boolean;
   ledgerError?: string;
@@ -67,7 +68,13 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       },
     },
     '@/lib/warehouse-stock-opname-actions': {},
-    '@/lib/warehouse-stock-movement-actions': {},
+    '@/lib/warehouse-stock-movement-actions': {
+      getDisposeBatchOptions: options.disposeOptions,
+      recordDispose: async (productId: number, batchId: number | null, quantity: number) => {
+        requests.push({ action:'dispose', productId, batchId, quantity });
+        throw new Error('Stop after inspecting submission');
+      },
+    },
     '@/lib/warehouse-ledger-actions': {
       getWarehouseRTSVerifications: async () => [{ id: 8, status: 'pending', order_id: 'RTS-8',
         expected_total_qty: 2, items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] }],
@@ -124,7 +131,14 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     assert.ok(found, `Missing button: ${label}`); return found;
   };
   return {
-    renderer, requests, data,
+    renderer, requests, data, button,
+    chooseProduct: async (name: string) => {
+      const search = renderer.root.findAllByType('input').find((i: any) => i.props.onFocus && i.props.placeholder === 'Cari produk...');
+      await act(async () => search.props.onChange({target:{value:name}}));
+      const product = renderer.root.findAllByType('div').find((d: any) => d.props.onMouseDown && text(d).includes(name));
+      assert.ok(product);
+      await act(async () => product.props.onMouseDown());
+    },
     content: () => text(renderer.root),
     rows: () => renderer.root.findByType('tbody').findAllByType('tr').map((row: any) => row.findAllByType('td').map(text)),
     click: async (label: string) => { await act(async () => button(label).props.onClick()); },
@@ -405,4 +419,46 @@ test('Audit Produk clears previous history and opening balance when a new ledger
   assert.match(page.content(), /Pembacaan gagal/);
   assert.match(page.content(), /Saldo Awal Periode0Sejak/);
   assert.doesNotMatch(page.content(), /ORDER-TWO|Memuat history ledger/);
+});
+
+test('Dispose requires an explicit stocked batch and only submits null for confirmed Ledger-only products', async t => {
+  const page = await mount(t, { disposeOptions: async id => id === 10
+    ? {requiresBatch:true, options:[{id:7, batch_code:'LOT7', current_qty:5}]}
+    : {requiresBatch:false, options:[]} });
+  await page.click('Saldo Stock');
+  await page.click('Dispose');
+  await page.chooseProduct('Produk A');
+  await page.change('number', '2');
+  assert.match(page.content(), /Batch wajib dipilih/);
+  assert.ok(page.button('Simpan Dispose').props.disabled);
+  await page.click('Simpan Dispose');
+  assert.equal(page.requests.filter(r => r.action === 'dispose').length, 0);
+  await act(async () => page.renderer.root.findByProps({id:'dispose-batch'}).props.onChange({target:{value:'7'}}));
+  await page.click('Simpan Dispose');
+  await page.chooseProduct('Produk B');
+  assert.match(page.content(), /mengurangi saldo Ledger/);
+  await page.click('Simpan Dispose');
+  assert.deepEqual(page.requests.filter(r => r.action === 'dispose').map(r => [r.productId,r.batchId,r.quantity]),
+    [[10,7,2],[20,null,2]]);
+});
+
+test('Dispose blocks failed or exhausted batch lists and ignores stale responses', async t => {
+  let late!: (value: unknown) => void;
+  let attempts = 0;
+  const page = await mount(t, { disposeOptions: async id => {
+    if (id === 10) return new Promise(resolve => { late = resolve; });
+    if (!attempts++) throw new Error('offline');
+    return {requiresBatch:true, options:[]};
+  }});
+  await page.click('Saldo Stock');
+  await page.click('Dispose');
+  await page.chooseProduct('Produk A');
+  assert.ok(page.button('Simpan Dispose').props.disabled);
+  await page.chooseProduct('Produk B');
+  assert.match(page.content(), /Gagal memuat batch/);
+  assert.ok(page.button('Simpan Dispose').props.disabled);
+  await page.click('Coba lagi');
+  await act(async () => late({requiresBatch:false, options:[]}));
+  assert.match(page.content(), /Tidak ada batch aktif/);
+  assert.ok(page.button('Simpan Dispose').props.disabled);
 });

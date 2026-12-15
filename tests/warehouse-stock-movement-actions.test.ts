@@ -119,6 +119,7 @@ test('batch mismatch and insufficient balance keep ledger untouched', async () =
   await assert.rejects(h.movements.recordStockOut(2, 1, 1), /Batch tidak cocok/);
   await assert.rejects(h.movements.recordStockOut(1, 1, 11), /melebihi stok batch/);
   await assert.rejects(h.movements.recordStockAdjust(1, 1, -11), /negatif/);
+  h.control.rpcError = 'Qty melebihi stok batch';
   await assert.rejects(h.movements.recordDispose(1, 1, 11), /melebihi stok batch/);
   assert.deepEqual(writes(h), []);
 });
@@ -132,12 +133,39 @@ test('RTS trims resi, uses the default note, and reactivates the batch', async (
   assert.equal(custom.notes, 'RTS: Returned');
 });
 
-test('adjust and disposal without batches retain ledger-only behavior', async () => {
-  const h = harness();
+test('adjust and disposal for ledger-only products keep nullable batch references', async () => {
+  const h = harness(stock({warehouse_batches: []}));
   assert.equal((await h.movements.recordStockAdjust(1, null, 0)).quantity, 0);
   assert.equal((await h.movements.recordStockAdjust(1, null, 2)).running_balance, 12);
+  h.control.rpcData.warehouse_dispose_stock = { movement_type:'DISPOSE', reference_type:'dispose', quantity:-3,
+    running_balance:9, notes:'Damaged' };
   const row = await h.movements.recordDispose(1, null, 3, 'Damaged');
   assert.deepEqual([row.movement_type, row.reference_type, row.quantity, row.running_balance, row.notes], ['DISPOSE', 'dispose', -3, 9, 'Damaged']);
+  assert.deepEqual(h.rpcCalls, [{ name:'warehouse_dispose_stock', args: {
+    p_workspace_id: W, p_actor_id:'actor', p_product_id:1, p_batch_id:null, p_quantity:3, p_reason:'Damaged',
+  }}]);
+  assert.equal(h.db.warehouse_batches.length, 0);
+});
+
+test('Dispose distinguishes ledger-only from exhausted products, filters batches and checks permission', async () => {
+  const h = harness(stock({warehouse_batches: [batch(1,{current_qty:0}), batch(2,{is_active:false}), batch(3,{current_qty:-1})]}));
+  assert.deepEqual(await h.movements.getDisposeBatchOptions(1), { requiresBatch:true, options:[] });
+  assert.deepEqual(await h.movements.getDisposeBatchOptions(2), { requiresBatch:false, options:[] });
+  await assert.rejects(h.movements.getDisposeBatchOptions(3), /workspace aktif/);
+  h.db.warehouse_batches.push(...Array.from({length:251}, (_,i) => batch(10+i)));
+  assert.equal((await h.movements.getDisposeBatchOptions(1)).options.length, 251);
+  h.control.denyPermission = true;
+  await assert.rejects(h.movements.getDisposeBatchOptions(1), /Forbidden permission/);
+  assert.equal(h.permissions.at(-1),'wh:dispose');
+});
+
+test('Dispose never falls back to independent writes when the RPC is unavailable', async () => {
+  const h = harness();
+  for (const n of [NaN,Infinity]) await assert.rejects(h.movements.recordDispose(1,1,n), /positive/);
+  h.control.rpcError = 'unavailable';
+  await assert.rejects(h.movements.recordDispose(1,1,2), /unavailable/);
+  assert.deepEqual(writes(h), []);
+  assert.deepEqual(h.notifications, []);
   assert.equal(h.db.warehouse_batches[0].current_qty, 10);
 });
 
@@ -251,6 +279,9 @@ test('all movement compatibility wrappers preserve results, queries, permissions
     typeof entry === 'string' && /^conv-\d+$/.test(entry) ? '<conversion reference>' : entry));
   for (const [name, args] of cases) {
     const legacy = harness(), focused = harness();
+    if (name === 'recordDispose') {
+      for (const h of [legacy,focused]) h.control.rpcData.warehouse_dispose_stock = {id: 3, quantity: -2};
+    }
     const actual = await (legacy.actions as any)[name](...args);
     const expected = await (focused.movements as any)[name](...args);
     await flushNotifications();
