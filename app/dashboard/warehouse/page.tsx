@@ -5,13 +5,14 @@
 import { useWorkspace } from '@/lib/WorkspaceContext';
 import {
   blankRtsAllocation, editRtsAllocation, isRtsDecomposeTargetCategory, prepareRtsDraft,
-  prepareRtsSubmission, rtsQuantities, setRtsMode,
+  prepareRtsSubmission, recheckRtsDraft, rtsReceiptProducts, rtsQuantities, setRtsMode,
   type RtsAllocation, type RtsDraft, type RtsItem, type RtsItemDraft, type RtsRow,
 } from '@/lib/warehouse-rts-allocation';
 import { useRtsQueue } from '@/components/warehouse/useRtsQueue';
+import { RtsBatchSelect } from '@/components/warehouse/RtsBatchSelect';
 import { RtsPagination } from '@/components/warehouse/RtsPagination';
 import { WarehouseStockCheckPanel } from '@/components/warehouse/WarehouseStockCheckPanel';
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { getWarehouseExpiring } from '@/lib/warehouse-actions';
 import {
   getStockBalance,
@@ -531,12 +532,13 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
   const [returnTargetsBySourceProduct, setReturnTargetsBySourceProduct] = useState<Record<number, any[]>>({});
   const [formByVerification, setFormByVerification] = useState<Record<number, RtsDraft>>({});
   const [contextStatus, setContextStatus] = useState<Record<number, 'loading' | 'failed' | 'ready'>>({});
+  const submitting = useRef(false);
   const [submittingId, setSubmittingId] = useState<number | null>(null);
   const [syncingVerificationId, setSyncingVerificationId] = useState<number | null>(null);
   const [errorByVerification, setErrorByVerification] = useState<Record<number, string>>({});
 
-  const ensureProductBatches = async (productIds: number[]) => {
-    const missing = Array.from(new Set(productIds.filter((productId) => productId > 0 && batchOptionsByProduct[productId] === undefined)));
+  const ensureProductBatches = async (productIds: number[], refresh = false) => {
+    const missing = Array.from(new Set(productIds.filter((productId) => productId > 0 && (refresh || batchOptionsByProduct[productId] === undefined))));
     if (missing.length === 0) return {};
 
     const entries = await Promise.all(
@@ -650,7 +652,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
   const handleComplete = async (row: RtsRow) => {
     const verificationId = Number(row.id);
     const form = formByVerification[verificationId] || { notes: '', items: {} };
-    if (contextStatus[verificationId] !== 'ready') return;
+    if (contextStatus[verificationId] !== 'ready' || submitting.current) return;
 
     const submission = prepareRtsSubmission(row, form, batchOptionsByProduct, returnTargetsBySourceProduct);
     if (!submission.ok) {
@@ -658,9 +660,21 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
       return;
     }
 
+    submitting.current = true;
     setSubmittingId(verificationId);
     setErrorByVerification(current => ({ ...current, [verificationId]: '' }));
     try {
+      const fresh = await ensureProductBatches(rtsReceiptProducts(form), true).catch(() => {
+        throw new Error('Gagal memeriksa ulang batch. Belum ada data yang disimpan. Silakan coba lagi.');
+      });
+      const checked = recheckRtsDraft(form, batchOptionsByProduct, fresh);
+      if (checked !== form) {
+        setFormByVerification(current => ({ ...current, [verificationId]: checked }));
+        setErrorByVerification(current => ({
+          ...current, [verificationId]: 'Data batch berubah. Pilih ulang batch yang sesuai dengan barang fisik.',
+        }));
+        return;
+      }
       const result = await completeWarehouseRTSVerification(verificationId, submission.payload);
       if (!result?.success) {
         setErrorByVerification((current) => ({
@@ -669,7 +683,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
         }));
         return;
       }
-      setExpandedId(null);
+      setExpandedId(current => current === verificationId ? null : current);
       queue.reload();
       onRefresh();
     } catch (e: any) {
@@ -678,6 +692,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
         [verificationId]: e?.message || 'Gagal menyelesaikan verifikasi RTS.',
       }));
     } finally {
+      submitting.current = false;
       setSubmittingId(null);
     }
   };
@@ -876,7 +891,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                   {row.notes ? ` · ${row.notes}` : ''}
                 </div>
                 {isExpanded && (
-                  <div>
+                  <fieldset disabled={submittingId === verificationId} style={{ minWidth: 0, margin: 0, padding: 0, border: 0 }}>
                     {(row.items || []).length === 0 ? (
                       <div style={{ padding: '16px', color: reviewTextSecondary, fontSize: 12, lineHeight: 1.6 }}>
                         <div style={{ fontWeight: 700, color: reviewTextPrimary, marginBottom: 6 }}>
@@ -1031,21 +1046,11 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                                       </div>
 
                                       <div style={{ marginBottom: 10 }}>
-                                        <label style={reviewLabelStyle}>Batch Tujuan FG</label>
-                                        <select
-                                          value={itemState.targetBatchId || ''}
-                                          onChange={(e) => updateVerificationItem(verificationId, Number(item.id), { targetBatchId: e.target.value ? Number(e.target.value) : null })}
-                                          style={{ ...reviewInputStyle, fontFamily: reviewMono, fontSize: 10.5, paddingRight: 22 }}
-                                        >
-                                          <option value="">-- Pilih Batch --</option>
-                                          {batchOptions.map((batch: any) => (
-                                            <option key={batch.id} value={batch.id}>
-                                              {batch.batch_code} • qty {Number(batch.current_qty || 0).toLocaleString('id-ID')}
-                                              {batch.expired_date ? ` • exp ${batch.expired_date}` : ''}
-                                              {!batch.is_active ? ' • inactive' : ''}
-                                            </option>
-                                          ))}
-                                        </select>
+                                        <RtsBatchSelect
+                                          label="Batch Tujuan FG" batches={batchOptions} selectedId={itemState.targetBatchId}
+                                          onSelect={choice => updateVerificationItem(verificationId, Number(item.id), choice)}
+                                          labelStyle={reviewLabelStyle} inputStyle={reviewInputStyle}
+                                        />
                                       </div>
                                     </>
                                   ) : (
@@ -1124,21 +1129,11 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                                                   </div>
 
                                                   <div style={{ marginBottom: 7 }}>
-                                                    <label style={reviewLabelStyle}>Batch Tujuan</label>
-                                                    <select
-                                                      value={allocation.targetBatchId || ''}
-                                                      onChange={(e) => updateAllocation(verificationId, item, allocationIndex, { targetBatchId: e.target.value ? Number(e.target.value) : null })}
-                                                      style={{ ...reviewInputStyle, fontFamily: reviewMono, fontSize: 10.5, paddingRight: 22 }}
-                                                    >
-                                                      <option value="">-- Pilih Batch --</option>
-                                                      {allocationBatches.map((batch: any) => (
-                                                        <option key={batch.id} value={batch.id}>
-                                                          {batch.batch_code} • qty {Number(batch.current_qty || 0).toLocaleString('id-ID')}
-                                                          {batch.expired_date ? ` • exp ${batch.expired_date}` : ''}
-                                                          {!batch.is_active ? ' • inactive' : ''}
-                                                        </option>
-                                                      ))}
-                                                    </select>
+                                                    <RtsBatchSelect
+                                                      label="Batch Tujuan" batches={allocationBatches} selectedId={allocation.targetBatchId}
+                                                      onSelect={choice => updateAllocation(verificationId, item, allocationIndex, choice)}
+                                                      labelStyle={reviewLabelStyle} inputStyle={reviewInputStyle}
+                                                    />
                                                     {!!allocationProductId && !batchOptionsByProduct[allocationProductId] && (
                                                       <div role="status" style={{ color: reviewTextSecondary, fontSize: 11 }}>
                                                         {failedBatchLoads[allocationProductId]
@@ -1302,7 +1297,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                           ) : (
                             <button
                               onClick={() => handleComplete(row)}
-                              disabled={submittingId === verificationId}
+                              disabled={submittingId !== null}
                               style={{ padding: '9px 20px', background: 'var(--green-solid)', border: 'none', borderRadius: 5, color: '#fff', fontSize: 13, fontWeight: 700, cursor: submittingId === verificationId ? 'wait' : 'pointer', opacity: submittingId === verificationId ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', justifySelf: 'end' }}
                             >
                               <RtsCheckIcon color="#fff" size={14} />
@@ -1312,7 +1307,7 @@ function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
                         </div>
                       </div>
                     )}
-                  </div>
+                  </fieldset>
                 )}
               </div>
             );
