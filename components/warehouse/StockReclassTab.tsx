@@ -3,7 +3,7 @@
 import { toneText } from '@/lib/theme-tones';
 import { useMemo, useState } from 'react';
 import { usePermissions } from '@/lib/PermissionsContext';
-import { approveStockReclassRequest, rejectStockReclassRequest } from '@/lib/warehouse-ledger-actions';
+import { approveStockReclassRequest, rejectStockReclassRequest } from '@/lib/warehouse-reclass-actions';
 import type { OperationalProfile, StockReclassRow } from '@/lib/warehouse-reclass-types';
 import { fmtDateTime } from '@/lib/warehouse-display';
 import { KPICard } from './WarehousePrimitives';

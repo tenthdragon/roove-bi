@@ -194,18 +194,6 @@ test('ledger postings use the database balance, even beyond the API row limit', 
   assert.ok(!('running_balance' in calls[0].payload!));
 });
 
-test('reclassification reads a single aggregate for the exact workspace and product', async () => {
-  const h = warehouseHarness({ v_warehouse_stock_balance: [
-    { workspace_id: B, product_id: 1, current_stock: 11000 },
-    { workspace_id: W, product_id: 2, current_stock: 5000 },
-    { workspace_id: W, product_id: 1, current_stock: '3001.25' },
-  ] });
-  const { getCurrentBalance } = h.load('warehouse-ledger-internal');
-  assert.equal(await getCurrentBalance(h.client, W, 1), 3001.25);
-  await assert.rejects(getCurrentBalance(h.client, W, 3));
-  assert.ok(h.calls.every(c => c.table === 'v_warehouse_stock_balance'));
-});
-
 for (const scope of ['pre_go_live', 'post_go_live']) {
   test('returned order never changes stock on RTS queue schema cache failure ' + scope, async () => {
     const h = warehouseHarness({
@@ -228,5 +216,150 @@ for (const scope of ['pre_go_live', 'post_go_live']) {
     assert.deepEqual(writes(h), []);
     assert.deepEqual(h.rpcCalls.map(c => c.name), ['warehouse_refresh_rts_queue']);
     assert.equal(h.rpcCalls[0].args.p_header.scope, scope);
+  });
+}
+
+function reclassFixture() {
+  return warehouseHarness({
+    warehouse_products: [
+      product(1, { category: 'fg', brand_id: 8, sku: 'SRC', unit: 'box', hpp: 120 }),
+      product(2, { category: 'bonus' }),
+      product(3, { category: 'wip', owner_workspace_id: B }),
+    ],
+    warehouse_batches: [batch(), batch(2, { workspace_id: B })],
+    warehouse_stock_reclass_requests: [],
+    v_warehouse_stock_balance: [{ workspace_id: W, product_id: 1, current_stock: 7 }],
+    v_warehouse_product_operational_profiles: [
+      { product_id: 1, product_name: 'Sample Product', category: 'fg' },
+      { product_id: 2, product_name: 'Sample Product', category: 'bonus' },
+      { product_id: 3, product_name: 'Other workspace', category: 'wip' },
+    ],
+    workspace_memberships: [
+      { workspace_id: W, role: 'direktur_ops', status: 'active', user_id: 'actor' },
+      { workspace_id: B, role: 'direktur_ops', status: 'active', user_id: 'other' },
+    ],
+    profiles: [{ id: 'actor', full_name: 'Admin', telegram_chat_id: 'local' },
+      { id: 'other', telegram_chat_id: 'foreign' }],
+  });
+}
+
+const reclassInput = { sourceProductId: 1, targetCategory: 'bonus', quantity: 2, reason: ' Alih kategori ' };
+
+test('reclassification enforces read, request and approval permissions before database access', async () => {
+  const h = reclassFixture();
+  h.control.denyTab = true;
+  await assert.rejects(h.actions.getStockReclassRequests(), /Forbidden/);
+  await assert.rejects(h.actions.getWarehouseProductOperationalProfiles(), /Forbidden/);
+  h.control.denyTab = false;
+  h.control.denyPermission = true;
+  await assert.rejects(h.actions.createStockReclassRequest(reclassInput), /Forbidden/);
+  await assert.rejects(h.actions.approveStockReclassRequest(1), /Forbidden/);
+  await assert.rejects(h.actions.rejectStockReclassRequest(1), /Forbidden/);
+  assert.deepEqual(h.permissions, ['warehouse', 'warehouse', 'warehouse', 'wh:reclass_request',
+    'warehouse', 'wh:reclass_approve', 'warehouse', 'wh:reclass_approve']);
+  assert.equal(h.calls.length + h.rpcCalls.length, 0);
+});
+
+test('reclassification only reads operational profiles owned by the active workspace', async () => {
+  const h = reclassFixture();
+  for (const [filter, expected] of [[undefined, [2, 1]], [[], [2, 1]], [[3, 1, 1], [1]], [[3], []]] as const) {
+    const rows = await h.actions.getWarehouseProductOperationalProfiles(filter && [...filter]);
+    assert.deepEqual(rows.map(row => row.product_id), expected);
+  }
+  h.control.workspaceId = B;
+  assert.deepEqual((await h.actions.getWarehouseProductOperationalProfiles()).map(row => row.product_id), [3]);
+  h.control.fail = table => table === 'warehouse_products' ? 'ownership unavailable' : null;
+  await assert.rejects(h.actions.getWarehouseProductOperationalProfiles(), { message: 'ownership unavailable' });
+});
+
+test('reclassification enriches only owned products and batches on matching requests', async () => {
+  const h = reclassFixture();
+  const request = { id: 8, workspace_id: W, requested_by: 'actor', status: 'requested', source_batch_id: 2,
+    source_warehouse_product_id: 1, target_warehouse_product_id: 3 };
+  h.db.warehouse_stock_reclass_requests.push(request, { ...request, id: 9, workspace_id: B },
+    { ...request, id: 10, status: 'applied' });
+  const rows = await h.actions.getStockReclassRequests('requested');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, 8);
+  assert.equal(rows[0].requested_by_profile?.full_name, 'Admin');
+  assert.equal(rows[0].source_operational_profile?.product_id, 1);
+  assert.equal(rows[0].target_product, null);
+  assert.equal(rows[0].target_operational_profile, null);
+  assert.equal(rows[0].source_batch, null);
+});
+
+test('profile pages preserve global category and name order for a large workspace and ID filters', async () => {
+  const h = reclassFixture();
+  const ids = Array.from({ length: 410 }, (_, index) => 10 + index);
+  for (const id of ids) {
+    h.db.warehouse_products.push(product(id));
+    h.db.v_warehouse_product_operational_profiles.push({
+      product_id: id, category: 'fg', product_name: 'A' + String(1000 - id),
+    });
+  }
+  for (const filter of [undefined, [3, 2, ...ids, 1, 2]]) {
+    const rows = await h.actions.getWarehouseProductOperationalProfiles(filter);
+    assert.deepEqual(rows.map(row => row.product_id), [2, ...ids.slice().reverse(), 1]);
+  }
+});
+
+const committedRequest = {
+  id: 81, requested_at: '2026-12-15T00:00:00Z', reason: 'Alih kategori', quantity: 2,
+  source_product_name_snapshot: 'Sample Product', target_product_name_snapshot: 'Sample Product',
+  source_category_snapshot: 'fg', target_category_snapshot: 'bonus', source_warehouse_snapshot: 'BTN',
+  source_entity_snapshot: 'RLB', source_batch_code_snapshot: 'BATCH-A', target_product_auto_created: false,
+};
+
+test('one scoped RPC creates a request and only the committed snapshots reach local approvers', async () => {
+  const h = reclassFixture();
+  h.control.rpcData.warehouse_create_reclassification = committedRequest;
+  const row = await h.actions.createStockReclassRequest({ ...reclassInput, sourceBatchId: 1,
+    targetProductId: 2, notes: ' Catatan ' });
+  assert.deepEqual(row, committedRequest);
+  assert.deepEqual(h.rpcCalls, [{ name: 'warehouse_create_reclassification', args: {
+    p_workspace_id: W, p_actor_id: 'actor', p_source_product_id: 1, p_source_batch_id: 1,
+    p_target_product_id: 2, p_target_category: 'bonus', p_quantity: 2,
+    p_reason: 'Alih kategori', p_notes: 'Catatan',
+  } }]);
+  assert.deepEqual(writes(h), []);
+  assert.equal(h.notifications.length, 1);
+  assert.deepEqual(h.notifications[0].slice(0, 2), [W, 'local']);
+  assert.match(String(h.notifications[0][2]), /Batch: BATCH-A/);
+  assert.match(JSON.stringify(h.notifications[0][3]), /reclass:approve:81/);
+  assert.match(JSON.stringify(h.notifications[0][3]), /reclass:reject:81/);
+});
+
+test('FIFO sends null IDs, normalizes category and reports the actual auto-create decision', async () => {
+  const h = reclassFixture();
+  h.control.rpcData.warehouse_create_reclassification = {
+    ...committedRequest, source_batch_code_snapshot: null, target_category_snapshot: 'wip', target_product_auto_created: true,
+  };
+  await h.actions.createStockReclassRequest({ ...reclassInput, targetCategory: ' WIP ' });
+  assert.deepEqual(h.rpcCalls.map(c => [c.args.p_source_batch_id, c.args.p_target_product_id,
+    c.args.p_target_category, c.args.p_notes]), [[null, null, 'wip', null]]);
+  assert.match(String(h.notifications[0][2]), /Auto-create target: ya/);
+  assert.deepEqual(writes(h), []);
+});
+
+test('invalid input or missing actor cannot call the request RPC or send notifications', async () => {
+  const h = reclassFixture();
+  for (const patch of [{ sourceProductId: 0 }, { sourceBatchId: 0 }, { targetProductId: 0 },
+    { targetCategory: ' ' }, { quantity: Infinity }, { quantity: NaN }, { quantity: 0 }, { reason: ' ' }]) {
+    await assert.rejects(h.actions.createStockReclassRequest({ ...reclassInput, ...patch }));
+  }
+  h.control.userId = '';
+  await assert.rejects(h.actions.createStockReclassRequest(reclassInput), /Pengguna/);
+  assert.equal(h.rpcCalls.length + h.notifications.length + writes(h).length, 0);
+});
+
+for (const failure of ['rejected', 'transport', 'empty'] as const) {
+  test('request RPC ' + failure + ' never falls back to separate writes, retries or notifies', async () => {
+    const h = reclassFixture();
+    if (failure === 'rejected') h.control.rpcError = 'request failed';
+    if (failure === 'transport') h.control.rpcThrows = true;
+    await assert.rejects(h.actions.createStockReclassRequest(reclassInput),
+      failure === 'rejected' ? /request failed/ : failure === 'transport' ? /transport/ : /Periksa daftar/);
+    assert.equal(h.rpcCalls.length, 1);
+    assert.equal(h.notifications.length + writes(h).length, 0);
   });
 }
