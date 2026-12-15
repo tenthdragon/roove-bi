@@ -28,6 +28,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const control = {
     denyTab: false, denyPermission: false,
     workspaceId: WORKSPACE,
+    userId: 'actor',
     allowedTabs: null as Set<string> | null,
     allowedPermissions: null as Set<string> | null,
     rpcData: {} as Record<string, unknown>,
@@ -135,7 +136,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const client = {
     from,
     async rpc(name: string, args: Row) {
-      assert.ok(['ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
+      assert.ok(['warehouse_dispose_stock', 'warehouse_complete_rts', 'warehouse_refresh_rts_queue', 'ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
       rpcCalls.push({ name, args });
       if (control.rpcFailures.length) return { data: null, error: control.rpcFailures.shift() };
       if (control.rpcThrows) throw new Error('RPC transport failed');
@@ -143,7 +144,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
     },
   };
   const mocks: Record<string, unknown> = {
-    './supabase-server': { createServiceSupabase: () => client, createServerSupabase: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'actor' } } }) } }) },
+    './supabase-server': { createServiceSupabase: () => client, createServerSupabase: async () => ({ auth: { getUser: async () => ({ data: { user: { id: control.userId } } }) } }) },
     './dashboard-access': {
       requireAnyDashboardTabAccess: async (tabs: string[]) => {
         permissions.push(...tabs);
@@ -172,7 +173,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
       auditLogs.push(structuredClone(entry));
     } },
   };
-  const allowed = new Set(['ppic-actions', 'warehouse-stock-movement-actions', 'warehouse-stock-movement-internal', 'warehouse-notifications', 'warehouse-stock-opname-actions', 'warehouse-ledger-internal', 'warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
+  const allowed = new Set(['warehouse-rts-notes', 'warehouse-rts-queue-actions', 'warehouse-reclass-internal', 'ppic-actions', 'warehouse-stock-movement-actions', 'warehouse-stock-movement-internal', 'warehouse-notifications', 'warehouse-stock-opname-actions', 'warehouse-ledger-internal', 'warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
   const modules = new Map<string, any>();
   function load(name: string): any {
     assert.ok(allowed.has(name), `Unexpected dependency: ${name}`);
@@ -185,6 +186,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   }
   return {
     client,
+    rts: load('warehouse-rts-queue-actions') as typeof import('../../lib/warehouse-rts-queue-actions'),
     reads: load('warehouse-stock-read-actions') as typeof import('../../lib/warehouse-stock-read-actions'),
     masters: {
       ...load('warehouse-product-actions') as typeof import('../../lib/warehouse-product-actions'),

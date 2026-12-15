@@ -47,9 +47,11 @@ type MountOptions = {
   can?: (permission: string) => boolean;
   history?: Record<string, unknown>;
   opname?: Record<string, unknown>;
+  disposeOptions?: (productId: number) => Promise<unknown>;
   state?: typeof goLive | { goLiveAt: null };
   empty?: boolean;
   ledgerError?: string;
+  queue?: (query: import('../lib/warehouse-rts-queue-actions').RtsQuery) => Promise<unknown>;
   check?: () => Promise<unknown>;
   audit?: (productId: number) => Promise<AuditData>;
 };
@@ -75,10 +77,23 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
     '@/lib/warehouse-stock-opname-actions': options.opname ?? {},
     '@/lib/warehouse-stock-movement-actions': {},
+    '@/lib/warehouse-rts-queue-actions': {
+      getWarehouseRtsQueue: options.queue ?? (async () => ({
+        pendingCount: 1, pendingQty: 2, completedCount: 0, next: null,
+        rows: [{ id: 8, status: 'pending', order_id: 'RTS-8',
+          expected_total_qty: 2, items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] }],
+      })),
+    },
     '@/lib/warehouse-ledger-actions': {
+      getWarehouseRTSReturnTargets: async () => [],
+      completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
+        requests.push({ action: 'completeRTS', id, payload });
+        return { success: true };
+      },
       getUndeductedOrders: async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false }),
     },
     '@/lib/warehouse-stock-read-actions': {
+      getBatches: async () => [{ id: 4, batch_code: 'LOT-A', current_qty: 1, is_active: true }],
       getWarehouseStockCheck: options.check ?? (async () => null),
       getWarehouseGoLiveState: async () => ({ ...goLive, ...options.state }),
       getDailyMovementSummary: async () => [],
@@ -99,6 +114,15 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
     recharts: Object.fromEntries(['BarChart', 'Bar', 'XAxis', 'YAxis', 'Tooltip', 'ResponsiveContainer', 'Legend', 'CartesianGrid'].map(name => [name, ({ children }: any) => <div>{children}</div>])),
   };
+  if (options.disposeOptions) {
+    stubs['@/lib/warehouse-stock-movement-actions'] = {
+      getDisposeBatchOptions: options.disposeOptions,
+      recordDispose: async (productId: number, batchId: number | null, quantity: number, _reason: string, operationId: string) => {
+        requests.push({ action:'dispose', productId, batchId, quantity, operationId });
+        throw new Error('Stop after inspecting submission');
+      },
+    };
+  }
   const cache = new Map<string, any>();
   function load(file: string): any {
     if (cache.has(file)) return cache.get(file);
@@ -123,7 +147,14 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     assert.ok(found, `Missing button: ${label}`); return found;
   };
   return {
-    renderer, requests, data,
+    renderer, requests, data, button,
+    chooseProduct: async (name: string) => {
+      const search = renderer.root.findAllByType('input').find((i: any) => i.props.onFocus && i.props.placeholder === 'Cari produk...');
+      await act(async () => search.props.onChange({target:{value:name}}));
+      const product = renderer.root.findAllByType('div').find((d: any) => d.props.onMouseDown && text(d).includes(name));
+      assert.ok(product);
+      await act(async () => product.props.onMouseDown());
+    },
     content: () => text(renderer.root),
     rows: () => renderer.root.findByType('tbody').findAllByType('tr').map((row: any) => row.findAllByType('td').map(text)),
     click: async (label: string) => { await act(async () => button(label).props.onClick()); },
@@ -142,6 +173,63 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
     },
   };
 }
+
+test('RTS shows workspace totals, pages in both directions and resets the cursor for filters', async t => {
+  const cursor = { at: '2026-01-01T00:00:00Z', id: '26' };
+  const calls: import('../lib/warehouse-rts-queue-actions').RtsQuery[] = [];
+  const page = await mount(t, { queue: async q => {
+    calls.push(q);
+    return { pendingCount: 53, completedCount: 3375, pendingQty: 84, next: q.before ? null : cursor,
+      rows: [{id: 8, status: 'pending', order_id: q.before ? 'OLDER' : 'NEWEST', items: []}] };
+  } });
+  await page.click('Verifikasi RTS');
+  assert.match(page.content(), /Pending Verifikasi53Selesai Diverifikasi3375Qty Menunggu Cek84/);
+  await page.click('Berikutnya');
+  assert.match(page.content(), /Halaman 2.*OLDER/);
+  assert.deepEqual(calls.at(-1)?.before, cursor);
+  await page.click('Sebelumnya');
+  assert.match(page.content(), /Halaman 1.*NEWEST/);
+  await page.click('Berikutnya');
+  await page.click('Selesai');
+  assert.deepEqual(calls.at(-1), {status:'completed', search:'', before:null});
+  await page.change('text', 'old');
+  await page.change('text', 'older');
+  assert.doesNotMatch(page.content(), /NEWEST/);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+  assert.deepEqual(calls.filter(c => c.search), [{status:'completed', search:'older', before:null}]);
+});
+
+test('RTS discards late pages and allows retry without suggesting a failed queue is empty', async t => {
+  let resolveSlow!: (value: unknown) => void;
+  let attempts = 0;
+  const page = await mount(t, {queue: async q => {
+    if (q.status === 'pending') return new Promise(resolve => { resolveSlow = resolve; });
+    if (!attempts++) throw new Error('offline');
+    return { pendingCount: 53, completedCount: 3375, pendingQty: 84, next: null, rows: [] };
+  }});
+  await page.click('Verifikasi RTS');
+  await page.click('Batal');
+  assert.match(page.content(), /Gagal memuat antrean RTS/);
+  assert.doesNotMatch(page.content(), /Tidak ada antrean/);
+  await page.click('Coba lagi');
+  await act(async () => resolveSlow({pendingCount: 999, rows: []}));
+  assert.match(page.content(), /Pending Verifikasi53/);
+  assert.match(page.content(), /Tidak ada antrean/);
+});
+
+test('RTS submits the reviewed expected quantity separately from the actual return', async t => {
+  const page = await mount(t);
+  await page.click('Verifikasi RTS');
+  const header = page.renderer.root.findAllByType('button').find((b: unknown) => text(b).includes('RTS-8'));
+  assert.ok(header);
+  await act(async () => header.props.onClick());
+  await page.change('number', '1');
+  await page.click('Selesaikan Verifikasi RTS');
+  const [request] = page.requests.filter(r => r.action === 'completeRTS');
+  assert.equal(request.id, 8);
+  const [item] = request.payload.items;
+  assert.deepEqual([item.itemId, item.expectedQty, item.restockQty, item.targetBatchId], [9, 2, 1, 4]);
+});
 
 test('Ledger retains movement rows, formatted reversal notes, actor fallback and signed quantities', async t => {
   const page = await mount(t);
@@ -398,7 +486,7 @@ async function opname(t: import('node:test').TestContext, initial: Phase, allowe
   const calls: unknown[][] = [];
   const alerts: string[] = [];
   const confirmations: string[] = [];
-  const state = { phase: initial, refreshes: 0, confirm: false, saveError: '', throwSave: false };
+  const state = { phase: initial, refreshes: 0, confirm: false, saveError: '', throwSave: false, reject: '' };
   const dialogs = {
     alert: (message: string) => { alerts.push(message); },
     confirm: (message: string) => { confirmations.push(message); return state.confirm; },
@@ -419,6 +507,7 @@ async function opname(t: import('node:test').TestContext, initial: Phase, allowe
   const history = { opname_date: '2026-01-02', opname_label: 'SO Januari', warehouse: 'BTN' };
   const transition = (name: string, phase: Phase) => async (...args: unknown[]) => {
     calls.push([name, ...args]);
+    if (state.reject === name) return { success: false, error: 'ditolak' };
     state.phase = phase;
     return { success: true, data: { adjustedCount: 1 } };
   };
@@ -493,6 +582,51 @@ test('Opname validates before review and stops after a failed save or thrown err
   assert.equal(page.state.refreshes, 1);
 });
 
+test('Opname reloads the saved snapshot after a draft save, even with the same item IDs', async t => {
+  const page = await opname(t, 'counting');
+  await page.change('number', '17');
+  await page.click('Reset Pilihan');
+  assert.equal(page.renderer.root.findAllByProps({ type: 'number' })[0].props.value, '17');
+  await page.click('Simpan Draft');
+  // The mock returns the original server snapshot on refresh.
+  const inputs = page.renderer.root.findAllByProps({ type: 'number' });
+  assert.equal(inputs[0].props.value, '');
+  assert.equal(inputs[1].props.value, '0');
+  assert.equal(inputs[2].props.disabled, true);
+  assert.equal(page.state.refreshes, 2);
+});
+
+test('Opname keeps edits on rejected submission and never starts review with missing counts', async t => {
+  const page = await opname(t, 'counting');
+  await page.change('number', '   ');
+  await page.change('number', '-1', 1);
+  await page.click('Selesai Hitung →');
+  assert.match(page.alerts.pop()!, /Beta harus berupa angka/);
+  await page.change('number', '0', 1);
+  await page.click('Selesai Hitung →');
+  assert.match(page.alerts.pop()!, /belum diisi.*Alpha/);
+  assert.deepEqual(page.calls, []);
+  await page.change('number', '12');
+  page.state.reject = 'submit';
+  await page.click('Selesai Hitung →');
+  assert.deepEqual(page.calls.map(call => call[0]), ['save', 'submit']);
+  assert.deepEqual(page.alerts, ['Gagal submit: ditolak']);
+  assert.equal(page.state.refreshes, 1);
+  assert.equal(page.renderer.root.findAllByProps({ type: 'number' })[0].props.value, '12');
+});
+
+test('Opname keeps review visible and re-enables approval after rejection', async t => {
+  const page = await opname(t, 'reviewing', ['wh:opname_approve']);
+  page.state.confirm = true;
+  page.state.reject = 'approve';
+  await page.click('Approve & Adjust');
+  assert.deepEqual(page.calls, [['approve', 7]]);
+  assert.deepEqual(page.alerts, ['Gagal approve: ditolak']);
+  assert.equal(page.state.refreshes, 1);
+  assert.equal(page.button('Approve & Adjust').props.disabled, false);
+  assert.match(page.content(), /Review Variance/);
+});
+
 test('Opname saves before submitting, refreshes on review and allows returning to counting', async t => {
   const page = await opname(t, 'counting');
   await page.change('number', '8');
@@ -554,4 +688,50 @@ test('Opname expands history and creates a session with selected entity, date an
   assert.deepEqual(page.calls, [['create', 'RTI', 'BTN', 'Desember', '2026-12-15']]);
   assert.equal(page.state.refreshes, 2);
   assert.match(page.content(), /Simpan Draft/);
+});
+
+test('Dispose requires an explicit stocked batch and only submits null for confirmed Ledger-only products', async t => {
+  const page = await mount(t, { disposeOptions: async id => id === 10
+    ? {requiresBatch:true, options:[{id:7, batch_code:'LOT7', current_qty:5}]}
+    : {requiresBatch:false, options:[]} });
+  await page.click('Saldo Stock');
+  await page.click('Dispose');
+  await page.chooseProduct('Produk A');
+  await page.change('number', '2');
+  assert.match(page.content(), /Batch wajib dipilih/);
+  assert.ok(page.button('Simpan Dispose').props.disabled);
+  await page.click('Simpan Dispose');
+  assert.equal(page.requests.filter(r => r.action === 'dispose').length, 0);
+  await act(async () => page.renderer.root.findByProps({id:'dispose-batch'}).props.onChange({target:{value:'7'}}));
+  await page.click('Simpan Dispose');
+  await page.click('Simpan Dispose');
+  const sent = page.requests.filter(r => r.action === 'dispose');
+  assert.match(sent[0].operationId, /^[0-9a-f-]{36}$/);
+  assert.equal(sent[0].operationId, sent[1].operationId);
+  await page.chooseProduct('Produk B');
+  assert.match(page.content(), /mengurangi saldo Ledger/);
+  await page.click('Simpan Dispose');
+  assert.deepEqual(page.requests.filter(r => r.action === 'dispose').map(r => [r.productId,r.batchId,r.quantity]),
+    [[10,7,2],[10,7,2],[20,null,2]]);
+});
+
+test('Dispose blocks failed or exhausted batch lists and ignores stale responses', async t => {
+  let late!: (value: unknown) => void;
+  let attempts = 0;
+  const page = await mount(t, { disposeOptions: async id => {
+    if (id === 10) return new Promise(resolve => { late = resolve; });
+    if (!attempts++) throw new Error('offline');
+    return {requiresBatch:true, options:[]};
+  }});
+  await page.click('Saldo Stock');
+  await page.click('Dispose');
+  await page.chooseProduct('Produk A');
+  assert.ok(page.button('Simpan Dispose').props.disabled);
+  await page.chooseProduct('Produk B');
+  assert.match(page.content(), /Gagal memuat batch/);
+  assert.ok(page.button('Simpan Dispose').props.disabled);
+  await page.click('Coba lagi');
+  await act(async () => late({requiresBatch:false, options:[]}));
+  assert.match(page.content(), /Tidak ada batch aktif/);
+  assert.ok(page.button('Simpan Dispose').props.disabled);
 });

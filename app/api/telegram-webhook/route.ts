@@ -10,7 +10,7 @@ import { limitByIp } from '@/lib/request-hardening';
 import {
   approveStockReclassRequestViaTelegram,
   rejectStockReclassRequestViaTelegram,
-} from '@/lib/warehouse-ledger-actions';
+} from '@/lib/warehouse-reclass-internal';
 
 export const maxDuration = 300;
 
