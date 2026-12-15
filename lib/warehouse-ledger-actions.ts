@@ -4,7 +4,14 @@ import {
   type WarehouseRtsAllocationSnapshot, type WarehouseRtsReturnMode,
   buildWarehouseRtsItemStoredNotes, sanitizeWarehouseRtsReturnMode,
 } from './warehouse-rts-notes';
-import { approveStockReclassRequestAsActor, rejectStockReclassRequestAsActor } from './warehouse-reclass-internal';
+import { loadWarehouseProductsByIds } from './warehouse-products-internal';
+import {
+  getStockReclassRequests as getStockReclassRequestsAction,
+  getWarehouseProductOperationalProfiles as getWarehouseProductOperationalProfilesAction,
+  createStockReclassRequest as createStockReclassRequestAction,
+  approveStockReclassRequest as approveStockReclassRequestAction,
+  rejectStockReclassRequest as rejectStockReclassRequestAction,
+} from './warehouse-reclass-actions';
 
 import {
   recordStockIn as recordStockInAction,
@@ -20,7 +27,6 @@ import {
   getCurrentUserName,
   formatNotification,
   notifyDirekturs,
-  notifyDirektursWithMarkup,
 } from './warehouse-notifications';
 
 import {
@@ -37,11 +43,9 @@ import {
   getCurrentUserId,
   getWarehouseMutationErrorMessage,
   type WarehouseMutationResult,
-  getCurrentBalance,
   incrementBatchQuantityOrThrow,
   insertLedgerEntry,
   getBatchOrThrow,
-  isUniqueViolation,
 } from './warehouse-ledger-internal';
 
 import { getWarehouseGoLiveState as getWarehouseGoLiveStateAction } from './warehouse-stock-read-actions';
@@ -338,18 +342,6 @@ interface ResolvedScalevOrderWarehouseContext {
   raw_origin_business_name: string | null;
   raw_origin_name: string | null;
 }
-
-interface WarehouseStockReclassRequestInput {
-  sourceProductId: number;
-  sourceBatchId?: number | null;
-  targetProductId?: number | null;
-  targetCategory?: string | null;
-  quantity: number;
-  reason: string;
-  notes?: string | null;
-}
-
-type WarehouseStockReclassStatus = 'requested' | 'applied' | 'rejected';
 
 export interface WarehouseUndeductedOrderIssue {
   order_id: string;
@@ -2540,210 +2532,24 @@ function normalizeWarehouseOrderLines(input: any): ScalevOrderLineForWarehouse[]
     .filter((line) => line.product_name && Number.isFinite(line.quantity) && line.quantity > 0);
 }
 
-// ============================================================
-// STOCK RECLASSIFICATION — cross-category with approval
-// ============================================================
-
-async function loadWarehouseProductsByIds(
-  svc: ReturnType<typeof createServiceSupabase>,
-  productIds: number[],
-  workspaceId?: string,
-) {
-  const uniqueIds = Array.from(new Set(productIds.filter(Boolean)));
-  if (uniqueIds.length === 0) return new Map<number, any>();
-
-  let query = svc
-    .from('warehouse_products')
-    .select('id, name, sku, category, unit, price_list, reorder_threshold, entity, warehouse, scalev_product_names, is_active, hpp, vendor, vendor_id, brand_id')
-    .in('id', uniqueIds);
-  if (workspaceId) query = query.eq('owner_workspace_id', workspaceId);
-  const { data, error } = await query;
-  if (error) throw error;
-
-  return new Map((data || []).map((row: any) => [Number(row.id), row]));
+export async function getStockReclassRequests(...args: Parameters<typeof getStockReclassRequestsAction>) {
+  return getStockReclassRequestsAction(...args);
 }
 
-async function resolveOrCreateStockReclassTargetProduct(
-  svc: ReturnType<typeof createServiceSupabase>,
-  sourceProduct: any,
-  targetCategory: string,
-  workspaceId: string,
-) {
-  const normalizedTargetCategory = String(targetCategory || '').trim().toLowerCase();
-  const normalizedSourceCategory = String(sourceProduct?.category || '').trim().toLowerCase();
-
-  if (!normalizedTargetCategory) {
-    throw new Error('Kategori tujuan reklasifikasi wajib dipilih.');
-  }
-  if (!normalizedSourceCategory) {
-    throw new Error('Kategori produk sumber belum terisi.');
-  }
-  if (normalizedTargetCategory === normalizedSourceCategory) {
-    throw new Error('Kategori tujuan harus berbeda dari kategori sumber.');
-  }
-
-  const { data: existing, error: existingErr } = await svc
-    .from('warehouse_products')
-    .select('id, name, sku, category, unit, price_list, reorder_threshold, entity, warehouse, scalev_product_names, is_active, hpp, vendor, vendor_id, brand_id')
-    .eq('name', sourceProduct.name)
-    .eq('entity', sourceProduct.entity)
-    .eq('warehouse', sourceProduct.warehouse)
-    .eq('category', normalizedTargetCategory)
-    .eq('owner_workspace_id', workspaceId)
-    .maybeSingle();
-  if (existingErr) throw existingErr;
-  if (existing) {
-    return { product: existing, autoCreated: false };
-  }
-
-  const insertRow: Record<string, any> = {
-    name: sourceProduct.name,
-    sku: sourceProduct.sku || null,
-    category: normalizedTargetCategory,
-    unit: sourceProduct.unit || 'pcs',
-    price_list: Number(sourceProduct.price_list || 0),
-    reorder_threshold: Number(sourceProduct.reorder_threshold || 0),
-    entity: sourceProduct.entity,
-    warehouse: sourceProduct.warehouse,
-    scalev_product_names: [],
-    is_active: true,
-    hpp: Number(sourceProduct.hpp || 0),
-    vendor: sourceProduct.vendor || null,
-    vendor_id: sourceProduct.vendor_id || null,
-    brand_id: sourceProduct.brand_id || null,
-    owner_workspace_id: workspaceId,
-  };
-
-  const { data: created, error: createErr } = await svc
-    .from('warehouse_products')
-    .insert(insertRow)
-    .select('id, name, sku, category, unit, price_list, reorder_threshold, entity, warehouse, scalev_product_names, is_active, hpp, vendor, vendor_id, brand_id')
-    .single();
-  if (createErr) {
-    if (!isUniqueViolation(createErr)) throw createErr;
-
-    const { data: existingAfterRace, error: existingAfterRaceErr } = await svc
-      .from('warehouse_products')
-      .select('id, name, sku, category, unit, price_list, reorder_threshold, entity, warehouse, scalev_product_names, is_active, hpp, vendor, vendor_id, brand_id')
-      .eq('name', sourceProduct.name)
-      .eq('entity', sourceProduct.entity)
-      .eq('warehouse', sourceProduct.warehouse)
-      .eq('category', normalizedTargetCategory)
-      .eq('owner_workspace_id', workspaceId)
-      .maybeSingle();
-    if (existingAfterRaceErr) throw existingAfterRaceErr;
-    if (!existingAfterRace) throw createErr;
-    return { product: existingAfterRace, autoCreated: false };
-  }
-
-  return { product: created, autoCreated: true };
+export async function getWarehouseProductOperationalProfiles(...args: Parameters<typeof getWarehouseProductOperationalProfilesAction>) {
+  return getWarehouseProductOperationalProfilesAction(...args);
 }
 
-function validateStockReclassProducts(source: any, target: any) {
-  if (!source) throw new Error('Produk sumber tidak ditemukan.');
-  if (!target) throw new Error('Produk target tidak ditemukan.');
-  if (!source.is_active) throw new Error('Produk sumber sudah nonaktif.');
-  if (!target.is_active) throw new Error('Produk target sudah nonaktif.');
-  if (Number(source.id) === Number(target.id)) {
-    throw new Error('Produk sumber dan target harus berbeda.');
-  }
-  const sourceCategory = String(source.category || '').trim().toLowerCase();
-  const targetCategory = String(target.category || '').trim().toLowerCase();
-  if (!sourceCategory || !targetCategory) {
-    throw new Error('Kategori produk sumber dan target wajib terisi.');
-  }
-  if (sourceCategory === targetCategory) {
-    throw new Error('Reklasifikasi harus mengubah kategori produk.');
-  }
-  if (source.entity !== target.entity || source.warehouse !== target.warehouse) {
-    throw new Error('Produk sumber dan target harus berada di gudang/entity yang sama.');
-  }
+export async function createStockReclassRequest(...args: Parameters<typeof createStockReclassRequestAction>) {
+  return createStockReclassRequestAction(...args);
 }
 
-export async function getStockReclassRequests(status?: WarehouseStockReclassStatus) {
-  const { workspaceId } = await requireWarehouseAccess('Reklasifikasi Stock');
-  const svc = createServiceSupabase();
-
-  let query = svc
-    .from('warehouse_stock_reclass_requests')
-    .select('*')
-    .eq('workspace_id', workspaceId)
-    .order('requested_at', { ascending: false })
-    .limit(200);
-
-  if (status) query = query.eq('status', status);
-
-  const { data, error } = await query;
-  if (error) throw error;
-
-  const rows = data || [];
-  const productIds = rows.flatMap((row: any) => [
-    Number(row.source_warehouse_product_id),
-    Number(row.target_warehouse_product_id),
-  ]);
-  const userIds = rows.flatMap((row: any) => [
-    row.requested_by,
-    row.approved_by,
-    row.rejected_by,
-    row.applied_by,
-  ]).filter(Boolean);
-  const batchIds = rows.map((row: any) => row.source_batch_id).filter(Boolean);
-
-  const [productsRes, profilesRes, batchesRes, operationalProfilesRes] = await Promise.all([
-    productIds.length > 0
-      ? svc.from('warehouse_products').select('id, name, category, entity, warehouse').eq('owner_workspace_id', workspaceId).in('id', Array.from(new Set(productIds)))
-      : Promise.resolve({ data: [], error: null } as any),
-    userIds.length > 0
-      ? svc.from('profiles').select('id, full_name, email').in('id', Array.from(new Set(userIds)))
-      : Promise.resolve({ data: [], error: null } as any),
-    batchIds.length > 0
-      ? svc.from('warehouse_batches').select('id, batch_code, expired_date').eq('workspace_id', workspaceId).in('id', Array.from(new Set(batchIds)))
-      : Promise.resolve({ data: [], error: null } as any),
-    productIds.length > 0
-      ? svc.from('v_warehouse_product_operational_profiles').select('*').in('product_id', Array.from(new Set(productIds)))
-      : Promise.resolve({ data: [], error: null } as any),
-  ]);
-
-  if (productsRes.error) throw productsRes.error;
-  if (profilesRes.error) throw profilesRes.error;
-  if (batchesRes.error) throw batchesRes.error;
-  if (operationalProfilesRes.error) throw operationalProfilesRes.error;
-
-  const productMap = new Map((productsRes.data || []).map((row: any) => [Number(row.id), row]));
-  const profileMap = new Map((profilesRes.data || []).map((row: any) => [row.id, row]));
-  const batchMap = new Map((batchesRes.data || []).map((row: any) => [Number(row.id), row]));
-  const operationalProfileMap = new Map((operationalProfilesRes.data || []).map((row: any) => [Number(row.product_id), row]));
-
-  return rows.map((row: any) => ({
-    ...row,
-    source_product: productMap.get(Number(row.source_warehouse_product_id)) || null,
-    target_product: productMap.get(Number(row.target_warehouse_product_id)) || null,
-    source_operational_profile: operationalProfileMap.get(Number(row.source_warehouse_product_id)) || null,
-    target_operational_profile: operationalProfileMap.get(Number(row.target_warehouse_product_id)) || null,
-    source_batch: row.source_batch_id ? (batchMap.get(Number(row.source_batch_id)) || null) : null,
-    requested_by_profile: row.requested_by ? (profileMap.get(row.requested_by) || null) : null,
-    approved_by_profile: row.approved_by ? (profileMap.get(row.approved_by) || null) : null,
-    rejected_by_profile: row.rejected_by ? (profileMap.get(row.rejected_by) || null) : null,
-    applied_by_profile: row.applied_by ? (profileMap.get(row.applied_by) || null) : null,
-  }));
+export async function approveStockReclassRequest(...args: Parameters<typeof approveStockReclassRequestAction>) {
+  return approveStockReclassRequestAction(...args);
 }
 
-export async function getWarehouseProductOperationalProfiles(productIds?: number[]) {
-  await requireWarehouseAccess('Produk Gudang');
-  const svc = createServiceSupabase();
-  let query = svc
-    .from('v_warehouse_product_operational_profiles')
-    .select('*')
-    .order('category')
-    .order('product_name');
-
-  if (productIds && productIds.length > 0) {
-    query = query.in('product_id', Array.from(new Set(productIds.filter(Boolean))));
-  }
-
-  const { data, error } = await query;
-  if (error) throw error;
-  return data || [];
+export async function rejectStockReclassRequest(...args: Parameters<typeof rejectStockReclassRequestAction>) {
+  return rejectStockReclassRequestAction(...args);
 }
 
 export async function getScalevAttributionProfiles(scalevProductNames?: string[]) {
@@ -2761,143 +2567,6 @@ export async function getScalevAttributionProfiles(scalevProductNames?: string[]
   const { data, error } = await query;
   if (error) throw error;
   return data || [];
-}
-
-export async function createStockReclassRequest(input: WarehouseStockReclassRequestInput) {
-  const { workspaceId } = await requireWarehousePermission('wh:reclass_request', 'Reklasifikasi Stock');
-
-  const quantity = Number(input.quantity || 0);
-  if (quantity <= 0) throw new Error('Quantity harus lebih besar dari 0.');
-  if (!input.reason?.trim()) throw new Error('Alasan reklasifikasi wajib diisi.');
-
-  const svc = createServiceSupabase();
-  const userId = await getCurrentUserId();
-  if (!userId) throw new Error('Pengguna tidak ditemukan.');
-
-  const products = await loadWarehouseProductsByIds(
-    svc,
-    [input.sourceProductId, input.targetProductId || 0],
-    workspaceId,
-  );
-  const sourceProduct = products.get(Number(input.sourceProductId));
-  if (!sourceProduct) throw new Error('Produk sumber tidak ditemukan.');
-
-  let targetCategory = input.targetCategory?.trim().toLowerCase() || '';
-  let targetProduct = input.targetProductId ? products.get(Number(input.targetProductId)) : null;
-  let targetProductAutoCreated = false;
-
-  if (targetProduct) {
-    if (targetCategory && targetCategory !== targetProduct.category) {
-      throw new Error('Kategori tujuan tidak cocok dengan produk target yang dipilih.');
-    }
-    targetCategory = targetCategory || targetProduct.category;
-    validateStockReclassProducts(sourceProduct, targetProduct);
-  } else {
-    if (!targetCategory) {
-      throw new Error('Kategori tujuan reklasifikasi wajib dipilih.');
-    }
-    const resolved = await resolveOrCreateStockReclassTargetProduct(svc, sourceProduct, targetCategory, workspaceId);
-    targetProduct = resolved.product;
-    targetProductAutoCreated = resolved.autoCreated;
-    validateStockReclassProducts(sourceProduct, targetProduct);
-  }
-
-  let sourceBatch: any = null;
-  if (input.sourceBatchId) {
-    sourceBatch = await getBatchOrThrow(svc, Number(input.sourceBatchId), Number(sourceProduct.id));
-    if (quantity > Number(sourceBatch.current_qty || 0)) {
-      throw new Error(`Qty melebihi stok batch ${sourceBatch.batch_code} (${sourceBatch.current_qty}).`);
-    }
-  } else {
-    const currentBalance = await getCurrentBalance(svc, workspaceId, Number(sourceProduct.id));
-    if (quantity > currentBalance) {
-      throw new Error(`Qty melebihi saldo produk sumber (${currentBalance}).`);
-    }
-  }
-
-  const nowIso = new Date().toISOString();
-  const { data, error } = await svc
-    .from('warehouse_stock_reclass_requests')
-    .insert({
-      workspace_id: workspaceId,
-      source_warehouse_product_id: Number(sourceProduct.id),
-      source_batch_id: input.sourceBatchId ? Number(input.sourceBatchId) : null,
-      target_warehouse_product_id: Number(targetProduct.id),
-      requested_target_category: targetProduct.category,
-      target_product_auto_created: targetProductAutoCreated,
-      quantity,
-      reason: input.reason.trim(),
-      notes: input.notes?.trim() || null,
-      requested_by: userId,
-      requested_at: nowIso,
-      source_product_name_snapshot: sourceProduct.name,
-      source_category_snapshot: sourceProduct.category,
-      source_entity_snapshot: sourceProduct.entity,
-      source_warehouse_snapshot: sourceProduct.warehouse,
-      target_product_name_snapshot: targetProduct.name,
-      target_category_snapshot: targetProduct.category,
-      target_entity_snapshot: targetProduct.entity,
-      target_warehouse_snapshot: targetProduct.warehouse,
-      source_batch_code_snapshot: sourceBatch?.batch_code || null,
-      source_expired_date_snapshot: sourceBatch?.expired_date || null,
-      updated_at: nowIso,
-    })
-    .select()
-    .single();
-  if (error) throw error;
-
-  const userName = await getCurrentUserName();
-  const time = new Date(nowIso).toLocaleString('id-ID', {
-    timeZone: 'Asia/Jakarta',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-  await notifyDirektursWithMarkup(workspaceId,
-    `📌 <b>Request Reklasifikasi Stock</b>\n` +
-    `Request ID: ${data.id}\n` +
-    `Dari: ${sourceProduct.name} (${sourceProduct.category})\n` +
-    `Ke: ${targetProduct.name} (${targetProduct.category})\n` +
-    `Gudang: ${sourceProduct.warehouse} - ${sourceProduct.entity}\n` +
-    `Qty: ${quantity.toLocaleString('id-ID')}\n` +
-    `Batch: ${sourceBatch?.batch_code || '-'}\n` +
-    `Auto-create target: ${targetProductAutoCreated ? 'ya' : 'tidak'}\n` +
-    `Alasan: ${input.reason.trim()}\n` +
-    `Oleh: ${userName}\n` +
-    `Waktu: ${time}`,
-    {
-      inline_keyboard: [[
-        { text: '✅ Approve', callback_data: `reclass:approve:${data.id}` },
-        { text: '❌ Reject', callback_data: `reclass:reject:${data.id}` },
-      ]],
-    }
-  );
-
-  return data;
-}
-
-export async function approveStockReclassRequest(requestId: number) {
-  const { workspaceId } = await requireWarehousePermission('wh:reclass_approve', 'Approve Reklasifikasi Stock');
-  const userId = await getCurrentUserId();
-  if (!userId) throw new Error('Pengguna tidak ditemukan.');
-  const approverName = await getCurrentUserName();
-  return approveStockReclassRequestAsActor(requestId, {
-    id: userId,
-    displayName: approverName,
-  }, workspaceId);
-}
-
-export async function rejectStockReclassRequest(requestId: number, rejectionReason?: string | null) {
-  const { workspaceId } = await requireWarehousePermission('wh:reclass_approve', 'Reject Reklasifikasi Stock');
-  const userId = await getCurrentUserId();
-  if (!userId) throw new Error('Pengguna tidak ditemukan.');
-  const rejectorName = await getCurrentUserName();
-  return rejectStockReclassRequestAsActor(requestId, {
-    id: userId,
-    displayName: rejectorName,
-  }, rejectionReason, workspaceId);
 }
 
 export async function getWarehouseRTSReturnTargets(sourceProductId: number) {

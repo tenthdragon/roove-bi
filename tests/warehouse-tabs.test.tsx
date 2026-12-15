@@ -96,10 +96,12 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
           expected_total_qty: 2, items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0] }] }],
       })),
     },
-    '@/lib/warehouse-ledger-actions': {
+    '@/lib/warehouse-reclass-actions': {
       getStockReclassRequests: async () => [],
       getWarehouseProductOperationalProfiles: async () => [],
       ...options.reclass,
+    },
+    '@/lib/warehouse-ledger-actions': {
       getWarehouseRTSReturnTargets: async () => [],
       completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
         requests.push({ action: 'completeRTS', id, payload });

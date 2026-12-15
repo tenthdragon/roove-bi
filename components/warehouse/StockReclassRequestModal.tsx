@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { createStockReclassRequest, getWarehouseProductOperationalProfiles } from '@/lib/warehouse-ledger-actions';
+import { createStockReclassRequest, getWarehouseProductOperationalProfiles } from '@/lib/warehouse-reclass-actions';
 import { getProducts } from '@/lib/warehouse-product-actions';
 import { getBatches, getStockBalance } from '@/lib/warehouse-stock-read-actions';
 import type { OperationalProfile } from '@/lib/warehouse-reclass-types';
@@ -62,7 +62,9 @@ export function StockReclassRequestModal({ onClose, onSuccess }: { onClose: () =
         ]);
         setProducts(prods);
         setStockRows(stock);
-        setOperationalProfiles(await getWarehouseProductOperationalProfiles());
+        if (prods.length) {
+          setOperationalProfiles(await getWarehouseProductOperationalProfiles(prods.map(product => product.id)));
+        }
       } catch (e) {
         setError(stockErrorMessage(e, 'Gagal memuat master produk.'));
       }
