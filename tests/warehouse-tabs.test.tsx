@@ -46,6 +46,7 @@ type AuditData = { stock: number; opening: number; rows: AuditRow[] };
 type MountOptions = {
   can?: (permission: string) => boolean;
   history?: Record<string, unknown>;
+  reclass?: Record<string, unknown>;
   opname?: Record<string, unknown>;
   balances?: typeof stockRows;
   products?: typeof auditProducts;
@@ -96,6 +97,9 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       })),
     },
     '@/lib/warehouse-ledger-actions': {
+      getStockReclassRequests: async () => [],
+      getWarehouseProductOperationalProfiles: async () => [],
+      ...options.reclass,
       getWarehouseRTSReturnTargets: async () => [],
       completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
         requests.push({ action: 'completeRTS', id, payload });
@@ -1139,4 +1143,134 @@ test('Transfer blocks duplicate clicks before render and during the success dela
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 850)); });
   assert.equal(reads(), before + 1);
   assert.doesNotMatch(page.content(), /Simpan Transfer/);
+});
+
+const reclassRow = {
+  id: 91, status: 'requested', requested_at: '2026-12-10T01:00:00Z', quantity: 3,
+  source_product_name_snapshot: 'Produk A', target_product_name_snapshot: 'Bonus A',
+  requested_by_profile: { full_name: 'Admin Gudang' }, source_batch_code_snapshot: 'SRC-1',
+  source_operational_profile: { brand_id: 2, active_scalev_mapping_count: 1 },
+};
+
+test('Reklasifikasi filters decisions and hides request and approval controls without permissions', async t => {
+  const page = await mount(t, { can: () => false, reclass: {
+    getStockReclassRequests: async () => [reclassRow,
+      { ...reclassRow, id: 92, status: 'applied', ledger_reference_id: 'RC-92' },
+      { ...reclassRow, id: 93, status: 'rejected', rejection_reason: 'Salah lot' }],
+  } });
+  await page.click('Reklasifikasi');
+  assert.equal(page.rows().length, 3);
+  assert.match(page.content(), /Admin Gudang/);
+  assert.match(page.content(), /Src Map OK/);
+  assert.doesNotMatch(page.content(), /Request Reklasifikasi|Approve/);
+  assert.equal(page.rows()[0].at(-1), '-');
+  await page.selectOption('Semua Status', 'applied');
+  assert.deepEqual(page.rows().map(row => row.at(-1)), ['RC-92']);
+  await page.selectOption('Semua Status', 'rejected');
+  assert.equal(page.rows().length, 1);
+  assert.match(page.content(), /Salah lot/);
+});
+
+test('Reklasifikasi cancels decisions without sending and refreshes after confirmed approval or rejection', async t => {
+  let confirmed = false;
+  let note: string | null = null;
+  const calls: unknown[][] = [];
+  let reads = 0;
+  for (const [key, value] of Object.entries({ prompt: () => note, confirm: () => confirmed })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  const page = await mount(t, { can: p => p === 'wh:reclass_approve', reclass: {
+    getStockReclassRequests: async () => { reads++; return [reclassRow]; },
+    approveStockReclassRequest: async (id: number) => calls.push(['approve', id]),
+    rejectStockReclassRequest: async (id: number, reason?: string) => calls.push(['reject', id, reason]),
+  } });
+  await page.click('Reklasifikasi');
+  assert.doesNotMatch(page.content(), /Request Reklasifikasi/);
+  await page.click('Approve');
+  await page.click('Reject');
+  assert.equal(calls.length, 0);
+  assert.equal(reads, 1);
+  confirmed = true;
+  await page.click('Approve');
+  note = 'Cek lot';
+  await page.click('Reject');
+  note = '';
+  await page.click('Reject');
+  assert.deepEqual(calls, [['approve', 91], ['reject', 91, 'Cek lot'], ['reject', 91, undefined]]);
+  assert.equal(reads, 4);
+});
+
+test('Reklasifikasi validates lot capacity and sends trimmed fields for a new category', async t => {
+  const calls: unknown[] = [];
+  const page = await mount(t, { products: stockProducts, balances: stockRows, can: p => p === 'wh:reclass_request',
+    reclass: { createStockReclassRequest: async (input: unknown) => calls.push(input) } });
+  await page.click('Reklasifikasi');
+  await page.click('+ Request Reklasifikasi');
+  assert.doesNotMatch(page.content(), /Produk B/);
+  await page.selectOption('Pilih Produk Sumber', '10');
+  await page.selectOption('LOT-A', '4');
+  await page.selectOption('Pilih Kategori Tujuan', 'bonus');
+  assert.match(page.content(), /Identity target belum ada/);
+  await page.change('number', '2');
+  await page.click('Kirim Request');
+  assert.match(page.content(), /Alasan reklasifikasi wajib/);
+  await page.change('text', ' pindah kategori ', 1);
+  await page.fill('Opsional', ' cek ulang ');
+  await page.click('Kirim Request');
+  assert.match(page.content(), /Qty melebihi stok batch LOT-A/);
+  assert.equal(calls.length, 0);
+  await page.change('number', '1');
+  await page.click('Kirim Request');
+  assert.deepEqual(calls, [{ sourceProductId: 10, sourceBatchId: 4, quantity: 1,
+    targetCategory: 'bonus', reason: 'pindah kategori', notes: 'cek ulang' }]);
+  assert.doesNotMatch(page.content(), /Kirim Request/);
+});
+
+test('Reklasifikasi keeps FIFO for an existing target and stays open on failure', async t => {
+  const calls: unknown[] = [];
+  const page = await mount(t, { products: [...stockProducts, { ...stockProducts[0], id: 88, category: 'bonus' }],
+    balances: stockRows, reclass: {
+      getWarehouseProductOperationalProfiles: async () => [{ product_id: 88, brand_id: 9, brand_name: 'Brand X' }],
+      createStockReclassRequest: async (input: unknown) => { calls.push(input); throw new Error('Saldo berubah'); },
+    } });
+  await page.click('Reklasifikasi');
+  await page.click('+ Request Reklasifikasi');
+  await page.selectOption('Pilih Produk Sumber', '10');
+  await page.selectOption('Pilih Kategori Tujuan', 'bonus');
+  assert.match(page.content(), /Identity target sudah ada/);
+  assert.match(page.content(), /Brand X/);
+  await page.change('number', '9');
+  await page.change('text', 'FIFO', 1);
+  await page.click('Kirim Request');
+  assert.match(page.content(), /Qty melebihi saldo produk sumber/);
+  assert.equal(calls.length, 0);
+  await page.change('number', '4');
+  await page.click('Kirim Request');
+  assert.deepEqual(calls, [{ sourceProductId: 10, sourceBatchId: null, quantity: 4,
+    targetCategory: 'bonus', reason: 'FIFO', notes: undefined }]);
+  assert.match(page.content(), /Saldo berubah/);
+  assert.match(page.content(), /Kirim Request/);
+});
+
+test('Reklasifikasi ignores stale batch results and clears options immediately when switching source', async t => {
+  let resolveSlow!: (rows: unknown) => void;
+  const page = await mount(t, { products: stockProducts, balances: stockRows,
+    productBatches: async id => id === 10 ? new Promise(resolve => { resolveSlow = resolve; })
+      : [{ id: 11, batch_code: 'LOT-NEW', current_qty: 1 }],
+  });
+  await page.click('Reklasifikasi');
+  await page.click('+ Request Reklasifikasi');
+  await page.selectOption('Pilih Produk Sumber', '10');
+  await page.selectOption('Pilih Produk Sumber', '30');
+  await page.selectOption('LOT-NEW', '11');
+  await act(async () => resolveSlow([{ id: 12, batch_code: 'LOT-OLD', current_qty: 2 }]));
+  assert.doesNotMatch(page.content(), /LOT-OLD/);
+  assert.match(page.content(), /LOT-NEW/);
+  await page.selectOption('Pilih Produk Sumber', '10');
+  assert.doesNotMatch(page.content(), /LOT-NEW/);
 });
