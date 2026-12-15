@@ -2,6 +2,9 @@
 // @ts-nocheck
 'use client';
 
+import { useWorkspace } from '@/lib/WorkspaceContext';
+import { useRtsQueue } from '@/components/warehouse/useRtsQueue';
+import { RtsPagination } from '@/components/warehouse/RtsPagination';
 import { WarehouseStockCheckPanel } from '@/components/warehouse/WarehouseStockCheckPanel';
 import { Fragment, useState, useEffect, useMemo } from 'react';
 import {
@@ -28,7 +31,6 @@ import {
   approveStockReclassRequest,
   rejectStockReclassRequest,
   getWarehouseProductOperationalProfiles,
-  getWarehouseRTSVerifications,
   getWarehouseRTSReturnTargets,
   completeWarehouseRTSVerification,
 } from '@/lib/warehouse-ledger-actions';
@@ -235,7 +237,7 @@ function WarehousePageContent() {
   // New ledger data
   const [stockBalance, setStockBalance] = useState<any[]>([]);
   const [batchStock, setBatchStock] = useState<any[]>([]);
-  const [rtsVerifications, setRtsVerifications] = useState<any[]>([]);
+  const { activeWorkspace, switching } = useWorkspace();
   const [ledgerHistory, setLedgerHistory] = useState<any[]>([]);
   const [reclassRequests, setReclassRequests] = useState<any[]>([]);
   const [dailySummary, setDailySummary] = useState<any[]>([]);
@@ -314,9 +316,6 @@ function WarehousePageContent() {
         if (activeTab === 'stock' || activeTab === 'wip') {
           const data = await getStockBalance();
           setStockBalance(data);
-        } else if (activeTab === 'rts') {
-          const data = await getWarehouseRTSVerifications('all');
-          setRtsVerifications(data);
         } else if (activeTab === 'reclass') {
           const data = await getStockReclassRequests();
           setReclassRequests(data);
@@ -471,13 +470,13 @@ function WarehousePageContent() {
         ))}
       </div>
 
-      {tabLoading && (
+      {activeTab !== 'rts' && tabLoading && (
         <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--dim)', fontSize: 12 }}>
           Memuat data {SUB_TABS.find(t => t.id === activeTab)?.label?.toLowerCase() || 'warehouse'}...
         </div>
       )}
 
-      {!!tabError && (
+      {activeTab !== 'rts' && !!tabError && (
         <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid #ef444440', background: 'var(--card)', color: 'var(--tone-red)', fontSize: 12 }}>
           {tabError}
         </div>
@@ -486,7 +485,7 @@ function WarehousePageContent() {
       {/* Tab content */}
       {activeTab === 'stock' && <StockBalanceTab data={stockBalance} searchQuery={searchQuery} setSearchQuery={setSearchQuery} categoryFilter={categoryFilter} setCategoryFilter={setCategoryFilter} onRefresh={refreshData} userRole={userRole} />}
       {activeTab === 'wip' && <WipTab data={stockBalance} onRefresh={refreshData} userRole={userRole} />}
-      {activeTab === 'rts' && <RTSVerificationTab data={rtsVerifications} onRefresh={refreshData} />}
+      {activeTab === 'rts' && !switching && <RTSVerificationTab key={activeWorkspace.id} onRefresh={refreshData} />}
       {activeTab === 'daily-summary' && (
         <DailySummaryTab
           data={dailySummary}
@@ -599,11 +598,11 @@ function RtsCheckIcon({ color = 'currentColor', size = 16 }: { color?: string; s
   );
 }
 
-function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () => void }) {
+function RTSVerificationTab({ onRefresh }: { onRefresh: () => void }) {
   const { can } = usePermissions();
-  const [statusFilter, setStatusFilter] = useState<'pending' | 'completed' | 'cancelled' | 'all'>('pending');
+  const queue = useRtsQueue();
+  const { statusFilter, search, page, summary } = queue;
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [search, setSearch] = useState('');
   const [batchOptionsByProduct, setBatchOptionsByProduct] = useState<Record<number, any[]>>({});
   const [returnTargetsBySourceProduct, setReturnTargetsBySourceProduct] = useState<Record<number, any[]>>({});
   const [formByVerification, setFormByVerification] = useState<Record<number, any>>({});
@@ -612,32 +611,6 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
   const [syncingVerificationId, setSyncingVerificationId] = useState<number | null>(null);
   const [errorByVerification, setErrorByVerification] = useState<Record<number, string>>({});
   const isRtsDecomposeTargetCategory = (category: string | null | undefined) => category === 'wip' || category === 'wip_material';
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return data.filter((row: any) => {
-      if (statusFilter !== 'all' && row.status !== statusFilter) return false;
-      if (!q) return true;
-
-      const haystack = [
-        row.order_id,
-        row.business_code,
-        row.order_status,
-        row.scope,
-        ...(row.items || []).map((item: any) => item.warehouse_products?.name || ''),
-        ...(row.items || []).map((item: any) => item.scalev_product_summary || ''),
-        ...(row.items || []).flatMap((item: any) => (item.allocations || []).map((allocation: any) => allocation.warehouse_product_name || '')),
-      ].join(' ').toLowerCase();
-
-      return haystack.includes(q);
-    });
-  }, [data, search, statusFilter]);
-
-  const pendingCount = data.filter((row: any) => row.status === 'pending').length;
-  const completedCount = data.filter((row: any) => row.status === 'completed').length;
-  const pendingQty = data
-    .filter((row: any) => row.status === 'pending')
-    .reduce((sum: number, row: any) => sum + Number(row.expected_total_qty || 0), 0);
 
   const ensureProductBatches = async (productIds: number[]) => {
     const missing = Array.from(new Set(productIds.filter((productId) => productId > 0 && batchOptionsByProduct[productId] === undefined)));
@@ -1087,6 +1060,7 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
         return;
       }
       setExpandedId(null);
+      queue.reload();
       onRefresh();
     } catch (e: any) {
       setErrorByVerification((current) => ({
@@ -1111,6 +1085,7 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
           [verificationId]: result.problem_detail || result.problem || 'RTS masih belum bisa dibentuk. Cek mapping produk / business lagi.',
         }));
       }
+      queue.reload();
       onRefresh();
     } catch (e: any) {
       setErrorByVerification((current) => ({
@@ -1168,9 +1143,9 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
     <div style={{ width: '100%', fontFamily: reviewSans }}>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, marginBottom: 12 }}>
         {[
-          { label: 'Pending Verifikasi', value: String(pendingCount), borderTop: reviewAmber },
-          { label: 'Selesai Diverifikasi', value: String(completedCount), borderTop: reviewGreen },
-          { label: 'Qty Menunggu Cek', value: fmtCompact(pendingQty), borderTop: reviewAccent },
+          { label: 'Pending Verifikasi', value: summary ? String(summary.pendingCount) : '—', borderTop: reviewAmber },
+          { label: 'Selesai Diverifikasi', value: summary ? String(summary.completedCount) : '—', borderTop: reviewGreen },
+          { label: 'Qty Menunggu Cek', value: summary ? fmtCompact(summary.pendingQty) : '—', borderTop: reviewAccent },
         ].map((card) => (
           <div key={card.label} style={{ background: reviewSurface, border: `1px solid ${reviewBorder}`, borderTop: `2px solid ${card.borderTop}`, borderRadius: 8, padding: '14px 16px' }}>
             <div style={{ fontSize: 9.5, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: reviewTextMuted, marginBottom: 8 }}>
@@ -1188,7 +1163,7 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
         Returned / RTS tidak lagi otomatis kembali ke stock. Jika barang masih utuh, tim gudang bisa balikan langsung ke produk FG. Jika tidak utuh, alokasikan manual ke sachet WIP, material, atau komponen lain yang benar-benar masih layak.
       </div>
 
-      <div style={{ display: 'flex', gap: 8, marginBottom: 18, flexWrap: 'wrap', alignItems: 'center' }}>
+      <div id="rts-filters" style={{ display: 'flex', gap: 8, marginBottom: 18, flexWrap: 'wrap', alignItems: 'center' }}>
         {[
           { key: 'pending', label: 'Pending' },
           { key: 'completed', label: 'Selesai' },
@@ -1197,7 +1172,8 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
         ].map((option) => (
           <button
             key={option.key}
-            onClick={() => setStatusFilter(option.key as any)}
+            aria-pressed={statusFilter === option.key}
+            onClick={() => queue.setStatusFilter(option.key)}
             style={{
               padding: '5px 13px',
               borderRadius: 20,
@@ -1218,18 +1194,27 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
           type="text"
           placeholder="Cari order / produk..."
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          maxLength={200}
+          aria-label="Cari order atau produk RTS"
+          onChange={(e) => queue.setSearch(e.target.value)}
           style={{ ...reviewInputStyle, marginLeft: 'auto', width: 'min(100%, 210px)', borderRadius: 5, padding: '6px 11px', fontSize: 12.5 }}
         />
       </div>
 
-      {filtered.length === 0 ? (
+      <RtsPagination {...queue} />
+      {page === undefined ? (
+        <div role="status">Memuat antrean RTS...</div>
+      ) : page === null ? (
+        <div role="alert">
+          Gagal memuat antrean RTS. <button type="button" onClick={queue.retry}>Coba lagi</button>
+        </div>
+      ) : page.rows.length === 0 ? (
         <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 12 }}>
           Tidak ada antrean RTS untuk filter yang dipilih.
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {filtered.map((row: any) => {
+          {page.rows.map((row) => {
             const verificationId = Number(row.id);
             const isExpanded = expandedId === verificationId;
             const tone = statusTone(row.status);
@@ -1714,6 +1699,7 @@ function RTSVerificationTab({ data, onRefresh }: { data: any[]; onRefresh: () =>
           })}
         </div>
       )}
+      {page && page.rows.length > 5 && <RtsPagination {...queue} />}
     </div>
   );
 }
