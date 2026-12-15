@@ -69,7 +69,7 @@
     "test:ppic-db": "node tests/ppic-ito-database.mjs",
     "test:warehouse-checks-db": "node tests/warehouse-stock-check-database.mjs",
     "test:warehouse-db": "node tests/warehouse-fifo-database.mjs",
-    "test:warehouse": "node --import tsx --test tests/warehouse-stock-monitor.test.ts tests/warehouse-ledger-actions.test.ts tests/warehouse-read-actions.test.ts tests/warehouse-master-actions.test.ts tests/warehouse-stock-opname-actions.test.ts tests/warehouse-stock-movement-actions.test.ts tests/warehouse-tabs.test.tsx tests/warehouse-domain-helpers.test.ts tests/warehouse-item-resolution.test.ts tests/warehouse-mapping-targets.test.ts tests/workspace-warehouse-reconcile.test.ts"
+    "test:warehouse": "node --import tsx --test tests/warehouse-stock-monitor.test.ts tests/warehouse-ledger-actions.test.ts tests/warehouse-catalog-resolution.test.ts tests/warehouse-read-actions.test.ts tests/warehouse-master-actions.test.ts tests/warehouse-stock-opname-actions.test.ts tests/warehouse-stock-movement-actions.test.ts tests/warehouse-tabs.test.tsx tests/warehouse-domain-helpers.test.ts tests/warehouse-item-resolution.test.ts tests/warehouse-mapping-targets.test.ts tests/workspace-warehouse-reconcile.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.0",
