@@ -12,7 +12,9 @@ interface Props {
 }
 
 export function DailyDeductionQueue({ report, onRefresh }: Props) {
-  const { date, queue, log, bulkRepairRunning, setBulkRepairRunning } = report;
+  const { date, queue, repairs, beginRepair } = report;
+  const bulkRepairRunning = repairs.some(job => job.orderId === null);
+  const bulkDisabled = repairs.length > 0;
   const { can } = usePermissions();
   const alerts = useMemo(() => queue.data?.rows ?? [], [queue.data]);
   const totalAlertsCount = queue.data?.totalCount ?? 0;
@@ -21,7 +23,6 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
   const alertsHasMore = queue.data?.hasMore;
   const alertsLoaded = !!queue.data;
   const { loading: alertsLoading, error: alertsError } = queue;
-  const [syncingOrder, setSyncingOrder] = useState<string | null>(null);
   const [syncResults, setSyncResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
   const [bulkRepairResult, setBulkRepairResult] = useState<null | {
     date: string;
@@ -51,7 +52,7 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
   }, [alerts]);
 
   async function handleBulkRepair() {
-    if (bulkRepairRunning || !can('wh:mapping_sync')) return;
+    if (bulkDisabled || !can('wh:mapping_sync')) return;
     const confirmMessage = [
       `Repair deduction untuk semua order shipped/completed pada ${fullDateID(date)}?`,
       '',
@@ -60,7 +61,8 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
     ].join('\n');
     if (typeof window !== 'undefined' && !window.confirm(confirmMessage)) return;
 
-    setBulkRepairRunning(true);
+    const job = beginRepair(null);
+    if (!job) return;
     setBulkRepairError('');
     try {
       const response = await fetch('/api/warehouse-deduction-repair', {
@@ -82,9 +84,7 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
         reversed: Number(result.reversed || 0),
         skipped: Number(result.skipped || 0),
       });
-      onRefresh();
-      await queue.load(0);
-      if (log.data) await log.load();
+      await job.refresh(onRefresh);
     } catch (err) {
       const message = dailyError(err, '').trim();
       if (message === 'Load failed' || message === 'Failed to fetch') {
@@ -93,7 +93,7 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
         setBulkRepairError(message || 'Gagal menjalankan repair deduction harian.');
       }
     } finally {
-      setBulkRepairRunning(false);
+      job.finish();
     }
   }
   return (
@@ -119,8 +119,8 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
             {can('wh:mapping_sync') && (
               <button
                 onClick={handleBulkRepair}
-                disabled={bulkRepairRunning}
-                style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid rgba(245,158,11,0.32)', background: bulkRepairRunning ? 'transparent' : 'rgba(245,158,11,0.12)', color: bulkRepairRunning ? 'var(--dim)' : 'var(--tone-amber)', fontSize: 11, cursor: bulkRepairRunning ? 'wait' : 'pointer', fontWeight: 700 }}>
+                disabled={bulkDisabled}
+                style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid rgba(245,158,11,0.32)', background: bulkDisabled ? 'transparent' : 'rgba(245,158,11,0.12)', color: bulkRepairRunning ? 'var(--dim)' : 'var(--tone-amber)', fontSize: 11, cursor: bulkDisabled ? 'wait' : 'pointer', fontWeight: 700 }}>
                 {bulkRepairRunning ? 'Repair Berjalan...' : 'Repair Semua Order Tanggal Ini'}
               </button>
             )}
@@ -132,7 +132,7 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
             label="Backlog Total"
             value={alertsLoaded ? totalAlertsCount.toLocaleString('id-ID') : alertsLoading ? '...' : '-'}
             color={totalAlertsCount > 0 ? '#f59e0b' : 'var(--green)'}
-            sub={alertsLoaded ? `Tanggal ${fullDateID(date)}` : 'Queue sedang dimuat otomatis'}
+            sub={alertsLoaded ? `Tanggal ${fullDateID(date)}` : alertsError ? 'Klik Muat Queue untuk mencoba lagi' : 'Queue sedang dimuat otomatis'}
           />
           <KPICard
             label="Siap Direpair"
@@ -237,6 +237,8 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
               </thead>
               <tbody>
                 {alerts.map(a => {
+                  const syncing = repairs.some(job => job.orderId === a.order_id);
+                  const syncDisabled = syncing || bulkRepairRunning;
                   const result = syncResults[a.order_id];
                   if (result?.ok) return null;
                   const problemColors: Record<string, { bg: string; color: string; label: string }> = {
@@ -279,24 +281,25 @@ export function DailyDeductionQueue({ report, onRefresh }: Props) {
                         ) : (
                           <button
                             onClick={async () => {
-                              setSyncingOrder(a.order_id);
+                              const job = beginRepair(a.order_id);
+                              if (!job) return;
                               try {
                                 const r = await backfillSingleOrder(a.order_id);
                                 if (r.deducted > 0) {
                                   setSyncResults(prev => ({ ...prev, [a.order_id]: { ok: true, msg: `${r.deducted} dideduct` } }));
-                                  onRefresh();
-                                  await queue.load(alertsOffset);
+                                  await job.refresh(onRefresh);
                                 } else {
                                   setSyncResults(prev => ({ ...prev, [a.order_id]: { ok: false, msg: ('message' in r && typeof r.message === 'string' && r.message) || `0 dideduct, ${r.skipped} dilewati` } }));
                                 }
                               } catch (err) {
                                 setSyncResults(prev => ({ ...prev, [a.order_id]: { ok: false, msg: dailyError(err, 'Gagal melakukan sinkronisasi.') } }));
+                              } finally {
+                                job.finish();
                               }
-                              setSyncingOrder(null);
                             }}
-                            disabled={syncingOrder === a.order_id}
-                            style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--accent)', fontSize: 11, cursor: syncingOrder === a.order_id ? 'wait' : 'pointer', fontWeight: 600, opacity: syncingOrder === a.order_id ? 0.5 : 1 }}>
-                            {syncingOrder === a.order_id ? '...' : 'Sync'}
+                            disabled={syncDisabled}
+                            style={{ padding: '3px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--accent)', fontSize: 11, cursor: syncDisabled ? 'wait' : 'pointer', fontWeight: 600, opacity: syncDisabled ? 0.5 : 1 }}>
+                            {syncing ? '...' : 'Sync'}
                           </button>
                         )}
                       </td>

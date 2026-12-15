@@ -1854,6 +1854,7 @@ test('Daily Summary leaves a failed queue visible until an explicit retry', asyn
   } });
   assert.equal(reads, 1);
   assert.match(page.content(), /Queue unavailable/);
+  assert.doesNotMatch(page.content(), /Queue sedang dimuat otomatis/);
   await page.click('Muat Queue');
   assert.equal(reads, 2);
   assert.match(page.content(), /ORDER-0/);
@@ -1915,4 +1916,69 @@ test('Daily Summary confirms the original repair date and keeps bulk repair lock
   });
   assert.equal(page.button(label).props.disabled, false);
   assert.deepEqual(requests, [['/api/warehouse-deduction-repair', 'POST', { date: '2020-04-22' }]]);
+});
+
+for (const mode of ['single', 'bulk'] as const) {
+  test(`Daily Summary keeps ${mode} locked and reloads the live queue and log after leaving and returning to a date`, async t => {
+    let finish!: () => void;
+    let calls = 0;
+    let committed = false;
+    const waitForCommit = async () => {
+      calls++;
+      await new Promise<void>(resolve => { finish = resolve; });
+      committed = true;
+    };
+    const page = await mount(t, {
+      alerts: async () => committed ? { ...dailyQueue(), rows: [], totalCount: 0, hasMore: false } : dailyQueue(),
+      log: async () => ({ rows: [], totalUniqueOrders: committed ? 7 : 0 }),
+      sync: async () => { await waitForCommit(); return { deducted: 1 }; },
+      confirmRepair: () => true,
+      repair: async () => { await waitForCommit(); return Response.json({ checked: 1 }); },
+    });
+    await page.change('date', '2020-04-22');
+    const bulk = 'Repair Semua Order Tanggal Ini';
+    const start = page.button(mode === 'single' ? 'Sync' : bulk).props.onClick;
+    let pending!: Promise<void>;
+    await act(async () => { pending = start(); });
+    await page.change('date', '2020-04-23');
+    await page.change('date', '2020-04-22');
+    await page.click(logButton);
+    assert.match(page.content(), /0 orders, 0 produk/);
+    assert.equal(page.button(mode === 'single' ? '...' : 'Sync').props.disabled, true);
+    assert.equal(page.button(mode === 'single' ? bulk : 'Repair Berjalan...').props.disabled, true);
+    await act(async () => { await start(); });
+    assert.equal(calls, 1);
+    await act(async () => { finish(); await pending; });
+    assert.equal(page.button(bulk).props.disabled, false);
+    assert.doesNotMatch(page.content(), /ORDER-0/);
+    assert.match(page.content(), /7 orders, 0 produk/);
+  });
+}
+
+test('Daily Summary shows all entities when the selected entity is absent on the next date', async t => {
+  const page = await mount(t, { daily: async date => date === '2020-04-23'
+    ? [dailyRow('Beta', 'JHN')] : [dailyRow('Alpha')] });
+  await page.change('date', '2020-04-22');
+  await page.click('RLB (1)');
+  await page.change('date', '2020-04-23');
+  assert.match(page.content(), /Beta.*TOTAL \(1 produk\)/);
+  assert.doesNotMatch(page.content(), /Tidak ada pergerakan/);
+});
+
+test('Daily Summary returns to the first page when sync empties the last page', async t => {
+  const calls: number[] = [];
+  let done = false;
+  const page = await mount(t, {
+    alerts: async (_date, { offset }) => {
+      calls.push(offset);
+      if (!done) return dailyQueue(offset);
+      return { ...dailyQueue(offset), rows: offset ? [] : [dailyIssue('REMAINING')], totalCount: offset ? 0 : 1, hasMore: false };
+    },
+    sync: async () => { done = true; return { deducted: 1 }; },
+  });
+  await page.click('Berikutnya');
+  await page.click('Sync');
+  assert.deepEqual(calls, [0, 100, 100, 0]);
+  assert.match(page.content(), /REMAINING/);
+  assert.doesNotMatch(page.content(), /Tidak ada mismatch/);
 });

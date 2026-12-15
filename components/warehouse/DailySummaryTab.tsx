@@ -17,13 +17,14 @@ interface Props {
 export function DailySummaryTab({ report, warehouseGoLive, onRefresh }: Props) {
   const { date, setDate, isGoLiveDate, operational: showOperationalMovementSummary, movements } = report;
   const data = useMemo(() => movements.data ?? [], [movements.data]);
-  const [entityFilter, setEntityFilter] = useState('all');
+  const [selectedEntity, setEntityFilter] = useState('all');
   const entities = useMemo(() => {
     const set = new Set<string>();
     data.forEach(r => set.add(r.entity));
     return Array.from(set).sort();
   }, [data]);
 
+  const entityFilter = entities.includes(selectedEntity) ? selectedEntity : 'all';
   const filtered = useMemo(() => {
     if (entityFilter === 'all') return data;
     return data.filter(r => r.entity === entityFilter);
