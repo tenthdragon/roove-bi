@@ -5,9 +5,14 @@ import { fixture, sql, startDatabase, failWrite, overlap, state, WEB, installMig
 startDatabase(() => {
   sql(`
     ALTER TABLE warehouse_batches ADD COLUMN created_at timestamptz DEFAULT now();
+    ALTER TABLE warehouse_stock_opname_sessions ADD COLUMN created_by uuid REFERENCES profiles(id);
+    GRANT DELETE ON warehouse_stock_opname_sessions TO warehouse_test;
   `);
   installMigration('20261215043000_warehouse_opname_transactions.sql', 'warehouse_approve_opname(uuid,integer,uuid,jsonb)');
+  installMigration('20261215052615_warehouse_opname_session_transitions.sql', 'warehouse_submit_opname(uuid,integer)');
   for (const role of ['anon', 'authenticated', 'service_role']) {
+    assert.equal(sql(`SELECT has_function_privilege('${role}', 'warehouse_discard_empty_opname(uuid,integer,uuid)', 'EXECUTE')`),
+      role === 'service_role' ? 't' : 'f');
     assert.equal(sql(`SELECT has_function_privilege('${role}', 'warehouse_save_opname_counts(uuid,integer,jsonb)', 'EXECUTE')`),
       role === 'service_role' ? 't' : 'f');
   }
@@ -203,4 +208,68 @@ test('an overlapping draft cannot rewrite counts during approval', async () => {
   assert.equal(save.value.success,false);
   assert.equal(sql('SELECT sesudah_so FROM warehouse_stock_opname WHERE id=1'),'7');
   assert.deepEqual(state().ledger,[[1,-3,WEB]]);
+});
+
+test('cleanup after failed creation never removes committed items or other sessions', async () => {
+  const { client, control } = fixture();
+  const discard = async (id: number, actor = WEB) => {
+    const { data, error } = await client.rpc('warehouse_discard_empty_opname', {
+      p_workspace_id: control.workspaceId, p_session_id: id, p_actor_id: actor,
+    });
+    assert.equal(error, null);
+    return data;
+  };
+  sql(`UPDATE warehouse_stock_opname_sessions SET created_by='${WEB}', status='counting';
+    INSERT INTO warehouse_stock_opname_sessions(id,workspace_id,created_by,status)
+    VALUES (12,:'a','${WEB}','counting'), (13,:'a','${WEB}','reviewing'), (14,:'b','${WEB}','counting');`);
+  const before = snapshot();
+  assert.equal(await discard(10), false);
+  assert.equal(await discard(12, control.workspaceId), false);
+  assert.equal(await discard(13), false);
+  assert.equal(await discard(14), false);
+  assert.equal(await discard(12), true);
+  assert.equal(await discard(12), false);
+  assert.equal(sql('SELECT id FROM warehouse_stock_opname_sessions ORDER BY id'), '10\n11\n13\n14');
+  assert.deepEqual(snapshot(), before);
+});
+
+test('submit rejects empty, incomplete, foreign or wrong-phase sessions and accepts skipped and zero counts', async () => {
+  const api = actions();
+  sql("UPDATE warehouse_stock_opname_sessions SET status='counting' WHERE id=11");
+  for (const id of [10, 11, 999]) assert.equal((await api.submitSOForReview(id)).success, false);
+  sql(`UPDATE warehouse_stock_opname_sessions SET status='counting' WHERE id=10;
+       INSERT INTO warehouse_stock_opname_sessions(id,workspace_id,status) VALUES (12,:'a','counting');
+       UPDATE warehouse_stock_opname SET sesudah_so=NULL WHERE id IN (1,3)`);
+  const before = snapshot();
+  for (const id of [10, 12]) assert.equal((await api.submitSOForReview(id)).success, false);
+  assert.deepEqual(snapshot(), before);
+  sql('UPDATE warehouse_stock_opname SET is_skipped=true WHERE id=1');
+  assert.deepEqual(await api.submitSOForReview(10), { success: true });
+  assert.equal(sql('SELECT status FROM warehouse_stock_opname_sessions ORDER BY id'), 'reviewing\ncounting\ncounting');
+  assert.equal((await api.submitSOForReview(10)).success, false);
+});
+
+test('a draft clearing a quantity and submit cannot both succeed', async () => {
+  sql("UPDATE warehouse_stock_opname_sessions SET status='counting' WHERE id=10");
+  const api = actions();
+  const [save, submit] = await overlap('warehouse_stock_opname_sessions',
+    () => api.saveStockOpnameCounts(10, [{ id: 1, sebelum_so: 10, sesudah_so: null }]),
+    () => api.submitSOForReview(10));
+  assert.equal(save.status, 'fulfilled');
+  assert.equal(submit.status, 'fulfilled');
+  assert.notEqual(save.value.success, submit.value.success);
+  assert.equal(sql(`SELECT s.status,o.sesudah_so FROM warehouse_stock_opname_sessions s
+    JOIN warehouse_stock_opname o ON o.session_id=s.id WHERE o.id=1`),
+    save.value.success ? 'counting|' : 'reviewing|7');
+  assert.deepEqual(state().ledger, []);
+});
+
+test('only one of two concurrent submissions can transition to reviewing', async () => {
+  sql("UPDATE warehouse_stock_opname_sessions SET status='counting' WHERE id=10");
+  const api = actions();
+  const results = await overlap('warehouse_stock_opname_sessions',
+    () => api.submitSOForReview(10), () => api.submitSOForReview(10));
+  assert.equal(results.filter(r => r.status === 'fulfilled' && r.value.success).length, 1);
+  assert.equal(results.filter(r => r.status === 'fulfilled' && !r.value.success).length, 1);
+  assert.match(snapshot().session, /^reviewing/);
 });
