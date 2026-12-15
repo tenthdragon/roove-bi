@@ -141,7 +141,13 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 1. [Persetujuan reklasifikasi](https://github.com/tenthdragon/roove-bi/blob/8326ece/lib/warehouse-ledger-actions.ts#L3491-L3528) menerapkan mutasi sebelum memperbarui status permintaan. Uji dua persetujuan untuk permintaan yang sama dan kegagalan setelah mutasi.
 2. [Penyelesaian RTS](https://github.com/tenthdragon/roove-bi/blob/8326ece/lib/warehouse-ledger-actions.ts#L3759-L4036) mencatat penerimaan, memperbarui item, lalu menyelesaikan status. Uji kegagalan antaroperasi dan permintaan ulang.
 
-Kedua catatan ini merupakan hipotesis dari pembacaan kode. Belum ada bukti insiden produksi dari audit ini. Jika terkonfirmasi, catat reproduksi di lingkungan terisolasi dan pisahkan perbaikannya dari PR refaktor.
+**Hasil fase B, 15 Desember 2026** — [PR #119](https://github.com/tenthdragon/roove-bi/pull/119) memuat [cara reproduksi dan hasil](tests/warehouse-integrity/README.md). Dua kali pengujian aksi server dengan PostgreSQL dan PostgREST sementara menghasilkan 6 kontrol lulus dan 7 pemeriksaan integritas gagal. Database memakai skema minimal, trigger saldo berjalan dan dua workspace sintetis. Tes diagnostik ini dijalankan terpisah dari CI biasa.
+
+- Reklasifikasi 2 unit yang disetujui bersamaan melalui web dan Telegram menghasilkan dua pasang mutasi. Kegagalan saat menulis IN atau status menyisakan perubahan yang terulang saat dicoba lagi.
+- Dua penyelesaian RTS bersamaan mencatat dua penerimaan. Kegagalan pada Ledger, item atau status dapat menyisakan sebagian perubahan. Saat dicoba lagi, batch 10 menjadi 14 untuk retur 2 unit.
+- Pengulangan setelah status final dan pemeriksaan izin serta workspace yang diuji lulus. Belum ada bukti yang menghubungkan kasus uji dengan transaksi produksi.
+
+**Sebelum memindahkan aksi tulis 3–4**, perbaiki reklasifikasi lalu RTS dalam PR terpisah. Kunci permintaan sebelum mutasi, validasi pelaku dan workspace, lalu simpan perubahan batch, Ledger, item dan status dalam satu transaksi. Ulangi pengujian sampai seluruh pemeriksaan lulus. Pertahankan jalur web serta Telegram dan kirim notifikasi hanya setelah transaksi berhasil.
 
 ## Antrean lintas modul
 
