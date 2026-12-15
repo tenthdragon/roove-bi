@@ -52,6 +52,7 @@ import {
   recordConversion,
   createBatch,
 } from '@/lib/warehouse-stock-movement-actions';
+import { DisposeBatchField } from '@/components/warehouse/DisposeBatchField';
 import type { ConversionSource } from '@/lib/warehouse-ledger-types';
 import { getProducts } from '@/lib/warehouse-product-actions';
 import { getPurchaseOrders as getPOs, receivePOItems } from '@/lib/ppic-actions';
@@ -2741,6 +2742,8 @@ function StockMovementModal({ mode, onClose, onSuccess }: {
 function SimpleMovementModal({ mode, onClose, onSuccess }: {
   mode: 'in' | 'out' | 'transfer' | 'dispose'; onClose: () => void; onSuccess: () => void;
 }) {
+  // One key for the lifetime of this modal, including retries after a lost response.
+  const [disposeOperationId] = useState(() => mode === 'dispose' ? crypto.randomUUID() : '');
   const [products, setProducts] = useState<any[]>([]);
   const [batches, setBatchList] = useState<any[]>([]);
   const [pos, setPos] = useState<any[]>([]);
@@ -2804,9 +2807,10 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
   }, []);
 
   useEffect(() => {
+    if (mode === 'dispose') return;
     if (!selectedProduct) { setBatchList([]); return; }
     (async () => { try { setBatchList(await getBatches(Number(selectedProduct))); } catch {} })();
-  }, [selectedProduct]);
+  }, [mode, selectedProduct]);
 
   const sourceProduct = products.find(p => String(p.id) === selectedProduct);
   const entities = ['RTI', 'RLB', 'RLT', 'JHN'].filter(e => e !== sourceProduct?.entity);
@@ -2826,7 +2830,9 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
     }
   };
 
+  const blocked = submitting || (mode === 'dispose' && (!selectedProduct || !selectedBatch || !!success));
   const handleSubmit = async () => {
+    if (blocked) return;
     setError(''); setSuccess('');
     const qty = Number(quantity); const pid = Number(selectedProduct);
     if (!pid) { setError('Pilih produk'); return; }
@@ -2863,7 +2869,7 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
         await recordTransfer(pid, selectedBatch ? Number(selectedBatch) : null, qty, sourceProduct.entity, targetEntity, sourceProduct.warehouse, sourceProduct.warehouse, notes || undefined);
         setSuccess(`Transfer: ${qty} unit → ${targetEntity}`);
       } else if (mode === 'dispose') {
-        await recordDispose(pid, selectedBatch ? Number(selectedBatch) : null, qty, notes || undefined);
+        await recordDispose(pid, selectedBatch === 'ledger' ? null : Number(selectedBatch), qty, notes || undefined, disposeOperationId);
         setSuccess(`Dispose: ${qty} unit`);
       }
       setTimeout(onSuccess, 800);
@@ -2908,7 +2914,12 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
                 placeholder="Cari produk..."
                 value={productSearch}
                 autoComplete="off"
-                onChange={(e) => { setProductSearch(e.target.value); setProductDropdownOpen(true); if (!e.target.value) { setSelectedProduct(''); } }}
+                onChange={(e) => {
+                  setProductSearch(e.target.value);
+                  setProductDropdownOpen(true);
+                  if (mode === 'dispose' || !e.target.value) setSelectedProduct('');
+                  if (mode === 'dispose') setSelectedBatch('');
+                }}
                 onFocus={() => setProductDropdownOpen(true)}
                 onBlur={() => setTimeout(() => setProductDropdownOpen(false), 150)}
                 style={{ ...inputStyle, borderColor: selectedProduct ? 'var(--green)' : 'var(--border)' }}
@@ -2925,7 +2936,12 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
                     .map(p => (
                       <div
                         key={p.id}
-                        onMouseDown={() => { setSelectedProduct(String(p.id)); setSelectedBatch(''); setProductSearch(p.name); setProductDropdownOpen(false); }}
+                        onMouseDown={() => {
+                          if (mode !== 'dispose' || selectedProduct !== String(p.id)) setSelectedBatch('');
+                          setSelectedProduct(String(p.id));
+                          setProductSearch(p.name);
+                          setProductDropdownOpen(false);
+                        }}
                         style={{ padding: '8px 12px', cursor: 'pointer', fontSize: 13, borderBottom: '1px solid var(--border)', background: String(p.id) === selectedProduct ? 'var(--accent-subtle)' : 'transparent' }}
                       >
                         <span style={{ fontWeight: 600 }}>{p.name}</span>
@@ -2950,8 +2966,11 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
               </div>
             )}
 
-            {/* Out/Dispose/Transfer: batch selector */}
-            {['out', 'dispose', 'transfer'].includes(mode) && batches.length > 0 && (
+            {mode === 'dispose' && selectedProduct && (
+              <DisposeBatchField key={selectedProduct} productId={Number(selectedProduct)}
+                value={selectedBatch} onChange={setSelectedBatch} inputStyle={inputStyle} labelStyle={labelStyle} />
+            )}
+            {['out', 'transfer'].includes(mode) && batches.length > 0 && (
               <div style={{ marginBottom: 14 }}>
                 <label style={labelStyle}>Batch {mode === 'out' ? '(kosongkan untuk FIFO otomatis)' : ''}</label>
                 <select value={selectedBatch} onChange={(e) => setSelectedBatch(e.target.value)} style={inputStyle}>
@@ -2987,8 +3006,8 @@ function SimpleMovementModal({ mode, onClose, onSuccess }: {
             {error && <div style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(239,68,68,0.1)', color: 'var(--tone-red)', fontSize: 12, marginBottom: 12 }}>{error}</div>}
             {success && <div style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(16,185,129,0.1)', color: 'var(--tone-emerald)', fontSize: 12, marginBottom: 12 }}>{success}</div>}
 
-            <button onClick={handleSubmit} disabled={submitting}
-              style={{ width: '100%', padding: '10px 16px', borderRadius: 8, border: 'none', cursor: submitting ? 'wait' : 'pointer', fontSize: 13, fontWeight: 700, background: toneFill(cfg.color), color: '#fff', opacity: submitting ? 0.7 : 1 }}>
+            <button onClick={handleSubmit} disabled={blocked}
+              style={{ width: '100%', padding: '10px 16px', borderRadius: 8, border: 'none', cursor: submitting ? 'wait' : blocked ? 'not-allowed' : 'pointer', fontSize: 13, fontWeight: 700, background: toneFill(cfg.color), color: '#fff', opacity: blocked ? 0.6 : 1 }}>
               {submitting ? 'Menyimpan...' : `Simpan ${cfg.label}`}
             </button>
           </>

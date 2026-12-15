@@ -68,6 +68,10 @@ Huruf A–E menunjukkan urutan pekerjaan lintas pilar. Nomor 1A–10 di bagian W
 
 #### Integritas data
 
+**Fase B · Dispose · 15 Des 2026** — Cabang `codex/warehouse-dispose-guard` dari `4e9802e`, terpisah dari [#123](https://github.com/tenthdragon/roove-bi/pull/123). Sebelumnya Dispose tanpa batch selalu mengurangi Ledger. Sekarang produk yang memiliki riwayat batch wajib memakai batch aktif bersaldo cukup. Produk tanpa riwayat batch tetap menerima Dispose melalui Ledger saja. Saldo Ledger harus cukup pada kedua jalur. Pengurangan batch dan pencatatan Ledger berada dalam satu transaksi dengan izin `wh:dispose`.
+
+Review menemukan risiko transaksi ganda saat balasan hilang. Dua tes regresi yang semula gagal sudah lulus. ID operasi tetap selama formulir terbuka. Permintaan identik mengembalikan baris Ledger pertama tanpa notifikasi kedua. ID yang sama dengan isian berbeda ditolak. Bila formulir ditutup setelah gangguan, periksa Ledger sebelum membuat transaksi baru. Belum masuk main atau produksi. Tinjau migrasi `20261215021713_warehouse_dispose_stock.sql` sebelum aktivasi. Setelah rilis, pantau mutasi Dispose tanpa batch pada produk yang memiliki batch. Jangan mengoreksi stok historis berdasarkan selisih saja.
+
 - Untuk persetujuan serentak dan pengiriman ulang, satu permintaan hanya boleh menghasilkan satu rangkaian mutasi yang sah. Periksa juga kegagalan di antara pembaruan batch, ledger dan status. Pemulihan harus dapat diselesaikan tanpa mengulang mutasi yang sudah tercatat.
 - Untuk operasi tanpa izin atau lintas workspace, harapkan nol perubahan. Bandingkan stok per produk, satuan dan workspace. Gunakan [uji FIFO](tests/warehouse-fifo-database.mjs) dan [uji pemeriksaan stok](tests/warehouse-stock-check-database.mjs) sebagai acuan.
 - Pada jalur Finance dan ScaleV, bandingkan nilai per baris dan total setelah pembulatan. Uji bahwa sinkronisasi ulang mempertahankan [koreksi keuangan yang sah](docs/runbooks/scalev-financial-corrections.md). Konfirmasi aturan tiap bidang sebelum mengubah presisi.

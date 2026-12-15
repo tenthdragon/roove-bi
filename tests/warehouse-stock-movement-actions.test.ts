@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { warehouseHarness, WORKSPACE as W, OTHER_WORKSPACE as B } from './helpers/warehouse-actions-harness';
 
+const operationId = crypto.randomUUID();
 const product = (id = 1, extra = {}) => ({ id, owner_workspace_id: W, name: 'Sample', warehouse: 'BTN', entity: 'RLB', is_active: true, ...extra });
 const batch = (id = 1, extra = {}) => ({ id, workspace_id: W, warehouse_product_id: 1, batch_code: 'LOT-A', current_qty: 10, initial_qty: 10, expired_date: '2027-01-01', cost_per_unit: 100, is_active: true, ...extra });
 const stock = (extra = {}) => ({
@@ -23,7 +24,7 @@ const operations = (h: Harness) => [
   ['rts', 'wh:stock_masuk', () => h.movements.recordStockRTS(1, 1, 2, 'RESI')],
   ['transfer', 'wh:transfer', () => h.movements.recordTransfer(1, 1, 2, 'RLB', 'JHN')],
   ['convert', 'wh:konversi', () => h.movements.recordConversion([{ productId: 1, batchId: 1, quantity: 2 }], 2, 1)],
-  ['dispose', 'wh:dispose', () => h.movements.recordDispose(1, 1, 2)],
+  ['dispose', 'wh:dispose', () => h.movements.recordDispose(1, 1, 2,undefined,operationId)],
   ['batch', 'wh:stock_masuk', () => h.movements.createBatch(1, 'NEW', null)],
 ] as const;
 
@@ -60,7 +61,7 @@ for (const name of ['in', 'out', 'rts', 'adjust', 'dispose', 'batch'] as const) 
         out: () => h.movements.recordStockOut(pid, bid, 2),
         rts: () => h.movements.recordStockRTS(pid, bid ?? 3, 2, 'RESI'),
         adjust: () => h.movements.recordStockAdjust(pid, bid, -2),
-        dispose: () => h.movements.recordDispose(pid, bid, 2),
+        dispose: () => h.movements.recordDispose(pid, bid, 2,undefined,operationId),
         batch: () => h.movements.createBatch(pid, 'NEW', null),
       }[name];
       await assert.rejects(action(), /workspace aktif/);
@@ -107,7 +108,7 @@ test('stock mutations reject non-positive quantities and missing RTS metadata wi
     await assert.rejects(h.movements.recordStockOut(1, 1, quantity), /positive/);
     await assert.rejects(h.movements.recordStockRTS(1, 1, quantity, 'RESI'), /positive/);
     await assert.rejects(h.movements.recordTransfer(1, 1, quantity, 'RLB', 'JHN'), /positive/);
-    await assert.rejects(h.movements.recordDispose(1, 1, quantity), /positive/);
+    await assert.rejects(h.movements.recordDispose(1, 1, quantity,undefined,operationId), /positive/);
   }
   await assert.rejects(h.movements.recordStockRTS(1, 1, 1, '  '), /resi wajib/);
   await assert.rejects(h.movements.recordStockRTS(1, 0, 1, 'RESI'), /Batch wajib/);
@@ -119,7 +120,8 @@ test('batch mismatch and insufficient balance keep ledger untouched', async () =
   await assert.rejects(h.movements.recordStockOut(2, 1, 1), /Batch tidak cocok/);
   await assert.rejects(h.movements.recordStockOut(1, 1, 11), /melebihi stok batch/);
   await assert.rejects(h.movements.recordStockAdjust(1, 1, -11), /negatif/);
-  await assert.rejects(h.movements.recordDispose(1, 1, 11), /melebihi stok batch/);
+  h.control.rpcError = 'Qty melebihi stok batch';
+  await assert.rejects(h.movements.recordDispose(1, 1, 11,undefined,operationId), /melebihi stok batch/);
   assert.deepEqual(writes(h), []);
 });
 
@@ -132,12 +134,39 @@ test('RTS trims resi, uses the default note, and reactivates the batch', async (
   assert.equal(custom.notes, 'RTS: Returned');
 });
 
-test('adjust and disposal without batches retain ledger-only behavior', async () => {
-  const h = harness();
+test('adjust and disposal for ledger-only products keep nullable batch references', async () => {
+  const h = harness(stock({warehouse_batches: []}));
   assert.equal((await h.movements.recordStockAdjust(1, null, 0)).quantity, 0);
   assert.equal((await h.movements.recordStockAdjust(1, null, 2)).running_balance, 12);
-  const row = await h.movements.recordDispose(1, null, 3, 'Damaged');
+  h.control.rpcData.warehouse_dispose_stock = { replayed:false, entry:{ movement_type:'DISPOSE', reference_type:'dispose', quantity:-3,
+    running_balance:9, notes:'Damaged' }};
+  const row = await h.movements.recordDispose(1, null, 3, 'Damaged',operationId);
   assert.deepEqual([row.movement_type, row.reference_type, row.quantity, row.running_balance, row.notes], ['DISPOSE', 'dispose', -3, 9, 'Damaged']);
+  assert.deepEqual(h.rpcCalls, [{ name:'warehouse_dispose_stock', args: {
+    p_workspace_id: W, p_actor_id:'actor', p_product_id:1, p_batch_id:null, p_quantity:3, p_reason:'Damaged', p_operation_id:operationId,
+  }}]);
+  assert.equal(h.db.warehouse_batches.length, 0);
+});
+
+test('Dispose distinguishes ledger-only from exhausted products, filters batches and checks permission', async () => {
+  const h = harness(stock({warehouse_batches: [batch(1,{current_qty:0}), batch(2,{is_active:false}), batch(3,{current_qty:-1})]}));
+  assert.deepEqual(await h.movements.getDisposeBatchOptions(1), { requiresBatch:true, options:[] });
+  assert.deepEqual(await h.movements.getDisposeBatchOptions(2), { requiresBatch:false, options:[] });
+  await assert.rejects(h.movements.getDisposeBatchOptions(3), /workspace aktif/);
+  h.db.warehouse_batches.push(...Array.from({length:251}, (_,i) => batch(10+i)));
+  assert.equal((await h.movements.getDisposeBatchOptions(1)).options.length, 251);
+  h.control.denyPermission = true;
+  await assert.rejects(h.movements.getDisposeBatchOptions(1), /Forbidden permission/);
+  assert.equal(h.permissions.at(-1),'wh:dispose');
+});
+
+test('Dispose never falls back to independent writes when the RPC is unavailable', async () => {
+  const h = harness();
+  for (const n of [NaN,Infinity]) await assert.rejects(h.movements.recordDispose(1,1,n,undefined,operationId), /positive/);
+  h.control.rpcError = 'unavailable';
+  await assert.rejects(h.movements.recordDispose(1,1,2,undefined,operationId), /unavailable/);
+  assert.deepEqual(writes(h), []);
+  assert.deepEqual(h.notifications, []);
   assert.equal(h.db.warehouse_batches[0].current_qty, 10);
 });
 
@@ -245,12 +274,15 @@ test('all movement compatibility wrappers preserve results, queries, permissions
     ['recordStockRTS', [1, 1, 2, ' RESI ']], ['recordStockAdjust', [1, 1, -2]],
     ['recordTransfer', [1, 1, 2, 'RLB', 'JHN']],
     ['recordConversion', [[{ productId: 1, batchId: 1, quantity: 2 }], 2, 1, 'FG']],
-    ['recordDispose', [1, 1, 2, 'Damaged']], ['createBatch', [1, 'NEW', null, 2]],
+    ['recordDispose', [1, 1, 2, 'Damaged', operationId]], ['createBatch', [1, 'NEW', null, 2]],
   ];
   const comparable = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, entry) =>
     typeof entry === 'string' && /^conv-\d+$/.test(entry) ? '<conversion reference>' : entry));
   for (const [name, args] of cases) {
     const legacy = harness(), focused = harness();
+    if (name === 'recordDispose') {
+      for (const h of [legacy,focused]) h.control.rpcData.warehouse_dispose_stock = {replayed:false, entry:{id: 3, quantity: -2}};
+    }
     const actual = await (legacy.actions as any)[name](...args);
     const expected = await (focused.movements as any)[name](...args);
     await flushNotifications();
@@ -382,4 +414,13 @@ test('RTS rejects a malformed header note before a valid receipt can change stoc
   if (!result.success) assert.match(result.error, /Catatan verifikasi RTS/);
   assert.deepEqual(writes(h), []);
   assert.deepEqual(h.notifications, []);
+});
+
+test('Dispose blocks unkeyed submissions and skips notification work for a replay', async () => {
+  const h = harness();
+  await assert.rejects(h.movements.recordDispose(1,1,2,undefined,''), /Muat ulang/);
+  assert.equal(h.rpcCalls.length, 0);
+  h.control.rpcData.warehouse_dispose_stock = {replayed:true, entry:{id:17}};
+  assert.deepEqual(await h.movements.recordDispose(1,1,2,undefined,operationId), {id:17});
+  assert.ok(!h.calls.some(c => c.table === 'profiles' || c.table === 'workspace_memberships'));
 });

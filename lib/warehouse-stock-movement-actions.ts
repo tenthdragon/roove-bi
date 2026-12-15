@@ -333,14 +333,39 @@ export async function recordConversion(
   return { reference_id: refId };
 }
 
+export async function getDisposeBatchOptions(productId: number) {
+  const { workspaceId } = await requireWarehousePermission('wh:dispose', 'Dispose Stock');
+  const svc = createServiceSupabase();
+  await assertWarehouseProductOwnership(svc, workspaceId, productId);
+  const options: { id: number; batch_code: string; current_qty: number; expired_date: string | null }[] = [];
+  const pageSize = 250;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await svc.from('warehouse_batches')
+      .select('id, batch_code, current_qty, expired_date')
+      .eq('workspace_id', workspaceId).eq('warehouse_product_id', productId)
+      .eq('is_active', true).gt('current_qty', 0)
+      .order('expired_date', { ascending: true, nullsFirst: false }).order('created_at').order('id')
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    options.push(...data);
+    if (data.length < pageSize) break;
+  }
+  if (options.length) return { requiresBatch: true, options };
+  const { data: history, error } = await svc.from('warehouse_batches')
+    .select('id').eq('workspace_id', workspaceId).eq('warehouse_product_id', productId).limit(1);
+  if (error) throw error;
+  return { requiresBatch: history.length > 0, options };
+}
+
 export async function recordDispose(
   productId: number,
   batchId: number | null,
   quantity: number,
-  reason?: string,
+  reason: string | undefined,
+  operationId: string,
 ) {
   const { workspaceId } = await requireWarehousePermission('wh:dispose', 'Dispose Stock');
-  if (quantity <= 0) throw new Error('Dispose quantity must be positive');
+  if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('Dispose quantity must be positive');
   const svc = createServiceSupabase();
   await Promise.all([
     assertWarehouseProductOwnership(svc, workspaceId, productId),
@@ -348,20 +373,23 @@ export async function recordDispose(
   ]);
   const userId = await getCurrentUserId();
 
-  if (batchId) {
-    await deductBatchQuantityOrThrow(svc, batchId, productId, quantity);
+  if (!userId) throw new Error('Pengguna tidak ditemukan.');
+  if (typeof operationId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId)) {
+    throw new Error('Muat ulang halaman untuk memulai Dispose.');
   }
-
-  const result = await insertLedgerEntry(svc, {
-    workspace_id: workspaceId,
-    warehouse_product_id: productId,
-    batch_id: batchId,
-    movement_type: 'DISPOSE',
-    quantity: -quantity,
-    reference_type: 'dispose',
-    notes: reason,
-    created_by: userId,
+  const { data: result, error } = await svc.rpc('warehouse_dispose_stock', {
+    p_workspace_id: workspaceId,
+    p_product_id: productId,
+    p_batch_id: batchId ?? null,
+    p_quantity: quantity,
+    p_actor_id: userId,
+    p_reason: reason ?? null,
+    p_operation_id: operationId,
   });
+  if (error) throw new Error(error.message);
+  if (!result?.entry) throw new Error('Hasil Dispose tidak tersedia. Periksa Ledger sebelum mencoba lagi.');
+
+  if (result.replayed) return result.entry;
 
   const { data: prod } = await svc.from('warehouse_products').select('name, warehouse, entity').eq('id', productId).single();
   if (prod) {
@@ -369,7 +397,7 @@ export async function recordDispose(
     notifyDirekturs(workspaceId, formatNotification('Dispose', prod.name, -quantity, `${prod.warehouse} - ${prod.entity}`, userName, reason ? `Alasan: ${reason}` : undefined));
   }
 
-  return result;
+  return result.entry;
 }
 
 export async function createBatch(
