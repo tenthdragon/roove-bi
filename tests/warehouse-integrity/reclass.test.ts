@@ -128,3 +128,16 @@ test('a stale foreign target or existing legacy posting cannot move stock', asyn
   await assert.rejects(actions.approveStockReclassRequest(7), /Mutasi reklasifikasi sudah ada/);
   assert.deepEqual(state(), legacy);
 });
+
+test('new target lot defaults missing cost to zero and preserves an existing positive cost', async () => {
+  const { actions } = setup();
+  sql("UPDATE warehouse_batches SET batch_code='NEW' WHERE id=1");
+  await actions.approveStockReclassRequest(7);
+  assert.equal(sql("SELECT cost_per_unit FROM warehouse_batches WHERE warehouse_product_id=2 AND batch_code='NEW'"), '0');
+  sql(`UPDATE warehouse_batches SET cost_per_unit=25 WHERE id=2;
+    UPDATE warehouse_batches SET batch_code='LOT',cost_per_unit=30 WHERE id=1;
+    INSERT INTO warehouse_stock_reclass_requests(id,workspace_id,source_warehouse_product_id,source_batch_id,
+      target_warehouse_product_id,quantity,reason) VALUES (8,:'a',1,1,2,1,'next');`);
+  await actions.approveStockReclassRequest(8);
+  assert.equal(sql('SELECT cost_per_unit FROM warehouse_batches WHERE id=2'), '25');
+});

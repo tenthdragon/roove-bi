@@ -78,12 +78,12 @@ BEGIN
     IF req.source_batch_id IS NULL OR nullif(lot.batch_code, '') IS NOT NULL THEN
       INSERT INTO public.warehouse_batches AS b
         (workspace_id, warehouse_product_id, batch_code, expired_date, cost_per_unit, initial_qty, current_qty)
-      VALUES (p_workspace_id, dst.id, lot.batch_code, lot.expired_date, lot.cost_per_unit, 0, qty)
+      VALUES (p_workspace_id, dst.id, lot.batch_code, lot.expired_date, coalesce(lot.cost_per_unit,0), 0, qty)
       ON CONFLICT (warehouse_product_id, batch_code) DO UPDATE
         SET current_qty = b.current_qty + EXCLUDED.current_qty,
             expired_date = EXCLUDED.expired_date,
             cost_per_unit = CASE WHEN coalesce(b.cost_per_unit,0) <= 0
-              THEN coalesce(EXCLUDED.cost_per_unit, b.cost_per_unit) ELSE b.cost_per_unit END
+              THEN coalesce(lot.cost_per_unit, b.cost_per_unit) ELSE b.cost_per_unit END
         WHERE b.workspace_id = p_workspace_id
       RETURNING id INTO target_batch;
       IF NOT FOUND THEN RAISE EXCEPTION 'Batch tujuan tidak ditemukan.'; END IF;
