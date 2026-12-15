@@ -12,7 +12,7 @@
 
 **Status** — Tahap 1A dan 1B beserta tindak lanjut Stock Opname [#125](https://github.com/tenthdragon/roove-bi/pull/125) dan [#126](https://github.com/tenthdragon/roove-bi/pull/126) sudah dirilis. Halaman Warehouse berisi 4.091 baris di produksi dan 2.866 baris di cabang tahap 2. Aksi Ledger tetap 4.532 baris.
 
-**Berikutnya** — Review independen tahap 2 di cabang `codex/warehouse-stock-wip-ui`. Periksa izin, pilihan batch saat berganti produk, penerimaan PO dan konversi beberapa bahan. Verifikasi fisik Blueberry dan Coffee berjalan terpisah. Koreksi stok belum diizinkan.
+**Berikutnya** — Review independen [tahap 2](https://github.com/tenthdragon/roove-bi/pull/127) dan tindak lanjut [risiko Transfer](#transfer-antar-entitas) sebelum tahap 3. Periksa izin, pilihan batch saat berganti produk, penerimaan PO dan konversi beberapa bahan. Verifikasi fisik Blueberry dan Coffee berjalan terpisah. Koreksi stok belum diizinkan.
 
 **Tujuan** — Lindungi stok dan nilai transaksi, percepat deteksi gangguan, dan mudahkan perubahan tanpa mengubah izin, isolasi workspace, hasil perhitungan atau perilaku pengguna.
 
@@ -54,7 +54,19 @@ Huruf A–E menunjukkan urutan pekerjaan lintas pilar. Nomor 1A–10 di bagian W
 
 1. **Tahap 2, pilar 3 dan 4** — Tinjau [Saldo Stock](components/warehouse/StockBalanceTab.tsx), [WIP](components/warehouse/WipTab.tsx), [mutasi](components/warehouse/StockMovementModal.tsx) dan [konversi](components/warehouse/ConvertModal.tsx). Periksa [tes tab](tests/warehouse-tabs.test.tsx) dan CI sebelum merge. Rilis menunggu izin tersendiri.
 2. **Fase B, verifikasi fisik** — Tunggu hasil hitung gudang, cocokkan lot dan mutasi pada waktu hitung. Simulasikan dampak, siapkan cadangan dan minta persetujuan terpisah sebelum koreksi apa pun.
-3. **Tahap 3** — Setelah tahap 2, pisahkan tampilan Reklasifikasi. Kerjakan pemisahan aksi server di PR berikutnya dengan tes izin dan integritas web serta Telegram.
+3. **Fase B, integritas Transfer** — Tulis tes regresi untuk kegagalan di tengah transaksi. Perbaiki dalam PR terpisah sebelum tahap 3. Setelah itu pisahkan tampilan Reklasifikasi dan aksi server dalam dua PR.
+
+### Transfer antar entitas
+
+Pada `7d3b82e`, [recordTransfer](lib/warehouse-stock-movement-actions.ts#L144-L249) membuat catatan transfer, mengubah kedua batch lalu menulis Ledger keluar dan masuk secara terpisah. [Simulasi lokal](tests/helpers/warehouse-actions-harness.ts) menggunakan produk yang sama di BTN, entitas RLB dan JHN, dengan saldo awal 10 dan 5. Transfer 3 unit seharusnya menghasilkan 7 dan 8.
+
+| Kondisi saat menulis Ledger | Batch RLB / JHN | Ledger RLB / JHN |
+|---|---|---|
+| Berhasil | 7 / 8 | 7 / 8 |
+| Gagal saat TRANSFER_OUT | 7 / 8 | 10 / 5 |
+| Gagal saat TRANSFER_IN | 7 / 8 | 7 / 5 |
+
+Untuk mereproduksi, gunakan `warehouseHarness` dengan dua batch berkode sama. Atur `control.fail` agar menolak operasi insert pada `warehouse_stock_ledger` untuk satu jenis mutasi per percobaan. Catatan transfer tetap tersimpan dalam ketiga simulasi. Ini bukti risiko pada urutan panggilan aplikasi dengan penyimpanan tiruan. Penyebab selisih produksi belum terbukti. Uji transaksi atomik, pengiriman ulang, izin dan isolasi workspace dengan PostgreSQL sintetis sebelum rilis perbaikan. Jangan mengulang transfer produksi atau mengubah stok historis.
 
 ### Sesi Stock Opname dan pengajuan
 
@@ -147,7 +159,7 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 |---|---|---|---|
 | 1A | Dirilis [#117](https://github.com/tenthdragon/roove-bi/pull/117) | Pisahkan ProductAuditTab | Saldo awal, filter, batas waktu Jakarta, urutan mutasi dan pergantian produk |
 | 1B | Dirilis [#120](https://github.com/tenthdragon/roove-bi/pull/120) | Pisahkan [StockOpnameTab](components/warehouse/StockOpnameTab.tsx) dan [validasi hitungan](components/warehouse/stock-opname-counts.ts) | Nilai kosong, nol, lewati, simpan, tinjau, kembalikan, setujui dan batalkan |
-| 2 | Siap ditinjau · `f820dd4` dan `51b8291` | Saldo Stock, WIP, modal mutasi dan konversi | Izin, pilihan batch, jumlah, PO, pembatalan, pemuatan ulang dan respons terlambat |
+| 2 | Siap ditinjau [#127](https://github.com/tenthdragon/roove-bi/pull/127) · `f820dd4` dan `51b8291` | Saldo Stock, WIP, modal mutasi dan konversi | Izin, pilihan batch, jumlah, PO, pembatalan, pemuatan ulang dan respons terlambat |
 | 3 | Integritas [#121](https://github.com/tenthdragon/roove-bi/pull/121) terverifikasi, pemisahan belum dimulai | Reklasifikasi, pisahkan UI dan aksi server dalam PR berbeda | Hak akses web dan Telegram, persetujuan bersamaan, kegagalan sebagian |
 | 4 | Belum mulai | Verifikasi RTS, mulai dengan perhitungan alokasi | Produk asal, penguraian, total kuantitas dan pengiriman ulang permintaan |
 | 5 | Belum mulai | Daily Summary, log potongan dan pembacaan pesanan | Tanggal go-live, paginasi, filter dan izin perbaikan |
