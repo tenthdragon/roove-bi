@@ -3,6 +3,7 @@ import type { saveStockOpnameCounts } from '@/lib/warehouse-stock-opname-actions
 export interface SOSessionItem {
   id: number;
   product_name: string;
+  warehouse_product_id: number | null;
   category: string;
   sebelum_so: number;
   sesudah_so: number | null;

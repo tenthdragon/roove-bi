@@ -7,11 +7,7 @@ import { useRtsQueue } from '@/components/warehouse/useRtsQueue';
 import { RtsPagination } from '@/components/warehouse/RtsPagination';
 import { WarehouseStockCheckPanel } from '@/components/warehouse/WarehouseStockCheckPanel';
 import { Fragment, useState, useEffect, useMemo } from 'react';
-import {
-  getWarehouseStockOpname,
-  getWarehouseSOSummary,
-  getWarehouseExpiring,
-} from '@/lib/warehouse-actions';
+import { getWarehouseExpiring } from '@/lib/warehouse-actions';
 import {
   getStockBalance,
   getWipEventHistory,
@@ -35,10 +31,6 @@ import {
   completeWarehouseRTSVerification,
 } from '@/lib/warehouse-ledger-actions';
 import {
-  getActiveSOSession,
-  getSOSessionItems,
-} from '@/lib/warehouse-stock-opname-actions';
-import {
   recordStockIn,
   recordStockOut,
   recordDispose,
@@ -55,7 +47,7 @@ import { getCurrentProfile } from '@/lib/actions';
 import { usePermissions } from '@/lib/PermissionsContext';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, CartesianGrid } from 'recharts';
 import { toneFill, toneText } from '@/lib/theme-tones';
-import { StockOpnameTab, type SORow, type SOSummary, type SOSession, type SOSessionItem } from '@/components/warehouse/StockOpnameTab';
+import { StockOpnamePanel } from '@/components/warehouse/StockOpnamePanel';
 import { ProductAuditTab } from '@/components/warehouse/ProductAuditTab';
 import { LedgerTab } from '@/components/warehouse/LedgerTab';
 import { BatchTab } from '@/components/warehouse/BatchTab';
@@ -212,10 +204,6 @@ function WarehousePageContent() {
   const [userRole, setUserRole] = useState<string>('');
   const [warehouseGoLive, setWarehouseGoLive] = useState(DEFAULT_WAREHOUSE_GO_LIVE_STATE);
 
-  const [soData, setSOData] = useState<SORow[]>([]);
-  const [soSummary, setSOSummary] = useState<SOSummary[]>([]);
-  const [soSession, setSOSession] = useState<SOSession | null>(null);
-  const [soSessionItems, setSOSessionItems] = useState<SOSessionItem[]>([]);
   const [expiringData, setExpiringData] = useState<ExpiringProduct[]>([]);
 
   // New ledger data
@@ -292,7 +280,7 @@ function WarehousePageContent() {
 
   // Load data when tab or period changes
   useEffect(() => {
-    if (loading) return;
+    if (loading || activeTab === 'stock-opname') return;
     (async () => {
       setTabLoading(true);
       setTabError('');
@@ -322,21 +310,6 @@ function WarehousePageContent() {
         } else if (activeTab === 'batch') {
           const data = await getStockByBatch();
           setBatchStock(data);
-        } else if (activeTab === 'stock-opname') {
-          const [so, summary, activeSession] = await Promise.all([
-            getWarehouseStockOpname(),
-            getWarehouseSOSummary(),
-            getActiveSOSession(),
-          ]);
-          setSOData(so);
-          setSOSummary(summary);
-          setSOSession(activeSession);
-          if (activeSession) {
-            const items = await getSOSessionItems(activeSession.id);
-            setSOSessionItems(items);
-          } else {
-            setSOSessionItems([]);
-          }
         } else if (activeTab === 'expired') {
           const data = await getWarehouseExpiring();
           setExpiringData(data);
@@ -454,13 +427,13 @@ function WarehousePageContent() {
         ))}
       </div>
 
-      {activeTab !== 'rts' && tabLoading && (
+      {activeTab !== 'rts' && activeTab !== 'stock-opname' && tabLoading && (
         <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--card)', color: 'var(--dim)', fontSize: 12 }}>
           Memuat data {SUB_TABS.find(t => t.id === activeTab)?.label?.toLowerCase() || 'warehouse'}...
         </div>
       )}
 
-      {activeTab !== 'rts' && !!tabError && (
+      {activeTab !== 'rts' && activeTab !== 'stock-opname' && !!tabError && (
         <div style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 10, border: '1px solid #ef444440', background: 'var(--card)', color: 'var(--tone-red)', fontSize: 12 }}>
           {tabError}
         </div>
@@ -509,7 +482,10 @@ function WarehousePageContent() {
       )}
       {activeTab === 'reclass' && <StockReclassTab data={reclassRequests} onRefresh={refreshData} />}
       {activeTab === 'batch' && <BatchTab data={batchStock} searchQuery={searchQuery} setSearchQuery={setSearchQuery} />}
-      {activeTab === 'stock-opname' && <StockOpnameTab soData={soData} soSummary={soSummary} expandedSO={expandedSO} setExpandedSO={setExpandedSO} session={soSession} sessionItems={soSessionItems} onRefresh={refreshData} />}
+      {activeTab === 'stock-opname' && !switching && activeWorkspace && (
+        <StockOpnamePanel key={`${activeWorkspace.id}:${refreshKey}`} workspaceId={activeWorkspace.id}
+          expandedSO={expandedSO} setExpandedSO={setExpandedSO} onRefresh={refreshData} />
+      )}
       {/* Expired Monitor merged into Batch & Expiry tab */}
     </div>
   );

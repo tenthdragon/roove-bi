@@ -13,7 +13,7 @@ for (const denial of ['denyTab', 'denyPermission'] as const) {
     const h = warehouseHarness(stock()); h.control[denial] = true;
     await assert.rejects(h.actions.recordStockIn(1, 1, 2), /Forbidden/);
     await assert.rejects(h.actions.recordTransfer(1, 1, 2, 'RLB', 'JHN'), /Forbidden/);
-    assert.equal((await h.actions.approveStockOpname(1)).success, false);
+    assert.equal((await h.actions.approveStockOpname(1, {})).success, false);
     assert.equal(h.calls.length, 0);
   });
 }
@@ -67,50 +67,22 @@ test('transfer rejects a target from another workspace and reports a ledger writ
   // Existing writes are not transactional: this test does not promise rollback.
 });
 
-function opname() {
-  return {
-    ...stock(),
-    warehouse_stock_opname_sessions: [{ id: 10, workspace_id: W, status: 'reviewing' }],
-    warehouse_stock_opname: [
-      { id: 1, workspace_id: W, session_id: 10, warehouse_product_id: 1, is_skipped: false, selisih: -3, sebelum_so: 10, sesudah_so: 7, product_name: 'Sample Product', opname_label: 'May count' },
-      { id: 2, workspace_id: W, session_id: 10, warehouse_product_id: 2, is_skipped: true, selisih: -8, sesudah_so: null },
-      { id: 3, workspace_id: B, session_id: 10, warehouse_product_id: 3, is_skipped: false, selisih: -9, sesudah_so: null },
-    ],
-  };
-}
-
-test('opname approves counted workspace items, adjusts batch/ledger once, and ignores skipped items', async () => {
-  const h = warehouseHarness(opname());
-  assert.deepEqual(await h.actions.approveStockOpname(10), { success: true, data: { adjustedCount: 1 } });
-  assert.equal(h.db.warehouse_batches[0].current_qty, 7);
-  assert.equal(h.db.warehouse_batches[1].current_qty, 10);
-  assert.equal(h.db.warehouse_stock_opname_sessions[0].status, 'completed');
-  const entry = h.db.warehouse_stock_ledger.at(-1)!;
-  assert.equal(entry.quantity, -3); assert.equal(entry.running_balance, 7);
-  assert.equal(entry.reference_type, 'opname'); assert.match(entry.notes, /^\[SO#10\]/);
-  const writeCount = writes(h).length;
-  assert.equal((await h.actions.approveStockOpname(10)).success, false);
-  assert.equal(writes(h).length, writeCount, 'repeated approval must not adjust twice');
+test('legacy opname approval delegates once to the same scoped transaction', async () => {
+  const h = warehouseHarness(stock());
+  h.control.rpcData.warehouse_approve_opname = 1;
+  assert.deepEqual(await h.actions.approveStockOpname(10, { 1: [1, 10, 7, false] }), { success: true, data: { adjustedCount: 1 } });
+  assert.deepEqual(h.rpcCalls, [{ name: 'warehouse_approve_opname', args: {
+    p_workspace_id: W, p_session_id: 10, p_actor_id: 'actor', p_reviewed: { 1: [1, 10, 7, false] },
+  } }]);
+  assert.deepEqual(writes(h), []);
 });
 
-test('opname rejects foreign sessions, incomplete counts and previously applied adjustments', async () => {
-  for (const scenario of ['foreign', 'incomplete', 'adjusted']) {
-    const h = warehouseHarness(opname());
-    if (scenario === 'foreign') h.db.warehouse_stock_opname_sessions[0].workspace_id = B;
-    if (scenario === 'incomplete') h.db.warehouse_stock_opname[0].sesudah_so = null;
-    if (scenario === 'adjusted') h.db.warehouse_stock_ledger.push(ledger(9, { reference_type: 'opname', notes: '[SO#10] Earlier adjustment' }));
-    const result = await h.actions.approveStockOpname(10);
-    assert.equal(result.success, false, scenario);
-    assert.deepEqual(writes(h), [], scenario);
-  }
-});
-
-test('failed opname adjustment leaves the session in review and returns a useful error', async () => {
-  const h = warehouseHarness(opname());
-  h.control.fail = (table, operation) => table === 'warehouse_batches' && operation === 'update' ? 'Batch unavailable' : null;
-  assert.deepEqual(await h.actions.approveStockOpname(10), { success: false, error: 'Batch unavailable' });
-  assert.equal(h.db.warehouse_stock_opname_sessions[0].status, 'reviewing');
-  assert.equal(h.db.warehouse_stock_ledger.length, 2);
+test('a legacy approval transport error never falls back to individual adjustments', async () => {
+  const h = warehouseHarness(stock());
+  h.control.rpcThrows = true;
+  assert.deepEqual(await h.actions.approveStockOpname(10, { 1: [1, 10, 7, false] }), { success: false, error: 'RPC transport failed' });
+  assert.equal(h.rpcCalls.length, 1);
+  assert.deepEqual(writes(h), []);
 });
 
 const GO_LIVE = '2026-05-01T00:00:00Z';

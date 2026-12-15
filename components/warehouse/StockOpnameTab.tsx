@@ -11,6 +11,7 @@ import {
   submitSOForReview,
   revertSOToCounting,
   approveStockOpname,
+  type OpnameReview,
   cancelSOSession,
 } from '@/lib/warehouse-stock-opname-actions';
 import { createCountDraft, prepareCounts, type SOSessionItem } from './stock-opname-counts';
@@ -154,7 +155,12 @@ export function StockOpnameTab({ soData, soSummary, expandedSO, setExpandedSO, s
     if (!session || !confirm('Approve stock opname ini? Stok akan di-adjust sesuai hasil hitung fisik.')) return;
     setApproving(true);
     try {
-      const result = await approveStockOpname(session.id);
+      // A session may have returned to counting and been submitted again in another tab.
+      const reviewed: OpnameReview = {};
+      for (const item of sessionItems) {
+        reviewed[item.id] = [item.warehouse_product_id, item.sebelum_so, item.sesudah_so, Boolean(item.is_skipped)];
+      }
+      const result = await approveStockOpname(session.id, reviewed);
       if (!result.success) {
         alert('Gagal approve: ' + result.error);
         return;

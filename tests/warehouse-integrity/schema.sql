@@ -27,6 +27,17 @@ CREATE TABLE warehouse_rts_verification_items(id int PRIMARY KEY, workspace_id u
   verification_id int REFERENCES warehouse_rts_verifications, warehouse_product_id int REFERENCES warehouse_products,
   expected_qty numeric, restock_qty numeric, damaged_qty numeric, target_batch_id int REFERENCES warehouse_batches,
   target_batch_code_snapshot text, notes text, updated_at timestamptz, UNIQUE(verification_id,warehouse_product_id));
+CREATE TABLE warehouse_stock_opname_sessions (
+  id serial PRIMARY KEY, workspace_id uuid NOT NULL, status text DEFAULT 'counting',
+  entity text DEFAULT 'RLB', warehouse text DEFAULT 'BTN', opname_label text DEFAULT 'December',
+  completed_at timestamptz
+);
+CREATE TABLE warehouse_stock_opname (
+  id serial PRIMARY KEY, workspace_id uuid NOT NULL, session_id int REFERENCES warehouse_stock_opname_sessions,
+  warehouse_product_id int REFERENCES warehouse_products, product_name text, opname_label text DEFAULT 'December',
+  sebelum_so numeric DEFAULT 0, sesudah_so numeric, selisih numeric DEFAULT 0,
+  is_skipped boolean NOT NULL DEFAULT false, UNIQUE(session_id,warehouse_product_id)
+);
 GRANT USAGE ON SCHEMA public TO warehouse_test;
 GRANT SELECT, UPDATE, INSERT ON ALL TABLES IN SCHEMA public TO warehouse_test;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO warehouse_test;
