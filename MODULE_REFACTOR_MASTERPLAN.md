@@ -6,9 +6,9 @@
 
 [Prioritas](#lima-pilar-dan-prioritas) · [Fase A–E](#tahapan-lintas-pilar) · [Tiga pekerjaan terdekat](#antrean-terdekat) · [Refaktor 1A–10](#urutan-yang-diusulkan) · [Catatan progres](#cara-menjaga-konteks)
 
-## Mulai di sini
+**Progres terbaru fase B · 15 Des 2026** — [#117](https://github.com/tenthdragon/roove-bi/pull/117) dirilis di `8add6d7`. Main `d21394b` juga memuat dokumentasi [#118](https://github.com/tenthdragon/roove-bi/pull/118). Hasil uji awal [#119](https://github.com/tenthdragon/roove-bi/pull/119) menjadi pembanding. Gunakan tes regresi pada draft [#121](https://github.com/tenthdragon/roove-bi/pull/121) untuk reklasifikasi dan [#122](https://github.com/tenthdragon/roove-bi/pull/122) untuk RTS. Kedua perbaikan perlu ditinjau sebelum rilis. UI Stock Opname [#120](https://github.com/tenthdragon/roove-bi/pull/120) tetap terpisah.
 
-**Keputusan fase B · 15 Des 2026** — [#117](https://github.com/tenthdragon/roove-bi/pull/117) dirilis di `8add6d7`. Main `d21394b` juga memuat dokumentasi [#118](https://github.com/tenthdragon/roove-bi/pull/118). Hasil uji awal [#119](https://github.com/tenthdragon/roove-bi/pull/119) menjadi pembanding. Gunakan tes regresi pada draft [#121](https://github.com/tenthdragon/roove-bi/pull/121) untuk reklasifikasi dan [#122](https://github.com/tenthdragon/roove-bi/pull/122) untuk RTS. Kedua perbaikan perlu ditinjau sebelum rilis. UI Stock Opname [#120](https://github.com/tenthdragon/roove-bi/pull/120) tetap terpisah.
+## Mulai di sini
 
 **Status** — Tahap 1A sudah diimplementasikan di [PR #117](https://github.com/tenthdragon/roove-bi/pull/117). Tab [Audit Produk](components/warehouse/ProductAuditTab.tsx) dan [perhitungan saldo periode](components/warehouse/product-audit.ts) sudah dipisahkan. Lihat PR untuk status review dan merge terbaru. Rilis produksi dicatat terpisah.
 
