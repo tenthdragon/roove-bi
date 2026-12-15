@@ -344,7 +344,7 @@ export async function resolveWarehouseTargetsForOrder(
       continue;
     }
 
-    let matchedAnyTarget = false;
+    let matchedTargets = 0;
     const targetNoteBase = mappingBusinessCode && mappings.length > 0
       ? `${mappingBusinessCode}\u2192${formatBusinessTargetSummary(mappings)}`
       : catalogBusinessCode
@@ -375,7 +375,7 @@ export async function resolveWarehouseTargetsForOrder(
         if (targetEntity && targetEntity !== ownerBusinessCode) continue;
         if (targetWarehouse && targetWarehouse !== orderContext.internal_warehouse_code) continue;
 
-        matchedAnyTarget = true;
+        matchedTargets += 1;
         allowedMappings.set(
           `${ownerBusinessCode}|${orderContext.internal_warehouse_code}`,
           {
@@ -398,7 +398,7 @@ export async function resolveWarehouseTargetsForOrder(
         continue;
       }
 
-      matchedAnyTarget = true;
+      matchedTargets += 1;
       allowedMappings.set(
         `${targetEntity}|${targetWarehouse || 'BTN'}`,
         {
@@ -416,12 +416,10 @@ export async function resolveWarehouseTargetsForOrder(
       });
     }
 
-    if (matchedAnyTarget) {
-      continue;
-    }
-
     if (catalogTargets && catalogTargets.length > 0) {
-      unmappedProducts.push(line.product_name);
+      // Keep eligible components but flag the whole line for review when a
+      // warehouse/owner restriction excluded any part of the bundle.
+      if (matchedTargets !== catalogTargets.length) unmappedProducts.push(line.product_name);
       continue;
     }
 

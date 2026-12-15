@@ -10,7 +10,7 @@ import {
   extractMarketplaceTrackingFromWebhookData,
 } from '@/lib/marketplace-tracking';
 import { resolveWarehouseOrderContext } from '@/lib/warehouse-order-context';
-import { reconcileScalevOrderWarehouse } from '@/lib/warehouse-ledger-actions';
+import { reconcileScalevOrderWarehouse } from '@/lib/warehouse-order-sync-internal';
 import {
   extractScalevLineItemNameRaw,
   extractScalevLineItemOwnerRaw,

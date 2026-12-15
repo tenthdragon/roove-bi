@@ -138,7 +138,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const client = {
     from,
     async rpc(name: string, args: Row) {
-      assert.ok(['warehouse_find_product_for_deduction', 'warehouse_daily_undeducted_orders', 'workspace_daily_deduction_summary', 'warehouse_create_reclassification', 'warehouse_transfer_stock', 'warehouse_create_opname', 'warehouse_submit_opname', 'warehouse_approve_opname', 'warehouse_save_opname_counts', 'warehouse_dispose_stock', 'warehouse_complete_rts', 'warehouse_refresh_rts_queue', 'ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
+      assert.ok(['warehouse_find_product_for_deduction', 'warehouse_daily_undeducted_orders', 'workspace_daily_deduction_summary', 'warehouse_create_reclassification', 'warehouse_transfer_stock', 'warehouse_create_opname', 'warehouse_submit_opname', 'warehouse_approve_opname', 'warehouse_save_opname_counts', 'warehouse_dispose_stock', 'warehouse_complete_rts', 'warehouse_refresh_rts_queue', 'ppic_monthly_movements_scalev', 'ppic_monthly_movements', 'warehouse_deduct_fifo', 'warehouse_deduct_fifo_workspace', 'warehouse_reconcile_scalev_order', 'warehouse_scalev_mapping_frequencies', 'warehouse_scalev_price_tiers', 'warehouse_sync_scalev_names'].includes(name), `Unmodelled RPC: ${name}`);
       rpcCalls.push({ name, args });
       if (control.rpcFailures.length) return { data: null, error: control.rpcFailures.shift() };
       if (control.rpcThrows) throw new Error('RPC transport failed');
@@ -176,6 +176,8 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
     } },
   };
   const allowed = new Set([
+    'warehouse-order-state-internal', 'warehouse-order-sync-internal', 'warehouse-rts-dispatch-internal',
+    'warehouse-reconciliation-internal', 'warehouse-backfill-internal',
     'warehouse-order-targets-internal', 'warehouse-catalog-identifiers', 'warehouse-catalog-internal',
     'warehouse-catalog-reads-internal', 'warehouse-daily-orders-internal', 'warehouse-deduction-log-internal', 'warehouse-rts-notes', 'warehouse-rts-queue-actions', 'warehouse-reclass-internal', 'warehouse-reclass-actions', 'warehouse-products-internal', 'ppic-actions', 'warehouse-stock-movement-actions', 'warehouse-stock-movement-internal', 'warehouse-notifications', 'warehouse-stock-opname-actions', 'warehouse-ledger-internal', 'warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
   const modules = new Map<string, any>();
@@ -198,5 +200,6 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
       ...load('warehouse-scalev-mapping-actions') as typeof import('../../lib/warehouse-scalev-mapping-actions'),
       ...load('warehouse-business-mapping-actions') as typeof import('../../lib/warehouse-business-mapping-actions'),
     },
+    sync: load('warehouse-order-sync-internal') as typeof import('../../lib/warehouse-order-sync-internal'),
     actions: load('warehouse-ledger-actions') as typeof import('../../lib/warehouse-ledger-actions'), db, calls, control, permissions, rpcCalls, notifications, auditLogs, load };
 }

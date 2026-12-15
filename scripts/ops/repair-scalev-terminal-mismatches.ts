@@ -753,7 +753,7 @@ function registerNextAliasResolution() {
 
 async function reconcileWarehouse(workspaceId: string, orderId: string, dbOrderId: number) {
   registerNextAliasResolution();
-  const mod = await import('../../lib/warehouse-ledger-actions');
+  const mod = await import('../../lib/warehouse-order-sync-internal');
   return mod.reconcileScalevOrderWarehouse(orderId, dbOrderId, workspaceId);
 }
 

@@ -18,7 +18,7 @@ import {
   fetchWarehouseOriginRegistryRows,
   resolveWarehouseBusinessCode,
 } from '../../lib/warehouse-domain-helpers';
-import { reconcileScalevOrderWarehouse } from '../../lib/warehouse-ledger-actions';
+import { reconcileScalevOrderWarehouse } from '../../lib/warehouse-order-sync-internal';
 
 const DEFAULT_FROM = '2026-05-01';
 const DEFAULT_TO = '2026-05-25';

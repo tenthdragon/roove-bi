@@ -213,3 +213,36 @@ test('Catalog rejects a legacy RPC candidate from another workspace before compu
   assert.equal(result.desiredByProduct.size, 0);
   assert.deepEqual(result.unmappedProducts, [line.product_name]);
 });
+
+for (const mode of ['legacy_attribution', 'strict_mapping']) {
+  test(`Mixed bundle remains flagged for review after matching components post in ${mode}`, async () => {
+    const h = fixture();
+    h.db.workspaces = [{ id: W, settings: {
+      warehouse_go_live_at: '2026-05-01T07:00:00.000Z', warehouse_reconcile_mode: mode,
+    } }];
+    h.db.warehouse_rts_verifications = [];
+    h.db.scalev_orders = [{ ...order, workspace_id: W, status: 'shipped', shipped_time: '2026-05-01T09:00:00Z' }];
+    h.db.scalev_catalog_identifiers.push(identifier('bundle:17', 'bundle.custom_id', 'paket tea'));
+    h.db.scalev_catalog_bundle_lines = [component(1, 2, 'A'), component(2, 4, 'B')];
+    h.db.warehouse_scalev_catalog_mapping[1].warehouse_products.warehouse = 'OTHER';
+    const state = await h.resolve();
+    assert.deepEqual([...state.desiredByProduct], [[7, 6]]);
+    assert.deepEqual(state.unmappedProducts, [line.product_name]);
+    h.control.rpcData.warehouse_reconcile_scalev_order = { reversed: 0, deducted: 1 };
+    const first = await h.actions.backfillSingleOrder(order.order_id);
+    assert.equal(first.action, 'partial');
+    assert.equal(first.deducted, 1);
+    assert.equal(first.skipped, 1);
+    assert.equal(first.problem, 'no_product_mapping');
+    assert.match(first.problem_detail!, /Paket Tea/);
+    h.db.warehouse_stock_ledger.push({ id: 1, workspace_id: W, reference_type: 'scalev_order',
+      reference_id: order.order_id, scalev_order_id: order.id, warehouse_product_id: 7, quantity: -6 });
+    const retry = await h.actions.backfillSingleOrder(order.order_id);
+    assert.equal(retry.action, 'partial');
+    assert.equal(retry.deducted, 0);
+    assert.equal(h.rpcCalls.length, 1);
+    assert.equal(h.rpcCalls[0].args.p_targets.length, 1);
+    const page = await h.actions.getUndeductedOrders('2026-05-01');
+    assert.deepEqual(page.rows.map(row => [row.order_id, row.problem]), [['ORDER', 'no_product_mapping']]);
+  });
+}
