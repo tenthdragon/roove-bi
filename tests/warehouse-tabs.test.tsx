@@ -1671,3 +1671,55 @@ for (const change of [{ batch_code: 'NEW' }, { expired_date: '2099-12-01' }, { c
     assert.equal(page.sent()[0].payload.items[0].restockQty, 1);
   });
 }
+
+for (const status of ['completed', 'cancelled']) {
+  test('RTS ' + status + ' displays historical allocations without offering edits or retry', async t => {
+    const page = await openRts(t, { queue: async () => ({
+      pendingCount: 0, pendingQty: 0, completedCount: 1, next: null,
+      rows: [{ id: 8, status, order_id: 'RTS-8', expected_total_qty: 2,
+        items: [{ id: 9, warehouse_product_id: 10, expected_qty: 2, warehouse_products: auditProducts[0],
+          restock_qty: 1, damaged_qty: 1, return_mode: 'decompose', notes: 'Verified earlier',
+          allocations: [{ warehouse_product_id: 30, warehouse_product_name: 'Sachet lama',
+            quantity: 1, target_batch_id: 32, target_batch_code_snapshot: 'LOT-HISTORY', notes: 'Saved note' }] }] }],
+    }) });
+    assert.match(page.content(), /Sachet lama.*LOT-HISTORY.*Saved note/);
+    assert.doesNotMatch(page.content(), /Selesaikan Verifikasi RTS|Sync Ulang RTS|Tambah Alokasi/);
+    assert.equal(page.renderer.root.findAllByType('select').length, 0);
+    assert.equal(page.sent().length, 0);
+  });
+}
+
+test('RTS mapping permission is independent of stock receipt permission on an order with no items', async t => {
+  const queue = async () => ({
+    pendingCount: 1, pendingQty: 0, completedCount: 0, next: null,
+    rows: [{ id: 8, status: 'pending', order_id: 'RTS-8', items: [] }],
+  });
+  const stock = await openRts(t, { queue, can: key => key === 'wh:stock_masuk' });
+  assert.match(stock.content(), /belum bisa dibentuk/);
+  assert.doesNotMatch(stock.content(), /Sync Ulang RTS|Selesaikan Verifikasi RTS/);
+  const mapping = await openRts(t, {
+    queue, can: key => key === 'wh:mapping_sync',
+    rtsResync: async () => ({ action: 'partial', problem_detail: 'Mapping belum lengkap' }),
+  });
+  await mapping.click('Sync Ulang RTS');
+  assert.match(mapping.content(), /Mapping belum lengkap/);
+  assert.doesNotMatch(mapping.content(), /Selesaikan Verifikasi RTS/);
+  assert.equal(mapping.sent().length, 0);
+});
+
+test('RTS remount clears previous draft quantities, batch choices and errors after leaving the tab', async t => {
+  const page = await openRts(t);
+  await page.change('number', '1');
+  await page.selectOption('AKTIF-10', '');
+  await page.click(rtsDone);
+  assert.match(page.content(), /Pilih batch tujuan untuk/);
+  await page.click('Daily Summary');
+  await page.click('Verifikasi RTS');
+  assert.doesNotMatch(page.content(), /Selesaikan Verifikasi RTS|Pilih batch tujuan untuk/);
+  const header = page.renderer.root.findAllByType('button').find((n: unknown) => text(n).includes('RTS-8'));
+  assert.ok(header);
+  await act(async () => header.props.onClick());
+  await page.click(rtsDone);
+  const [item] = page.sent()[0].payload.items;
+  assert.deepEqual([item.restockQty, item.targetBatchId], [2, 12]);
+});
