@@ -1,0 +1,31 @@
+-- Synthetic subset of the Warehouse tables. Only used in a disposable container.
+CREATE ROLE anon;
+CREATE ROLE authenticated;
+CREATE ROLE warehouse_test LOGIN;
+CREATE TABLE profiles(id text PRIMARY KEY, full_name text, email text, role text, telegram_chat_id text);
+CREATE TABLE workspace_memberships(workspace_id uuid, user_id text, status text, role text);
+CREATE TABLE workspace_role_permissions(workspace_id uuid, role text, permission_key text);
+CREATE TABLE warehouse_products(id int PRIMARY KEY, owner_workspace_id uuid NOT NULL, name text, category text,
+  entity text DEFAULT 'RLB', warehouse text DEFAULT 'BTN', unit text DEFAULT 'pcs', is_active boolean DEFAULT true,
+  sku text, price_list numeric, reorder_threshold numeric, scalev_product_names text[], hpp numeric, vendor text,
+  vendor_id int, brand_id int);
+CREATE TABLE warehouse_batches(id int PRIMARY KEY, warehouse_product_id int REFERENCES warehouse_products,
+  workspace_id uuid NOT NULL, current_qty numeric, batch_code text, initial_qty numeric, is_active boolean DEFAULT true,
+  expired_date date, cost_per_unit numeric, UNIQUE(warehouse_product_id, batch_code));
+CREATE TABLE warehouse_stock_ledger(id bigserial PRIMARY KEY, warehouse_product_id int REFERENCES warehouse_products,
+  batch_id int REFERENCES warehouse_batches, workspace_id uuid NOT NULL, movement_type text, quantity numeric NOT NULL,
+  reference_type text, reference_id text, running_balance numeric NOT NULL, created_by text, notes text);
+CREATE TABLE warehouse_stock_reclass_requests(id int PRIMARY KEY, workspace_id uuid, status text DEFAULT 'requested',
+  source_warehouse_product_id int REFERENCES warehouse_products, source_batch_id int REFERENCES warehouse_batches,
+  target_warehouse_product_id int REFERENCES warehouse_products, quantity numeric, reason text,
+  approved_by text, applied_by text, approved_at timestamptz, applied_at timestamptz, updated_at timestamptz, ledger_reference_id text);
+CREATE TABLE warehouse_rts_verifications(id int PRIMARY KEY, workspace_id uuid, status text DEFAULT 'pending',
+  order_id text, business_code text, order_status text, scope text, notes text, reviewed_by text,
+  completed_at timestamptz, updated_at timestamptz);
+CREATE TABLE warehouse_rts_verification_items(id int PRIMARY KEY, workspace_id uuid,
+  verification_id int REFERENCES warehouse_rts_verifications, warehouse_product_id int REFERENCES warehouse_products,
+  expected_qty numeric, restock_qty numeric, damaged_qty numeric, target_batch_id int REFERENCES warehouse_batches,
+  target_batch_code_snapshot text, notes text, updated_at timestamptz, UNIQUE(verification_id,warehouse_product_id));
+GRANT USAGE ON SCHEMA public TO warehouse_test;
+GRANT SELECT, UPDATE, INSERT ON ALL TABLES IN SCHEMA public TO warehouse_test;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO warehouse_test;
