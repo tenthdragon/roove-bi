@@ -6,12 +6,26 @@ startDatabase(() => {
   sql(`
     ALTER TABLE warehouse_batches ADD COLUMN created_at timestamptz DEFAULT now();
     ALTER TABLE warehouse_stock_opname_sessions ADD COLUMN created_by uuid REFERENCES profiles(id);
-    GRANT DELETE ON warehouse_stock_opname_sessions TO warehouse_test;
+    ALTER TABLE warehouse_stock_opname_sessions ADD COLUMN created_at timestamptz DEFAULT now(), ADD COLUMN opname_date date;
+    ALTER TABLE warehouse_stock_opname ADD COLUMN warehouse text, ADD COLUMN opname_date date, ADD COLUMN category text;
+    CREATE UNIQUE INDEX session_identity ON warehouse_stock_opname_sessions(workspace_id,entity,warehouse,opname_date,opname_label);
+    ALTER SEQUENCE warehouse_stock_opname_sessions_id_seq RESTART WITH 100;
+    ALTER SEQUENCE warehouse_stock_opname_id_seq RESTART WITH 100;
+    CREATE TABLE workspaces(id uuid PRIMARY KEY);
+    INSERT INTO workspaces VALUES (:'a'), (:'b');
+    GRANT SELECT, UPDATE ON workspaces TO warehouse_test;
+    CREATE VIEW v_warehouse_stock_balance AS
+      SELECT p.owner_workspace_id AS workspace_id, p.id AS product_id, p.entity, p.warehouse,
+             coalesce(sum(l.quantity),0) AS current_stock
+        FROM warehouse_products p LEFT JOIN warehouse_stock_ledger l
+          ON l.warehouse_product_id=p.id AND l.workspace_id=p.owner_workspace_id
+        WHERE p.is_active GROUP BY p.id;
+    GRANT SELECT ON v_warehouse_stock_balance TO warehouse_test;
   `);
   installMigration('20261215043000_warehouse_opname_transactions.sql', 'warehouse_approve_opname(uuid,integer,uuid,jsonb)');
   installMigration('20261215052615_warehouse_opname_session_transitions.sql', 'warehouse_submit_opname(uuid,integer)');
   for (const role of ['anon', 'authenticated', 'service_role']) {
-    assert.equal(sql(`SELECT has_function_privilege('${role}', 'warehouse_discard_empty_opname(uuid,integer,uuid)', 'EXECUTE')`),
+    assert.equal(sql(`SELECT has_function_privilege('${role}', 'warehouse_create_opname(uuid,uuid,text,text,text,date)', 'EXECUTE')`),
       role === 'service_role' ? 't' : 'f');
     assert.equal(sql(`SELECT has_function_privilege('${role}', 'warehouse_save_opname_counts(uuid,integer,jsonb)', 'EXECUTE')`),
       role === 'service_role' ? 't' : 'f');
@@ -210,26 +224,61 @@ test('an overlapping draft cannot rewrite counts during approval', async () => {
   assert.deepEqual(state().ledger,[[1,-3,WEB]]);
 });
 
-test('cleanup after failed creation never removes committed items or other sessions', async () => {
-  const { client, control } = fixture();
-  const discard = async (id: number, actor = WEB) => {
-    const { data, error } = await client.rpc('warehouse_discard_empty_opname', {
-      p_workspace_id: control.workspaceId, p_session_id: id, p_actor_id: actor,
-    });
-    assert.equal(error, null);
-    return data;
-  };
-  sql(`UPDATE warehouse_stock_opname_sessions SET created_by='${WEB}', status='counting';
-    INSERT INTO warehouse_stock_opname_sessions(id,workspace_id,created_by,status)
-    VALUES (12,:'a','${WEB}','counting'), (13,:'a','${WEB}','reviewing'), (14,:'b','${WEB}','counting');`);
+test('two openers with different labels in one workspace create only one complete session', async () => {
+  sql("UPDATE warehouse_stock_opname_sessions SET status='completed' WHERE id=10");
+  const a = actions(), b = actions();
+  const results = await overlap('workspaces',
+    () => a.createStockOpnameSession('RLB', 'BTN', 'First', '2026-12-15'),
+    () => b.createStockOpnameSession('RLB', 'BTN', 'Second', '2026-12-15'));
+  const responses = results.map(r => { assert.equal(r.status, 'fulfilled'); return r.value; });
+  assert.equal(responses.filter(r => r.success).length, 1);
+  const rejected = responses.find(r => !r.success);
+  assert.ok(rejected && !rejected.success);
+  assert.match(rejected.error, /Masih ada stock opname aktif/);
+  assert.equal(sql("SELECT count(*) FROM warehouse_stock_opname_sessions WHERE workspace_id=:'a' AND status='counting'"), '1');
+  assert.equal(sql('SELECT count(*) FROM warehouse_stock_opname WHERE session_id>=100'), '2');
+  assert.deepEqual(state().ledger, []);
+});
+
+test('blind counts match the location and ledger in each workspace, including zeros and decimals', async () => {
+  sql(`UPDATE warehouse_stock_opname_sessions SET status='completed';
+    UPDATE warehouse_stock_ledger SET quantity=12.5 WHERE warehouse_product_id=1;
+    INSERT INTO warehouse_products(id,owner_workspace_id,name,category,is_active,warehouse,entity)
+      VALUES (4,:'a','Other site','fg',true,'OTHER','RLB'),(5,:'a','Inactive','fg',false,'BTN','RLB'),
+             (6,:'a','Another entity','fg',true,'BTN','RTI')`);
+  const other = fixture();
+  other.control.workspaceId = sql("SELECT :'b'");
+  const [x, y] = await Promise.all([
+    actions().createStockOpnameSession('RLB', 'BTN', 'Count', '2026-12-15'),
+    other.load('warehouse-stock-opname-actions').createStockOpnameSession('RLB', 'BTN', 'Count', '2026-12-15'),
+  ]);
+  assert.ok(x.success && x.data && y.success && y.data);
+  assert.notEqual(x.data.id, y.data.id);
+  assert.equal(sql(`SELECT o.warehouse_product_id,o.product_name,o.category,o.sebelum_so,o.sesudah_so,o.selisih,o.is_skipped
+    FROM warehouse_stock_opname o JOIN warehouse_stock_opname_sessions s ON s.id=o.session_id AND s.workspace_id=o.workspace_id
+    WHERE s.created_by='${WEB}' AND s.opname_label=o.opname_label AND o.opname_label='Count'
+      AND s.opname_date=o.opname_date AND o.opname_date='2026-12-15' AND o.warehouse='BTN' AND s.status='counting'
+    ORDER BY o.warehouse_product_id`), '1|Alpha|fg|12.5||0|f\n2|Alpha|bonus|0||0|f\n3|Beta|bonus|40||0|f');
+  assert.equal((await actions().getActiveSOSession())?.id, x.data.id);
+  assert.deepEqual(state().ledger, []);
+});
+
+test('failed creation rolls back the session without cleanup or inventory changes', async () => {
+  const api = actions();
+  assert.equal((await api.createStockOpnameSession('RLB', 'BTN', 'Review active', '2026-12-15')).success, false);
+  sql("UPDATE warehouse_stock_opname_sessions SET status='canceled' WHERE id=10");
   const before = snapshot();
-  assert.equal(await discard(10), false);
-  assert.equal(await discard(12, control.workspaceId), false);
-  assert.equal(await discard(13), false);
-  assert.equal(await discard(14), false);
-  assert.equal(await discard(12), true);
-  assert.equal(await discard(12), false);
-  assert.equal(sql('SELECT id FROM warehouse_stock_opname_sessions ORDER BY id'), '10\n11\n13\n14');
+  const empty = await api.createStockOpnameSession('RLB', 'OTHER', 'Empty', '2026-12-15');
+  assert.equal(empty.success, false);
+  if (!empty.success) assert.match(empty.error, /Belum ada produk aktif/);
+  for (const table of ['warehouse_stock_opname_sessions', 'warehouse_stock_opname']) {
+    const restore = failWrite(table);
+    try {
+      assert.deepEqual(await api.createStockOpnameSession('RLB', 'BTN', 'Failure', '2026-12-15'),
+        { success: false, error: 'injected write failure' });
+    } finally { restore(); }
+  }
+  assert.equal(sql('SELECT count(*) FROM warehouse_stock_opname_sessions'), '2');
   assert.deepEqual(snapshot(), before);
 });
 

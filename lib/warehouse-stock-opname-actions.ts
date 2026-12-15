@@ -57,7 +57,7 @@ async function getLatestUsableActiveSOSession(
   for (const session of (sessions || [])) {
     const itemCount = await getSOSessionItemCount(svc, Number(session.id), workspaceId);
     if (itemCount > 0) return session;
-    // Session creation may still be inserting items. Reads never clean up.
+    // Never delete legacy empty sessions or their items from a read.
   }
 
   return null;
@@ -69,87 +69,22 @@ export async function createStockOpnameSession(
   label: string,
   date: string,
 ) : Promise<WarehouseMutationResult<{ id: number }>> {
-  let sessionId: number | null = null;
-  let creator: { workspaceId: string; id: string } | null = null;
   try {
     const { workspaceId, profile } = await requireWarehousePermission('wh:opname_manage', 'Stock Opname');
-    creator = { workspaceId, id: profile.id };
-    const svc = createServiceSupabase();
-
-    const existingSession = await getLatestUsableActiveSOSession(svc, workspaceId);
-    if (existingSession) {
-      throw new Error(`Masih ada stock opname aktif (${existingSession.opname_label} - ${existingSession.entity} ${existingSession.opname_date})`);
+    const { data: id, error } = await createServiceSupabase().rpc('warehouse_create_opname', {
+      p_workspace_id: workspaceId,
+      p_actor_id: profile.id,
+      p_entity: entity,
+      p_warehouse: warehouse,
+      p_label: label,
+      p_date: date,
+    });
+    if (error) throw error;
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new Error('Pembuatan sesi belum terkonfirmasi. Muat ulang sebelum mencoba lagi.');
     }
-
-    // Create session
-    const { data: session, error: sessErr } = await svc
-      .from('warehouse_stock_opname_sessions')
-      .insert({ workspace_id: workspaceId, entity, warehouse, opname_date: date, opname_label: label, created_by: profile.id })
-      .select('id')
-      .single();
-    if (sessErr) throw sessErr;
-    sessionId = Number(session.id);
-
-    // Get all active products for this entity + warehouse
-    const { data: products, error: prodErr } = await svc
-      .from('warehouse_products')
-      .select('id, name, category')
-      .eq('owner_workspace_id', workspaceId)
-      .eq('entity', entity)
-      .eq('warehouse', warehouse)
-      .eq('is_active', true)
-      .order('category')
-      .order('name');
-    if (prodErr) throw prodErr;
-    if (!products || products.length === 0) {
-      throw new Error(`Belum ada produk aktif untuk ${entity}-${warehouse}, jadi SO tidak bisa dibuat.`);
-    }
-
-    // Get current stock balances
-    const { data: balances, error: balErr } = await svc
-      .from('v_warehouse_stock_balance')
-      .select('product_id, current_stock')
-      .eq('workspace_id', workspaceId)
-      .eq('entity', entity)
-      .eq('warehouse', warehouse);
-    if (balErr) throw balErr;
-
-    const balMap: Record<number, number> = {};
-    (balances || []).forEach((b: any) => { balMap[b.product_id] = Number(b.current_stock) || 0; });
-
-    // Pre-populate opname rows (blind count — sesudah_so starts null)
-    const rows = (products || []).map(p => ({
-      workspace_id: workspaceId,
-      session_id: sessionId,
-      warehouse: warehouse,
-      opname_date: date,
-      opname_label: label,
-      product_name: p.name,
-      category: p.category,
-      warehouse_product_id: p.id,
-      sebelum_so: balMap[p.id] || 0,
-      sesudah_so: null,
-      selisih: 0,
-      is_skipped: false,
-    }));
-
-    const { error: insErr } = await svc.from('warehouse_stock_opname').insert(rows);
-    if (insErr) throw insErr;
-
-    return { success: true, data: { id: sessionId } };
+    return { success: true, data: { id } };
   } catch (error) {
-    if (sessionId != null && creator) {
-      // The bulk insert might have succeeded even if the response was lost.
-      // Keep the original creation error if best-effort cleanup also fails.
-      try {
-        await createServiceSupabase().rpc('warehouse_discard_empty_opname', {
-          p_session_id: sessionId,
-          p_workspace_id: creator.workspaceId,
-          p_actor_id: creator.id,
-        });
-      } catch {}
-    }
-
     const rawMessage = getWarehouseMutationErrorMessage(error, 'Gagal membuat sesi stock opname.');
     if (isUniqueViolation(error) && rawMessage.includes('warehouse_stock_opname_warehouse_opname_date_opname_label')) {
       return {

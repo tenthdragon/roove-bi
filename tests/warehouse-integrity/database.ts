@@ -89,7 +89,7 @@ export function failWrite(table: string, condition = 'true') {
 // Hold the status row, not the reads. Both callers can read the original
 // request before the first status update commits.
 export async function overlap<T, U = T>(table: string, first: () => Promise<T>, second: () => Promise<U>) {
-  assert.match(table, /^warehouse_[a-z_]+$/);
+  assert.match(table, /^(?:workspaces|warehouse_[a-z_]+)$/);
   const lock = spawn('docker', ['exec','-i',db,'psql','-XAtq','-U','postgres','-v','ON_ERROR_STOP=1']);
   const closed = once(lock, 'close');
   let output = '';
