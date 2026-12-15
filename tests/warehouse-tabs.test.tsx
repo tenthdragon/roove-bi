@@ -164,7 +164,7 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       await act(async () => product.props.onMouseDown());
     },
     content: () => text(renderer.root),
-    rows: () => renderer.root.findByType('tbody').findAllByType('tr').map((row: any) => row.findAllByType('td').map(text)),
+    rows: (): string[][] => renderer.root.findByType('tbody').findAllByType('tr').map((row: any) => row.findAllByType('td').map(text)),
     click: async (label: string) => { await act(async () => button(label).props.onClick()); },
     select: async (value: string) => {
       await act(async () => renderer.root.findByType('select').props.onChange({ target: { value } }));
