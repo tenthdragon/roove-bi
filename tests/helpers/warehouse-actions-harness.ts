@@ -28,6 +28,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
   const control = {
     denyTab: false, denyPermission: false,
     workspaceId: WORKSPACE,
+    userId: 'actor',
     allowedTabs: null as Set<string> | null,
     allowedPermissions: null as Set<string> | null,
     rpcData: {} as Record<string, unknown>,
@@ -143,7 +144,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
     },
   };
   const mocks: Record<string, unknown> = {
-    './supabase-server': { createServiceSupabase: () => client, createServerSupabase: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'actor' } } }) } }) },
+    './supabase-server': { createServiceSupabase: () => client, createServerSupabase: async () => ({ auth: { getUser: async () => ({ data: { user: { id: control.userId } } }) } }) },
     './dashboard-access': {
       requireAnyDashboardTabAccess: async (tabs: string[]) => {
         permissions.push(...tabs);
@@ -172,7 +173,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
       auditLogs.push(structuredClone(entry));
     } },
   };
-  const allowed = new Set(['ppic-actions', 'warehouse-stock-movement-actions', 'warehouse-stock-movement-internal', 'warehouse-notifications', 'warehouse-stock-opname-actions', 'warehouse-ledger-internal', 'warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
+  const allowed = new Set(['warehouse-reclass-internal', 'ppic-actions', 'warehouse-stock-movement-actions', 'warehouse-stock-movement-internal', 'warehouse-notifications', 'warehouse-stock-opname-actions', 'warehouse-ledger-internal', 'warehouse-stock-read-actions', 'warehouse-product-actions', 'warehouse-vendor-actions', 'warehouse-scalev-mapping-actions', 'warehouse-business-mapping-actions', 'warehouse-access', 'warehouse-go-live', 'warehouse-ledger-types', 'warehouse-mapping-targets', 'warehouse-ledger-actions', 'warehouse-activity-log-utils', 'scalev-visible-entity-helpers', 'warehouse-domain-helpers', 'warehouse-item-resolution', 'workspace-scope']);
   const modules = new Map<string, any>();
   function load(name: string): any {
     assert.ok(allowed.has(name), `Unexpected dependency: ${name}`);

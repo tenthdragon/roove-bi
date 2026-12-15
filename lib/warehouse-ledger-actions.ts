@@ -1,5 +1,7 @@
 'use server';
 
+import { approveStockReclassRequestAsActor, rejectStockReclassRequestAsActor } from './warehouse-reclass-internal';
+
 import {
   recordStockIn as recordStockInAction,
   recordStockOut as recordStockOutAction,
@@ -32,11 +34,9 @@ import {
   getWarehouseMutationErrorMessage,
   type WarehouseMutationResult,
   getCurrentBalance,
-  deductBatchQuantityOrThrow,
   incrementBatchQuantityOrThrow,
   insertLedgerEntry,
   getBatchOrThrow,
-  findOrCreateTargetBatch,
   isUniqueViolation,
 } from './warehouse-ledger-internal';
 
@@ -359,12 +359,6 @@ interface WarehouseStockReclassRequestInput {
 }
 
 type WarehouseStockReclassStatus = 'requested' | 'applied' | 'rejected';
-
-type TelegramWarehouseActor = {
-  id: string;
-  role: string;
-  displayName: string;
-};
 
 export interface WarehouseUndeductedOrderIssue {
   order_id: string;
@@ -3006,270 +3000,6 @@ function validateStockReclassProducts(source: any, target: any) {
   }
 }
 
-async function resolveTelegramWarehouseActorOrThrow(
-  svc: ReturnType<typeof createServiceSupabase>,
-  workspaceId: string,
-  telegramChatId: string,
-  permissionKey: string,
-): Promise<TelegramWarehouseActor> {
-  const { data: profiles, error: profileErr } = await svc
-    .from('profiles')
-    .select('id, role, full_name, email')
-    .eq('telegram_chat_id', telegramChatId)
-    .neq('role', 'pending')
-    .limit(2);
-  if (profileErr) throw profileErr;
-
-  if (!profiles || profiles.length === 0) {
-    throw new Error('Chat Telegram ini belum terhubung ke akun dashboard yang berhak approve.');
-  }
-  if (profiles.length > 1) {
-    throw new Error('Telegram chat ini terhubung ke lebih dari satu akun. Hubungi admin untuk merapikan mapping.');
-  }
-
-  const profile = profiles[0];
-  const { data: membership, error: membershipError } = await svc
-    .from('workspace_memberships')
-    .select('role')
-    .eq('workspace_id', workspaceId)
-    .eq('user_id', profile.id)
-    .eq('status', 'active')
-    .maybeSingle();
-  if (membershipError) throw membershipError;
-  if (!membership) {
-    throw new Error('Akun Telegram ini bukan anggota workspace terkait.');
-  }
-
-  if (membership.role !== 'workspace_owner') {
-    const { data: permissions, error: permissionErr } = await svc
-      .from('workspace_role_permissions')
-      .select('permission_key')
-      .eq('workspace_id', workspaceId)
-      .eq('role', membership.role)
-      .eq('permission_key', permissionKey)
-      .limit(1);
-    if (permissionErr) throw permissionErr;
-    if (!permissions || permissions.length === 0) {
-      throw new Error('Akun Telegram ini tidak memiliki izin approve reklasifikasi.');
-    }
-  }
-
-  return {
-    id: profile.id,
-    role: membership.role,
-    displayName: profile.full_name || profile.email || 'Unknown',
-  };
-}
-
-async function loadStockReclassRequestWithProductsOrThrow(
-  svc: ReturnType<typeof createServiceSupabase>,
-  requestId: number,
-  workspaceId: string,
-) {
-  const { data: request, error: requestErr } = await svc
-    .from('warehouse_stock_reclass_requests')
-    .select('*')
-    .eq('id', requestId)
-    .eq('workspace_id', workspaceId)
-    .maybeSingle();
-  if (requestErr) throw requestErr;
-  if (!request) throw new Error(`Request reklasifikasi #${requestId} tidak ditemukan.`);
-
-  const products = await loadWarehouseProductsByIds(svc, [
-    Number(request.source_warehouse_product_id),
-    Number(request.target_warehouse_product_id),
-  ]);
-  const sourceProduct = products.get(Number(request.source_warehouse_product_id));
-  const targetProduct = products.get(Number(request.target_warehouse_product_id));
-
-  return { request, sourceProduct, targetProduct };
-}
-
-async function applyStockReclassRequestInternal(
-  svc: ReturnType<typeof createServiceSupabase>,
-  request: any,
-  sourceProduct: any,
-  targetProduct: any,
-  actedByUserId: string,
-) {
-  const refId = request.ledger_reference_id || `reclass-${request.id}`;
-  const notesBase = `[RECLASS#${request.id}] ${sourceProduct.name} (${sourceProduct.category}) -> ${targetProduct.name} (${targetProduct.category})`;
-  const quantity = Number(request.quantity || 0);
-
-  if (quantity <= 0) throw new Error('Quantity reklasifikasi tidak valid.');
-
-  if (request.source_batch_id) {
-    const sourceBatch = await deductBatchQuantityOrThrow(
-      svc,
-      Number(request.source_batch_id),
-      Number(sourceProduct.id),
-      quantity,
-    );
-
-    let targetBatchId: number | null = null;
-    if (sourceBatch.batch_code) {
-      const targetBatch = await findOrCreateTargetBatch(
-        svc,
-        Number(targetProduct.id),
-        sourceBatch.batch_code,
-        sourceBatch.expired_date || null,
-        sourceBatch.cost_per_unit ?? null,
-      );
-      targetBatchId = Number(targetBatch.id);
-
-      const { error: targetBatchErr } = await svc
-        .from('warehouse_batches')
-        .update({ current_qty: Number(targetBatch.current_qty || 0) + quantity })
-        .eq('id', targetBatchId);
-      if (targetBatchErr) throw targetBatchErr;
-    }
-
-    await insertLedgerEntry(svc, {
-      workspace_id: request.workspace_id,
-      warehouse_product_id: Number(sourceProduct.id),
-      batch_id: Number(request.source_batch_id),
-      movement_type: 'OUT',
-      quantity: -quantity,
-      reference_type: 'reclass',
-      reference_id: refId,
-      notes: `${notesBase} | ${request.reason}`,
-      created_by: actedByUserId,
-    });
-
-    await insertLedgerEntry(svc, {
-      workspace_id: request.workspace_id,
-      warehouse_product_id: Number(targetProduct.id),
-      batch_id: targetBatchId,
-      movement_type: 'IN',
-      quantity,
-      reference_type: 'reclass',
-      reference_id: refId,
-      notes: `${notesBase} | ${request.reason}`,
-      created_by: actedByUserId,
-    });
-
-    return { referenceId: refId };
-  }
-
-  const { data: availableBatches, error: batchErr } = await svc
-    .from('warehouse_batches')
-    .select('id')
-    .eq('warehouse_product_id', Number(sourceProduct.id))
-    .eq('is_active', true)
-    .gt('current_qty', 0)
-    .limit(1);
-  if (batchErr) throw batchErr;
-
-  if ((availableBatches || []).length === 0) {
-    const currentBalance = await getCurrentBalance(svc, request.workspace_id, Number(sourceProduct.id));
-    if (quantity > currentBalance) {
-      throw new Error(`Qty melebihi saldo produk sumber (${currentBalance}).`);
-    }
-
-    await insertLedgerEntry(svc, {
-      workspace_id: request.workspace_id,
-      warehouse_product_id: Number(sourceProduct.id),
-      batch_id: null,
-      movement_type: 'OUT',
-      quantity: -quantity,
-      reference_type: 'reclass',
-      reference_id: refId,
-      notes: `${notesBase} | ${request.reason}`,
-      created_by: actedByUserId,
-    });
-
-    await insertLedgerEntry(svc, {
-      workspace_id: request.workspace_id,
-      warehouse_product_id: Number(targetProduct.id),
-      batch_id: null,
-      movement_type: 'IN',
-      quantity,
-      reference_type: 'reclass',
-      reference_id: refId,
-      notes: `${notesBase} | ${request.reason}`,
-      created_by: actedByUserId,
-    });
-
-    return { referenceId: refId };
-  }
-
-  const { data: fifoBatches, error: fifoBatchErr } = await svc
-    .from('warehouse_batches')
-    .select('id, batch_code, expired_date, cost_per_unit, current_qty')
-    .eq('warehouse_product_id', Number(sourceProduct.id))
-    .eq('is_active', true)
-    .gt('current_qty', 0)
-    .order('expired_date', { ascending: true, nullsFirst: false });
-  if (fifoBatchErr) throw fifoBatchErr;
-
-  const sourceBatches = fifoBatches || [];
-  const batchTotal = sourceBatches.reduce((sum: number, row: any) => sum + Number(row.current_qty || 0), 0);
-  if (batchTotal < quantity) {
-    throw new Error(`Qty melebihi total stok batch produk sumber (${batchTotal}).`);
-  }
-
-  let remaining = quantity;
-  for (const sourceBatch of sourceBatches) {
-    if (remaining <= 0) break;
-    const deductedQty = Math.min(Number(sourceBatch.current_qty || 0), remaining);
-    if (deductedQty <= 0) continue;
-
-    await deductBatchQuantityOrThrow(
-      svc,
-      Number(sourceBatch.id),
-      Number(sourceProduct.id),
-      deductedQty,
-    );
-
-    const targetBatch = await findOrCreateTargetBatch(
-      svc,
-      Number(targetProduct.id),
-      sourceBatch.batch_code,
-      sourceBatch.expired_date || null,
-      sourceBatch.cost_per_unit ?? null,
-    );
-    const targetBatchId = Number(targetBatch.id);
-
-    const { error: targetBatchErr } = await svc
-      .from('warehouse_batches')
-      .update({ current_qty: Number(targetBatch.current_qty || 0) + deductedQty })
-      .eq('id', targetBatchId);
-    if (targetBatchErr) throw targetBatchErr;
-
-    await insertLedgerEntry(svc, {
-      workspace_id: request.workspace_id,
-      warehouse_product_id: Number(sourceProduct.id),
-      batch_id: Number(sourceBatch.id),
-      movement_type: 'OUT',
-      quantity: -deductedQty,
-      reference_type: 'reclass',
-      reference_id: refId,
-      notes: `${notesBase} | ${request.reason}`,
-      created_by: actedByUserId,
-    });
-
-    await insertLedgerEntry(svc, {
-      workspace_id: request.workspace_id,
-      warehouse_product_id: Number(targetProduct.id),
-      batch_id: targetBatchId,
-      movement_type: 'IN',
-      quantity: deductedQty,
-      reference_type: 'reclass',
-      reference_id: refId,
-      notes: `${notesBase} | ${request.reason}`,
-      created_by: actedByUserId,
-    });
-
-    remaining -= deductedQty;
-  }
-
-  if (remaining > 0) {
-    throw new Error(`Reklasifikasi batch tidak selesai. Sisa ${remaining} unit belum terpindah.`);
-  }
-
-  return { referenceId: refId };
-}
-
 export async function getStockReclassRequests(status?: WarehouseStockReclassStatus) {
   const { workspaceId } = await requireWarehouseAccess('Reklasifikasi Stock');
   const svc = createServiceSupabase();
@@ -3488,115 +3218,6 @@ export async function createStockReclassRequest(input: WarehouseStockReclassRequ
   return data;
 }
 
-async function approveStockReclassRequestAsActor(
-  requestId: number,
-  actor: { id: string; displayName: string },
-  workspaceId?: string,
-) {
-  const svc = createServiceSupabase();
-  if (!workspaceId) throw new Error('Workspace reklasifikasi wajib ditentukan.');
-  const { request, sourceProduct, targetProduct } = await loadStockReclassRequestWithProductsOrThrow(svc, requestId, workspaceId);
-  if (request.status !== 'requested') {
-    throw new Error('Request reklasifikasi ini tidak siap di-approve.');
-  }
-
-  validateStockReclassProducts(sourceProduct, targetProduct);
-
-  const applied = await applyStockReclassRequestInternal(
-    svc,
-    request,
-    sourceProduct,
-    targetProduct,
-    actor.id,
-  );
-
-  const nowIso = new Date().toISOString();
-  const { error: updateErr } = await svc
-    .from('warehouse_stock_reclass_requests')
-    .update({
-      status: 'applied',
-      approved_by: actor.id,
-      approved_at: nowIso,
-      applied_by: actor.id,
-      applied_at: nowIso,
-      ledger_reference_id: applied.referenceId,
-      updated_at: nowIso,
-    })
-    .eq('id', requestId)
-    .eq('workspace_id', workspaceId)
-    .eq('status', 'requested');
-  if (updateErr) throw updateErr;
-
-  const time = new Date(nowIso).toLocaleString('id-ID', {
-    timeZone: 'Asia/Jakarta',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-  await notifyDirekturs(request.workspace_id,
-    `✅ <b>Reklasifikasi Stock Applied</b>\n` +
-    `Request ID: ${requestId}\n` +
-    `Dari: ${sourceProduct.name} (${sourceProduct.category})\n` +
-    `Ke: ${targetProduct.name} (${targetProduct.category})\n` +
-    `Qty: ${Number(request.quantity || 0).toLocaleString('id-ID')}\n` +
-    `Ref Ledger: ${applied.referenceId}\n` +
-    `Oleh: ${actor.displayName}\n` +
-    `Waktu: ${time}`
-  );
-
-  return { requestId, referenceId: applied.referenceId };
-}
-
-async function rejectStockReclassRequestAsActor(
-  requestId: number,
-  actor: { id: string; displayName: string },
-  rejectionReason?: string | null,
-  workspaceId?: string,
-) {
-  const svc = createServiceSupabase();
-  if (!workspaceId) throw new Error('Workspace reklasifikasi wajib ditentukan.');
-  const { request } = await loadStockReclassRequestWithProductsOrThrow(svc, requestId, workspaceId);
-  if (request.status !== 'requested') {
-    throw new Error('Request reklasifikasi ini tidak bisa ditolak.');
-  }
-
-  const nowIso = new Date().toISOString();
-  const normalizedReason = rejectionReason?.trim() || null;
-  const { error } = await svc
-    .from('warehouse_stock_reclass_requests')
-    .update({
-      status: 'rejected',
-      rejected_by: actor.id,
-      rejected_at: nowIso,
-      rejection_reason: normalizedReason,
-      updated_at: nowIso,
-    })
-    .eq('id', requestId)
-    .eq('workspace_id', workspaceId)
-    .eq('status', 'requested');
-  if (error) throw error;
-
-  const time = new Date(nowIso).toLocaleString('id-ID', {
-    timeZone: 'Asia/Jakarta',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-  await notifyDirekturs(request.workspace_id,
-    `❌ <b>Reklasifikasi Stock Rejected</b>\n` +
-    `Request ID: ${requestId}\n` +
-    `Alasan reject: ${normalizedReason || '-'}\n` +
-    `Oleh: ${actor.displayName}\n` +
-    `Waktu: ${time}`
-  );
-
-  return { requestId };
-}
-
 export async function approveStockReclassRequest(requestId: number) {
   const { workspaceId } = await requireWarehousePermission('wh:reclass_approve', 'Approve Reklasifikasi Stock');
   const userId = await getCurrentUserId();
@@ -3617,28 +3238,6 @@ export async function rejectStockReclassRequest(requestId: number, rejectionReas
     id: userId,
     displayName: rejectorName,
   }, rejectionReason, workspaceId);
-}
-
-export async function approveStockReclassRequestViaTelegram(workspaceId: string, requestId: number, telegramChatId: string) {
-  const svc = createServiceSupabase();
-  const actor = await resolveTelegramWarehouseActorOrThrow(svc, workspaceId, telegramChatId, 'wh:reclass_approve');
-  const result = await approveStockReclassRequestAsActor(requestId, actor, workspaceId);
-  return {
-    ...result,
-    actorName: actor.displayName,
-  };
-}
-
-export async function rejectStockReclassRequestViaTelegram(workspaceId: string, requestId: number, telegramChatId: string) {
-  const svc = createServiceSupabase();
-  const actor = await resolveTelegramWarehouseActorOrThrow(svc, workspaceId, telegramChatId, 'wh:reclass_approve');
-  const reason = `Rejected via Telegram oleh ${actor.displayName}`;
-  const result = await rejectStockReclassRequestAsActor(requestId, actor, reason, workspaceId);
-  return {
-    ...result,
-    actorName: actor.displayName,
-    rejectionReason: reason,
-  };
 }
 
 export async function getWarehouseRTSReturnTargets(sourceProductId: number) {
