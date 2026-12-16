@@ -176,6 +176,7 @@ export function warehouseHarness(seed: Record<string, Row[]> = {}) {
     } },
   };
   const allowed = new Set([
+    'warehouse-deduction-actions', 'warehouse-rts-verification-actions',
     'warehouse-order-state-internal', 'warehouse-order-sync-internal', 'warehouse-rts-dispatch-internal',
     'warehouse-reconciliation-internal', 'warehouse-backfill-internal',
     'warehouse-order-targets-internal', 'warehouse-catalog-identifiers', 'warehouse-catalog-internal',

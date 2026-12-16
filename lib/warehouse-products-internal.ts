@@ -3,7 +3,7 @@ import type { createServiceSupabase } from './supabase-server';
 
 const warehouseProductColumns = 'id, name, sku, category, unit, price_list, reorder_threshold, entity, warehouse, scalev_product_names, is_active, hpp, vendor, vendor_id, brand_id';
 
-interface WarehouseProduct {
+export interface WarehouseProduct {
   id: number;
   name: string;
   sku: string | null;

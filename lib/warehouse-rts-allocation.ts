@@ -1,6 +1,6 @@
 import { automaticRtsBatchChoice, automaticRtsBatchId, rtsBatchWarnings, type RtsBatch, type RtsBatchChoice } from './warehouse-rts-batches';
 import type { getWarehouseRtsQueue } from './warehouse-rts-queue-actions';
-import type { completeWarehouseRTSVerification } from './warehouse-ledger-actions';
+import type { completeWarehouseRTSVerification } from './warehouse-rts-verification-actions';
 import type { WarehouseRtsReturnMode } from './warehouse-rts-notes';
 
 export type RtsRow = Awaited<ReturnType<typeof getWarehouseRtsQueue>>['rows'][number];

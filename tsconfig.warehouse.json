@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": [
+    "app/dashboard/warehouse/**/*",
+    "app/api/warehouse-deduction-repair/route.ts",
+    "components/warehouse/**/*",
+    "lib/warehouse*.ts",
+    "tests/warehouse*.test.ts",
+    "tests/warehouse*.test.tsx",
+    "tests/workspace-warehouse-reconcile.test.ts",
+    "tests/warehouse-integrity/**/*.ts"
+  ]
+}

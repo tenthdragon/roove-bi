@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireDashboardPermissionAccess, requireDashboardTabAccess } from '@/lib/dashboard-access';
 import { limitByIp, rejectMissingDashboardSession, rejectUntrustedOrigin } from '@/lib/request-hardening';
-import { backfillWarehouseDeductions } from '@/lib/warehouse-ledger-actions';
+import { backfillWarehouseDeductions } from '@/lib/warehouse-deduction-actions';
 
 export const maxDuration = 300;
 

@@ -556,3 +556,74 @@ for (const [handler, status] of [
     assert.equal(h.db.scalev_orders[1].status, 'shipped');
   });
 }
+
+test('RTS targets keep matching active WIP in the source workspace, entity and warehouse, ranked by relevance', async () => {
+  const h = warehouseHarness({ warehouse_products: [
+    product(1, { name: 'Coffee 10', category: 'fg' }),
+    product(2, { name: 'Coffee', category: 'wip' }),
+    product(3, { name: 'Coffee 10', category: 'wip_material' }),
+    product(4, { name: 'Coffee 10', category: 'wip', entity: 'JHN' }),
+    product(5, { name: 'Coffee 10', category: 'wip', warehouse: 'Other' }),
+    product(6, { name: 'Coffee 10', category: 'wip', owner_workspace_id: B }),
+    product(7, { name: 'Coffee 10', category: 'wip', is_active: false }),
+  ] });
+  const targets = await h.actions.getWarehouseRTSReturnTargets(1);
+  assert.deepEqual(targets.map(row => [row.id, row.related_score, row.is_source_product]), [
+    [3, 146, false], [2, 108, false],
+  ]);
+  await assert.rejects(h.actions.getWarehouseRTSReturnTargets(6), /Produk sumber RTS tidak ditemukan/);
+  assert.deepEqual(writes(h), []);
+});
+
+test('RTS targets and attribution profiles reject dashboard access before any query', async () => {
+  const h = warehouseHarness();
+  h.control.denyTab = true;
+  await assert.rejects(h.actions.getWarehouseRTSReturnTargets(1), /Forbidden/);
+  await assert.rejects(h.actions.getScalevAttributionProfiles(), /Forbidden/);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.rpcCalls, []);
+});
+
+test('legacy imports expose only the original dashboard actions, directly from their owners', () => {
+  const h = warehouseHarness();
+  const expected = {
+    'warehouse-stock-read-actions': [
+      'getWarehouseGoLiveState', 'getStockBalance', 'getWipEventHistory', 'getStockByBatch',
+      'getLedgerHistory', 'getLedgerQuantitySum', 'getDailyMovementSummary', 'getBatches',
+    ],
+    'warehouse-stock-movement-actions': [
+      'recordStockIn', 'recordStockOut', 'recordStockRTS', 'recordStockAdjust',
+      'recordTransfer', 'recordConversion', 'recordDispose', 'createBatch',
+    ],
+    'warehouse-stock-opname-actions': [
+      'getActiveSOSession', 'getSOSessionItems', 'createStockOpnameSession', 'saveStockOpnameCounts',
+      'submitSOForReview', 'revertSOToCounting', 'approveStockOpname', 'cancelSOSession',
+    ],
+    'warehouse-reclass-actions': [
+      'getStockReclassRequests', 'getWarehouseProductOperationalProfiles', 'createStockReclassRequest',
+      'approveStockReclassRequest', 'rejectStockReclassRequest',
+    ],
+    'warehouse-deduction-actions': [
+      'getScalevAttributionProfiles', 'repairPreGoLiveWrongAttributionOrder', 'backfillWarehouseDeductions',
+      'getUndeductedOrders', 'backfillSingleOrder', 'getDeductionLog',
+    ],
+    'warehouse-rts-verification-actions': ['getWarehouseRTSReturnTargets', 'completeWarehouseRTSVerification'],
+    'warehouse-product-actions': ['getProductsFull', 'getProducts', 'createProduct', 'updateProduct', 'deactivateProduct'],
+    'warehouse-vendor-actions': ['getVendors', 'createVendor', 'updateVendor', 'deleteVendor'],
+    'warehouse-scalev-mapping-actions': [
+      'getScalevMappings', 'getScalevFrequencies', 'getScalevPriceTiers', 'updateScalevMapping', 'syncScalevProductNames',
+    ],
+    'warehouse-business-mapping-actions': [
+      'getWarehouseBusinessMappings', 'updateWarehouseBusinessMapping', 'createWarehouseBusinessMapping',
+      'removeWarehouseBusinessMapping',
+    ],
+  } satisfies Record<string, (keyof typeof h.actions)[]>;
+  assert.deepEqual(Object.keys(h.actions).sort(), Object.values(expected).flat().sort());
+  for (const [owner, names] of Object.entries(expected)) {
+    const direct = h.load(owner);
+    for (const name of names) {
+      assert.equal(typeof h.actions[name], 'function', name);
+      assert.equal(h.actions[name], direct[name], name);
+    }
+  }
+});
