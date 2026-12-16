@@ -11,7 +11,7 @@ const program = transpileModule(source.slice(0, source.lastIndexOf('main().catch
   compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
 }).outputText;
 
-function fixture(detailOrderId?: string) {
+function fixture(overrides: Record<string, unknown> = {}) {
   const order = { id: 42, order_id: '260502-X', status: 'shipped', shipped_time: '2026-05-02T02:00:00Z',
     store: { name: 'Sample' }, orderlines: [{ product_name: 'Alpha', quantity: 1 }] };
   const business = { id: 1, business_code: 'RLB', workspace_id: W, is_active: true, api_key: 'local' };
@@ -33,7 +33,7 @@ function fixture(detailOrderId?: string) {
     '../../lib/workspace-scope': { requireExplicitWorkspaceId },
     '../../lib/scalev-api': {
       guessStoreType: () => 'manual', deriveChannelFromStoreType: () => 'CS Manual',
-      fetchOrderDetail: async () => ({ ...order, order_id: detailOrderId ?? order.order_id }),
+      fetchOrderDetail: async () => ({ ...order, ...overrides }),
     },
     '../../lib/warehouse-domain-helpers': {
       fetchWarehouseBusinessDirectoryRows: lookup, fetchWarehouseOriginRegistryRows: lookup,
@@ -104,7 +104,7 @@ test('manual CS rejects unknown workspaces, mismatched details and non-unique bu
   const missing = fixture();
   await assert.rejects(missing.run('--workspace=missing', '--apply'), /Workspace/);
   assert.deepEqual(missing.calls.map(c => c.table), ['workspaces']);
-  const wrong = fixture('OTHER');
+  const wrong = fixture({ order_id: 'OTHER' });
   await assert.rejects(wrong.run('--workspace=sample', '--apply'), /detail ScaleV/);
   const duplicate = fixture();
   duplicate.db.scalev_webhook_businesses.push({ ...duplicate.db.scalev_webhook_businesses[0], id: 3 });
@@ -121,4 +121,30 @@ test('manual CS line conflicts stop before reconciliation without overwriting an
   await assert.rejects(h.run('--workspace=sample', '--apply'), { message: 'conflict' });
   assert.deepEqual(h.reconciled, []);
   assert.deepEqual(h.db.scalev_order_lines, []);
+});
+
+test('manual CS stops on stale identities, cancelled orders and out-of-period details in both repair modes', async () => {
+  for (const overrides of [{ id: 43 }, { order_id: 'OTHER' }, { status: 'cancelled' }, { shipped_time: '2026-06-02' }]) {
+    for (const mode of ['--repair-empty-lines', '--repair-db-empty-lines']) {
+      const h = fixture(overrides);
+      h.db.scalev_orders.push({ ...h.db.scalev_orders[0], workspace_id: W, scalev_id: '42',
+        id: 9, raw_data: { ...h.order, ...overrides } });
+      await assert.rejects(h.run('--workspace=sample', '--apply', mode), /detail ScaleV/);
+      assert.ok(h.calls.every(c => c.operation === 'read'));
+      assert.deepEqual(h.reconciled, []);
+    }
+  }
+});
+
+test('manual CS preserves corrected headers on line conflicts and refuses empty API detail', async () => {
+  const h = fixture();
+  h.db.scalev_orders.push({ ...h.db.scalev_orders[0], workspace_id: W, id: 9, gross_revenue: 87, handler: 'Manual' });
+  const before = structuredClone(h.db.scalev_orders);
+  h.control.fail = (table, operation) => table === 'scalev_order_lines' && operation === 'insert' ? 'conflict' : null;
+  await assert.rejects(h.run('--workspace=sample', '--apply', '--repair-empty-lines'), { message: 'conflict' });
+  assert.deepEqual(h.db.scalev_orders, before);
+  assert.deepEqual(h.reconciled, []);
+  const empty = fixture({ orderlines: [] });
+  await assert.rejects(empty.run('--workspace=sample', '--apply'), /detail ScaleV/);
+  assert.ok(empty.calls.every(c => c.operation === 'read'));
 });

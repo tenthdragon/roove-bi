@@ -478,12 +478,15 @@ test('bulk sync honors an empty backlog, deduplicates references and rejects for
   const run = () => h.actions.backfillWarehouseDeductions('2026-05-02');
   h.control.rpcData.warehouse_daily_undeducted_orders = [];
   assert.equal((await run()).checked, 0);
-  h.control.rpcData.warehouse_daily_undeducted_orders = ['ORDER-20', 'ORDER-20', 'FOREIGN'].map(order_id => ({ order_id, total_count: 3 }));
+  h.control.rpcData.warehouse_daily_undeducted_orders = ['ORDER-20', 'ORDER-20'].map(order_id => ({ order_id, total_count: 2 }));
   h.control.rpcData[transaction] = { deducted: 1, reversed: 0 };
   assert.deepEqual(await run(), { checked: 1, deducted: 1, reversed: 0, skipped: 0 });
   assert.deepEqual(h.rpcCalls.map(c => c.name), ['warehouse_daily_undeducted_orders', 'warehouse_daily_undeducted_orders', transaction]);
   assert.equal(h.rpcCalls[2].args.p_workspace_id, W);
   assert.equal(h.rpcCalls[2].args.p_order_id, 'ORDER-20');
+  h.control.rpcData.warehouse_daily_undeducted_orders = ['ORDER-20', 'FOREIGN'].map(order_id => ({ order_id, total_count: 2 }));
+  await assert.rejects(run(), /tidak lengkap/);
+  assert.equal(h.rpcCalls.filter(c => c.name === transaction).length, 1);
 });
 
 test('worker reconciliation and legacy FIFO helpers are not public dashboard actions', () => {
@@ -700,4 +703,16 @@ test('daily legacy backfill refuses truncated lookup results before reconciling'
   await assert.rejects(h.actions.backfillWarehouseDeductions('2026-05-02'), /tidak lengkap/);
   assert.deepEqual(h.rpcCalls.map(c => c.name), ['warehouse_daily_undeducted_orders']);
   assert.deepEqual(writes(h), []);
+});
+
+test('daily legacy backfill rejects short, blank or changing queue pages before any posting', async () => {
+  for (const rows of [[{ order_id: 'ORDER-20', total_count: 2 }], [{ order_id: ' ', total_count: 1 }],
+    Array.from({ length: 500 }, (_, i) => ({ order_id: String(i), total_count: 501 }))]) {
+    const h = warehouseHarness(reconciliation());
+    h.db.workspaces[0].settings.warehouse_reconcile_mode = 'legacy_attribution';
+    h.control.rpcData.warehouse_daily_undeducted_orders = rows;
+    await assert.rejects(h.actions.backfillWarehouseDeductions('2026-05-02'), /Antrean berubah/);
+    assert.ok(h.rpcCalls.every(c => c.name === 'warehouse_daily_undeducted_orders'));
+    assert.deepEqual(writes(h), []);
+  }
 });

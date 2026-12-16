@@ -121,6 +121,25 @@ function getOrderDate(order: any) {
   return jakartaDate(order?.shipped_time || order?.completed_time || order?.paid_time || order?.confirmed_time);
 }
 
+function validateDetail(detail: any, orderId: string, scalevId: string, config: ReturnType<typeof parseArgs>) {
+  const day = getOrderDate(detail);
+  if (cleanText(detail?.order_id) !== orderId || !cleanText(detail?.id) ||
+      (scalevId && cleanText(detail.id) !== scalevId) ||
+      !['shipped', 'completed'].includes(cleanText(detail.status)) ||
+      !day || day < config.from || day > config.to) {
+    throw new Error('Identitas, status atau tanggal detail ScaleV tidak sesuai. Pemrosesan dibatalkan.');
+  }
+}
+
+async function assertStillEmpty(supabase: any, workspaceId: string, id: number) {
+  const { count, error } = await supabase.from('scalev_order_lines')
+    .select('scalev_order_id', { count: 'exact', head: true })
+    .eq('workspace_id', workspaceId)
+    .eq('scalev_order_id', id);
+  if (error) throw error;
+  if (count !== 0) throw new Error('Rincian pesanan berubah. Periksa ulang sebelum melanjutkan.');
+}
+
 function getOrderLines(order: any) {
   const lines = order?.orderlines || order?.order_line || order?.items || [];
   return Array.isArray(lines) ? lines : [];
@@ -434,13 +453,13 @@ function chunkArray<T>(values: T[], size: number) {
 }
 
 async function fetchExistingOrders(supabase: any, workspaceId: string, businessCode: string, orderIds: string[]) {
-  const existing = new Map<string, { id: number; order_id: string }>();
+  const existing = new Map<string, { id: number; scalevId: string; status: string }>();
   for (const chunk of chunkArray(Array.from(new Set(orderIds)).filter(Boolean), 500)) {
     const { data, error } = await withRetries(
       `existing:${businessCode}:${chunk[0]}`,
       async () => await supabase
         .from('scalev_orders')
-        .select('id, order_id')
+        .select('id, order_id, scalev_id, status')
         .eq('workspace_id', workspaceId)
         .eq('business_code', businessCode)
         .in('order_id', chunk),
@@ -450,7 +469,8 @@ async function fetchExistingOrders(supabase: any, workspaceId: string, businessC
       if (existing.has(cleanText(row.order_id))) throw new Error('Nomor pesanan ganda dalam bisnis yang sama.');
       existing.set(cleanText(row.order_id), {
         id: Number(row.id),
-        order_id: cleanText(row.order_id),
+        scalevId: cleanText(row.scalev_id),
+        status: cleanText(row.status),
       });
     }
   }
@@ -500,7 +520,7 @@ async function repairDbEmptyLines(args: {
   for (let offset = 0;; offset += 1000) {
     const { data, error } = await args.supabase
       .from('scalev_orders')
-      .select('id, order_id, business_code, store_name, status, gross_revenue, raw_data')
+      .select('id, order_id, business_code, store_name, status, gross_revenue, scalev_id, raw_data')
       .eq('workspace_id', args.workspaceId)
       .gte('order_id', fromPrefix)
       .lte('order_id', toPrefix)
@@ -541,6 +561,11 @@ async function repairDbEmptyLines(args: {
     const business = businessesByCode.get(cleanText(order.business_code));
     if (!business) continue;
 
+    if (!getOrderLines(order.raw_data).length) {
+      summary.skippedNoRawLines++;
+      continue;
+    }
+    validateDetail(order.raw_data, orderId, cleanText(order.scalev_id), args.config);
     const rawData = {
       ...(order.raw_data || {}),
       order_id: orderId,
@@ -568,12 +593,6 @@ async function repairDbEmptyLines(args: {
       summary[bucket][key].gross += gross;
     }
 
-    const rawLines = getOrderLines(rawData);
-    if (rawLines.length === 0) {
-      summary.skippedNoRawLines++;
-      continue;
-    }
-
     const lines = await buildOrderLines({
       supabase: args.supabase,
       workspaceId: args.workspaceId,
@@ -588,6 +607,7 @@ async function repairDbEmptyLines(args: {
 
     // Only fill missing lines. A conflict must not reassign or overwrite another row.
     if (args.config.apply && lines.length > 0) {
+      await assertStillEmpty(args.supabase, args.workspaceId, Number(order.id));
       const { error: lineError } = await args.supabase
         .from('scalev_order_lines')
         .insert(lines);
@@ -737,8 +757,11 @@ async function main() {
         `scalev-detail:${business.business_code}:${detailId}`,
         () => fetchOrderDetail(business.api_key, 'https://api.scalev.id/v2', detailId),
       );
-      if (cleanText(detail?.order_id) !== orderId) {
-        throw new Error('Nomor pesanan pada detail ScaleV berbeda dari daftar. Pemrosesan dibatalkan.');
+      validateDetail(detail, orderId, cleanText(candidate?.id), config);
+      if (deriveChannel(detail, business.id, storeMaps) !== channel || !getOrderLines(detail).length ||
+          (existing && (!['shipped', 'completed'].includes(existing.status) ||
+            (existing.scalevId && existing.scalevId !== cleanText(detail.id))))) {
+        throw new Error('Kanal, rincian atau data tersimpan tidak sesuai dengan detail ScaleV.');
       }
       const gross = num(detail?.gross_revenue);
       const storeName = getStoreName(detail);
@@ -754,84 +777,69 @@ async function main() {
 
       if (!config.apply) continue;
 
-      const dest = detail?.destination_address || detail?.address || {};
-      const sourceClassFields = deriveSourceClassFields(detail, business.id, storeMaps);
-      const parsedHeaderFinancials = parseScalevHeaderFinancialFields(detail);
-      const warehouseContext = resolveWarehouseOrderContextFromLookups({
-        data: detail,
-        businessCode: business.business_code,
-        businessDirectoryRows,
-        originRegistryRows,
-      });
-      const trackingNumber = extractMarketplaceTrackingFromWebhookData(detail);
+      // Repair fills missing lines only. Preserve manual corrections to the existing header.
+      let dbOrderId = existing?.id;
+      if (!existing) {
+        const dest = detail?.destination_address || detail?.address || {};
+        const sourceClassFields = deriveSourceClassFields(detail, business.id, storeMaps);
+        const parsedHeaderFinancials = parseScalevHeaderFinancialFields(detail);
+        const warehouseContext = resolveWarehouseOrderContextFromLookups({
+          data: detail,
+          businessCode: business.business_code,
+          businessDirectoryRows,
+          originRegistryRows,
+        });
+        const trackingNumber = extractMarketplaceTrackingFromWebhookData(detail);
 
-      const orderRow = {
-        workspace_id: workspaceId,
-        scalev_id: cleanText(detail?.id) || null,
-        order_id: orderId,
-        external_id: cleanText(detail?.external_id) || null,
-        marketplace_tracking_number: trackingNumber,
-        customer_name: cleanText(dest?.name || detail?.customer_name) || null,
-        customer_phone: cleanText(dest?.phone || detail?.customer_phone) || null,
-        customer_email: cleanText(dest?.email || detail?.customer_email) || null,
-        province: cleanText(dest?.province) || null,
-        city: cleanText(dest?.city) || null,
-        subdistrict: cleanText(dest?.subdistrict) || null,
-        status: cleanText(detail?.status) || 'unknown',
-        platform: cleanText(detail?.platform) || null,
-        store_name: storeName || null,
-        utm_source: cleanText(detail?.utm_source) || null,
-        financial_entity: getFinancialEntity(detail),
-        payment_method: cleanText(detail?.payment_method) || null,
-        is_purchase_fb: detail?.is_purchase_fb === true || detail?.is_purchase_fb === 'true' || !!cleanText(detail?.message_variables?.advertiser),
-        is_purchase_tiktok: detail?.is_purchase_tiktok === true || detail?.is_purchase_tiktok === 'true',
-        is_purchase_kwai: detail?.is_purchase_kwai === true || detail?.is_purchase_kwai === 'true',
-        gross_revenue: num(detail?.gross_revenue),
-        net_revenue: num(detail?.net_revenue),
-        shipping_cost: num(detail?.shipping_cost),
-        shipping_discount: parsedHeaderFinancials.shippingDiscountPresent ? parsedHeaderFinancials.shippingDiscount : null,
-        discount_code_discount: parsedHeaderFinancials.discountCodeDiscountPresent ? parsedHeaderFinancials.discountCodeDiscount : null,
-        unique_code_discount: num(detail?.unique_code_discount),
-        total_quantity: num(detail?.total_quantity),
-        handler: null,
-        draft_time: ts(detail?.draft_time),
-        pending_time: ts(detail?.pending_time),
-        confirmed_time: ts(detail?.confirmed_time),
-        paid_time: ts(detail?.paid_time),
-        shipped_time: ts(detail?.shipped_time),
-        completed_time: ts(detail?.completed_time),
-        canceled_time: ts(detail?.canceled_time),
-        source: 'webhook',
-        business_code: business.business_code,
-        business_name_raw: warehouseContext.businessNameRaw,
-        origin_business_name_raw: warehouseContext.originBusinessNameRaw,
-        origin_raw: warehouseContext.originRaw,
-        seller_business_code: warehouseContext.sellerBusinessCode,
-        origin_operator_business_code: warehouseContext.originOperatorBusinessCode,
-        origin_registry_id: warehouseContext.originRegistryId,
-        ...sourceClassFields,
-        raw_data: detail,
-        synced_at: new Date().toISOString(),
-      };
+        const orderRow = {
+          workspace_id: workspaceId,
+          scalev_id: cleanText(detail?.id) || null,
+          order_id: orderId,
+          external_id: cleanText(detail?.external_id) || null,
+          marketplace_tracking_number: trackingNumber,
+          customer_name: cleanText(dest?.name || detail?.customer_name) || null,
+          customer_phone: cleanText(dest?.phone || detail?.customer_phone) || null,
+          customer_email: cleanText(dest?.email || detail?.customer_email) || null,
+          province: cleanText(dest?.province) || null,
+          city: cleanText(dest?.city) || null,
+          subdistrict: cleanText(dest?.subdistrict) || null,
+          status: cleanText(detail?.status) || 'unknown',
+          platform: cleanText(detail?.platform) || null,
+          store_name: storeName || null,
+          utm_source: cleanText(detail?.utm_source) || null,
+          financial_entity: getFinancialEntity(detail),
+          payment_method: cleanText(detail?.payment_method) || null,
+          is_purchase_fb: detail?.is_purchase_fb === true || detail?.is_purchase_fb === 'true' || !!cleanText(detail?.message_variables?.advertiser),
+          is_purchase_tiktok: detail?.is_purchase_tiktok === true || detail?.is_purchase_tiktok === 'true',
+          is_purchase_kwai: detail?.is_purchase_kwai === true || detail?.is_purchase_kwai === 'true',
+          gross_revenue: num(detail?.gross_revenue),
+          net_revenue: num(detail?.net_revenue),
+          shipping_cost: num(detail?.shipping_cost),
+          shipping_discount: parsedHeaderFinancials.shippingDiscountPresent ? parsedHeaderFinancials.shippingDiscount : null,
+          discount_code_discount: parsedHeaderFinancials.discountCodeDiscountPresent ? parsedHeaderFinancials.discountCodeDiscount : null,
+          unique_code_discount: num(detail?.unique_code_discount),
+          total_quantity: num(detail?.total_quantity),
+          handler: null,
+          draft_time: ts(detail?.draft_time),
+          pending_time: ts(detail?.pending_time),
+          confirmed_time: ts(detail?.confirmed_time),
+          paid_time: ts(detail?.paid_time),
+          shipped_time: ts(detail?.shipped_time),
+          completed_time: ts(detail?.completed_time),
+          canceled_time: ts(detail?.canceled_time),
+          source: 'webhook',
+          business_code: business.business_code,
+          business_name_raw: warehouseContext.businessNameRaw,
+          origin_business_name_raw: warehouseContext.originBusinessNameRaw,
+          origin_raw: warehouseContext.originRaw,
+          seller_business_code: warehouseContext.sellerBusinessCode,
+          origin_operator_business_code: warehouseContext.originOperatorBusinessCode,
+          origin_registry_id: warehouseContext.originRegistryId,
+          ...sourceClassFields,
+          raw_data: detail,
+          synced_at: new Date().toISOString(),
+        };
 
-      const inserted = existing
-        ? existing
-        : null;
-
-      let dbOrderId = inserted?.id || 0;
-      if (existing) {
-        const { error: updateError } = await supabase
-          .from('scalev_orders')
-          .update(orderRow)
-          .eq('workspace_id', workspaceId)
-          .eq('business_code', business.business_code)
-          .eq('order_id', orderId)
-          .eq('id', existing.id)
-          .select('id')
-          .single();
-        if (updateError) throw updateError;
-        dbOrderId = existing.id;
-      } else {
         const { data: insertedRow, error: insertError } = await supabase
           .from('scalev_orders')
           .insert(orderRow)
@@ -842,6 +850,7 @@ async function main() {
         summary.inserted++;
       }
 
+      if (!dbOrderId) throw new Error('ID pesanan tidak tersedia.');
       const lines = await buildOrderLines({
         supabase,
         workspaceId,
@@ -855,6 +864,7 @@ async function main() {
       });
 
       if (lines.length > 0) {
+        if (existing) await assertStillEmpty(supabase, workspaceId, existing.id);
         const { error: lineError } = await supabase
           .from('scalev_order_lines')
           .insert(lines);

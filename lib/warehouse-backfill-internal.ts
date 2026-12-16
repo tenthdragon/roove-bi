@@ -10,17 +10,26 @@ type Service = ReturnType<typeof createServiceSupabase>;
 async function backlogIds(svc: Service, workspaceId: string, date: string) {
   const ids = new Set<string>();
   let offset = 0;
+  let expected: number | undefined;
   while (true) {
     const page = await readDailyQueuePage(svc, workspaceId, date, 500, offset);
     if (!page) {
       if (offset) throw new Error('Antrean berubah saat dibaca. Muat ulang sebelum sinkronisasi.');
       return null;
     }
+    expected ??= page.totalCount;
+    if (!Number.isSafeInteger(expected) || page.totalCount !== expected ||
+        page.rows.length !== Math.min(500, expected - offset)) {
+      throw new Error('Antrean berubah atau tidak lengkap. Muat ulang sebelum sinkronisasi.');
+    }
+    const current = new Set<string>();
     for (const row of page.rows) {
       const id = String(row.order_id || '').trim();
-      if (id) ids.add(id);
+      if (!id || ids.has(id)) throw new Error('Antrean berubah saat dibaca. Muat ulang sebelum sinkronisasi.');
+      current.add(id);
     }
-    if (!page.rows.length || !page.hasMore) return Array.from(ids);
+    for (const id of current) ids.add(id);
+    if (!page.hasMore) return Array.from(ids);
     offset += page.rows.length;
   }
 }
@@ -65,6 +74,9 @@ export async function loadBackfillOrders(
       seen.add(order.order_id);
       orders.push(order);
     }
+  }
+  if (ids.some(id => !seen.has(id))) {
+    throw new Error('Hasil pencarian pesanan tidak lengkap. Sinkronisasi dibatalkan.');
   }
   return orders;
 }
