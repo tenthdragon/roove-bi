@@ -316,5 +316,12 @@ test('Daily fallback scopes shipped orders by Jakarta day and nets reversals per
   assert.deepEqual(orders.map(row => row.id), [1, 2]);
   const net = await reads.fetchOutstandingLedgerByOrderProduct(client, orders, W);
   assert.deepEqual(net, new Map([['ORDER-1', new Map([[1, 5]])], ['ORDER-2', new Map([[1, 6]])]]));
+  h.db.warehouse_stock_ledger.push(
+    entry(8, -2, { scalev_order_id: null, reference_id: 'ORDER-1' }),
+    entry(9, -4, { scalev_order_id: 77, reference_id: 'ORDER-1' }),
+    entry(10, -5, { scalev_order_id: null, reference_id: 'ORDER-1', workspace_id: B }),
+  );
+  const mixed = await reads.fetchOutstandingLedgerByOrderProduct(client, orders, W);
+  assert.equal(mixed.get('ORDER-1')?.get(1), 7);
   assert.ok(h.calls.every(c => c.operation === 'read'));
 });

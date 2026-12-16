@@ -10,7 +10,7 @@ import {
   extractMarketplaceTrackingFromWebhookData,
 } from '@/lib/marketplace-tracking';
 import { resolveWarehouseOrderContext } from '@/lib/warehouse-order-context';
-import { reconcileScalevOrderWarehouse } from '@/lib/warehouse-ledger-actions';
+import { reconcileScalevOrderWarehouse } from '@/lib/warehouse-order-sync-internal';
 import {
   extractScalevLineItemNameRaw,
   extractScalevLineItemOwnerRaw,
@@ -593,10 +593,11 @@ function getWarehouseReconcileWebhookTimeoutMs() {
 }
 
 async function reconcileScalevOrderWarehouseBestEffort(
-  orderId: string,
-  scalevOrderDbId?: number | null,
-  requestedWorkspaceId?: string,
+  savedOrder: { id: number; order_id: string },
+  requestedWorkspaceId: string,
 ) {
+  // The external ID may resolve a different display number than the event.
+  const { id: scalevOrderDbId, order_id: orderId } = savedOrder;
   const workspaceId = requireExplicitWorkspaceId(
     requestedWorkspaceId,
     'ScaleV webhook warehouse reconciliation',
@@ -1472,8 +1473,7 @@ async function handleOrderCreated(
 
   const warehouseResult = inserted
     ? await reconcileScalevOrderWarehouseBestEffort(
-        orderId,
-        inserted.id,
+        inserted,
         workspaceId,
       )
     : null;
@@ -1598,20 +1598,20 @@ async function handleStatusChanged(
     if (parsedHeaderFinancials.shippingDiscountPresent) updateData.shipping_discount = parsedHeaderFinancials.shippingDiscount;
     if (parsedHeaderFinancials.discountCodeDiscountPresent) updateData.discount_code_discount = parsedHeaderFinancials.discountCodeDiscount;
 
-    const { error: updateErr } = await svc
+    const { data: savedOrder, error: updateErr } = await svc
       .from('scalev_orders')
       .update(updateData)
       .eq('id', existing.id)
-      .eq('workspace_id', workspaceId);
+      .eq('workspace_id', workspaceId)
+      .select('id, order_id').single();
 
-    if (updateErr) {
-      console.error(`[scalev-webhook][${businessCode}] status_changed marketplace update error for ${orderId}:`, updateErr.message);
+    if (updateErr || !savedOrder) {
+      console.error(`[scalev-webhook][${businessCode}] status_changed marketplace update error for ${orderId}:`, updateErr?.message);
       return NextResponse.json({ error: 'DB update failed' }, { status: 500 });
     }
 
     const warehouseResult = await reconcileScalevOrderWarehouseBestEffort(
-      orderId,
-      existing.id,
+      savedOrder,
       workspaceId,
     );
 
@@ -1666,8 +1666,7 @@ async function handleStatusChanged(
       syncType: 'webhook_status_unchanged_lines',
     });
     const warehouseResult = await reconcileScalevOrderWarehouseBestEffort(
-      orderId,
-      existing.id,
+      existing,
       workspaceId,
     );
     return NextResponse.json({
@@ -1716,14 +1715,15 @@ async function handleStatusChanged(
   if (parsedHeaderFinancials.discountCodeDiscountPresent) updateData.discount_code_discount = parsedHeaderFinancials.discountCodeDiscount;
 
   // Update order
-  const { error: updateErr } = await svc
+  const { data: savedOrder, error: updateErr } = await svc
     .from('scalev_orders')
     .update(updateData)
     .eq('id', existing.id)
-    .eq('workspace_id', workspaceId);
+    .eq('workspace_id', workspaceId)
+    .select('id, order_id').single();
 
-  if (updateErr) {
-    console.error(`[scalev-webhook][${businessCode}] status_changed update error for ${orderId}:`, updateErr.message);
+  if (updateErr || !savedOrder) {
+    console.error(`[scalev-webhook][${businessCode}] status_changed update error for ${orderId}:`, updateErr?.message);
     return NextResponse.json({ error: 'DB update failed' }, { status: 500 });
   }
 
@@ -1883,8 +1883,7 @@ async function handleStatusChanged(
   }
 
   const warehouseResult = await reconcileScalevOrderWarehouseBestEffort(
-    orderId,
-    existing.id,
+    savedOrder,
     workspaceId,
   );
 
@@ -2048,20 +2047,20 @@ async function handleOrderUpdated(
       preserveMarketplaceAuthoritativeTimeline: true,
     });
 
-    const { error: updateErr } = await svc
+    const { data: savedOrder, error: updateErr } = await svc
       .from('scalev_orders')
       .update(updateData)
       .eq('id', existing.id)
-      .eq('workspace_id', workspaceId);
+      .eq('workspace_id', workspaceId)
+      .select('id, order_id').single();
 
-    if (updateErr) {
-      console.error(`[scalev-webhook][${businessCode}] order.updated marketplace update error for ${orderId}:`, updateErr.message);
+    if (updateErr || !savedOrder) {
+      console.error(`[scalev-webhook][${businessCode}] order.updated marketplace update error for ${orderId}:`, updateErr?.message);
       return NextResponse.json({ error: 'DB update failed' }, { status: 500 });
     }
 
     const warehouseResult = await reconcileScalevOrderWarehouseBestEffort(
-      orderId,
-      existing.id,
+      savedOrder,
       workspaceId,
     );
 
@@ -2143,14 +2142,15 @@ async function handleOrderUpdated(
   // Timestamps
   applyWebhookTimestampsToUpdate(updateData, data);
 
-  const { error: updateErr } = await svc
+  const { data: savedOrder, error: updateErr } = await svc
     .from('scalev_orders')
     .update(updateData)
     .eq('id', existing.id)
-    .eq('workspace_id', workspaceId);
+    .eq('workspace_id', workspaceId)
+    .select('id, order_id').single();
 
-  if (updateErr) {
-    console.error(`[scalev-webhook][${businessCode}] order.updated update error for ${orderId}:`, updateErr.message);
+  if (updateErr || !savedOrder) {
+    console.error(`[scalev-webhook][${businessCode}] order.updated update error for ${orderId}:`, updateErr?.message);
     return NextResponse.json({ error: 'DB update failed' }, { status: 500 });
   }
 
@@ -2220,8 +2220,7 @@ async function handleOrderUpdated(
   }
 
   const warehouseResult = await reconcileScalevOrderWarehouseBestEffort(
-    orderId,
-    existing.id,
+    savedOrder,
     workspaceId,
   );
 
@@ -2337,19 +2336,19 @@ async function handleOrderDeleted(
   updateData.canceled_time = new Date().toISOString();
 
   // Soft-delete: mark status as 'deleted' and record the timestamp
-  const { error: updateErr } = await svc
+  const { data: savedOrder, error: updateErr } = await svc
     .from('scalev_orders')
     .update(updateData)
     .eq('id', existing.id)
-    .eq('workspace_id', workspaceId);
+    .eq('workspace_id', workspaceId)
+    .select('id, order_id').single();
 
-  if (updateErr) {
-    console.error(`[scalev-webhook][${businessCode}] order.deleted update error for ${orderId}:`, updateErr.message);
+  if (updateErr || !savedOrder) {
+    console.error(`[scalev-webhook][${businessCode}] order.deleted update error for ${orderId}:`, updateErr?.message);
     return NextResponse.json({ error: 'DB update failed' }, { status: 500 });
   }
   const warehouseResult = await reconcileScalevOrderWarehouseBestEffort(
-    orderId,
-    existing.id,
+    savedOrder,
     workspaceId,
   );
 
@@ -2480,21 +2479,21 @@ async function handlePaymentStatusChanged(
   if (parsedHeaderFinancials.shippingDiscountPresent) updateData.shipping_discount = parsedHeaderFinancials.shippingDiscount;
   if (parsedHeaderFinancials.discountCodeDiscountPresent) updateData.discount_code_discount = parsedHeaderFinancials.discountCodeDiscount;
 
-  const { error: updateErr } = await svc
+  const { data: savedOrder, error: updateErr } = await svc
     .from('scalev_orders')
     .update(updateData)
     .eq('id', existing.id)
-    .eq('workspace_id', workspaceId);
+    .eq('workspace_id', workspaceId)
+    .select('id, order_id').single();
 
-  if (updateErr) {
-    console.error(`[scalev-webhook][${businessCode}] payment_status_changed update error for ${orderId}:`, updateErr.message);
+  if (updateErr || !savedOrder) {
+    console.error(`[scalev-webhook][${businessCode}] payment_status_changed update error for ${orderId}:`, updateErr?.message);
     return NextResponse.json({ error: 'DB update failed' }, { status: 500 });
   }
 
   const warehouseResult = data.status
     ? await reconcileScalevOrderWarehouseBestEffort(
-        orderId,
-        existing.id,
+        savedOrder,
         workspaceId,
       )
     : null;

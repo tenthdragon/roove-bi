@@ -16,6 +16,7 @@ export interface ScalevOrderWarehouseSnapshot {
   origin_registry_id?: number | null;
   raw_data?: unknown;
   status?: string | null;
+  synced_at?: string | null;
   shipped_time?: string | null;
   completed_time?: string | null;
 }
@@ -100,8 +101,11 @@ export async function fetchOutstandingLedgerByOrderProduct(
   workspaceId: string,
 ) {
   if (orders.length === 0) return new Map<string, Map<number, number>>();
-  const loadRows = async (useScalevOrderId: boolean) => {
-    const byOrder = new Map<string, Map<number, number>>();
+  const loadRows = async (
+    mode: 'linked' | 'unlinked' | 'reference',
+    byOrder = new Map<string, Map<number, number>>(),
+  ) => {
+    const useScalevOrderId = mode === 'linked';
     const orderIdByDbId = new Map<number, string>();
     const orderIdSet = new Set<string>();
 
@@ -120,9 +124,11 @@ export async function fetchOutstandingLedgerByOrderProduct(
         const query = useScalevOrderId
           ? ledger.select('scalev_order_id, reference_id, warehouse_product_id, quantity').in('scalev_order_id', scalevOrderIds)
           : ledger.select('reference_id, warehouse_product_id, quantity').in('reference_id', rawOrderChunk);
+        if (mode === 'unlinked') query.is('scalev_order_id', null);
         const { data, error } = await query
           .eq('workspace_id', workspaceId)
           .eq('reference_type', 'scalev_order')
+          .order('id')
           .range(offset, offset + 999);
         if (error) {
           if (useScalevOrderId && isMissingScalevOrderIdColumnError(error)) {
@@ -151,7 +157,11 @@ export async function fetchOutstandingLedgerByOrderProduct(
     return byOrder;
   };
 
-  const netByOrder = await loadRows(true) ?? await loadRows(false) ?? new Map<string, Map<number, number>>();
+  // Count old unlinked deductions even when a subsequent reversal has a database ID.
+  // On schemas without that ID, read by reference once to avoid double counting.
+  const linked = await loadRows('linked');
+  const netByOrder = linked ?? await loadRows('reference') ?? new Map<string, Map<number, number>>();
+  if (linked) await loadRows('unlinked', linked);
   const outstandingByOrder = new Map<string, Map<number, number>>();
   for (const [orderId, productMap] of Array.from(netByOrder.entries())) {
     const outstanding = new Map<number, number>();

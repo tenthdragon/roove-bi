@@ -8,7 +8,7 @@ import {
 } from './scalev-api';
 import { parseScalevHeaderFinancialFields } from './scalev-header-financials';
 import { buildScalevSourceClassFields } from './scalev-source-class';
-import { reconcileScalevOrderWarehouse } from './warehouse-ledger-actions';
+import { reconcileScalevOrderWarehouse } from './warehouse-order-sync-internal';
 import { resolveWarehouseOrderContext } from './warehouse-order-context';
 import { extractMarketplaceTrackingFromWebhookData } from './marketplace-tracking';
 import { createServiceSupabase } from './service-supabase';
