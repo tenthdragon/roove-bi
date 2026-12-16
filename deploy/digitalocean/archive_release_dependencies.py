@@ -25,7 +25,7 @@ PROC = Path('/proc')
 CONFIG = [Path(p) for p in ('/etc/systemd/system', '/etc/cron.d', '/var/spool/cron',
                             '/usr/local/bin', '/etc/nginx', '/etc/crontab')]
 NAME = re.compile(r'(?:[a-f0-9]{12}-production|[a-f0-9]{8}-\d{8}-\d{6})')
-AGE = 30 * 86400
+AGE = 21 * 86400
 GIB = 1024 ** 3
 RESERVE = 4 * GIB
 MAX_TAR = 2 * GIB

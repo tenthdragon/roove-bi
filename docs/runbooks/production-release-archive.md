@@ -12,7 +12,8 @@ build, service restart or staging access is needed on the host.
 - Only a direct production release named like `0123456789ab-production` or
   `01234567-20261215-013500` is considered. Only its top-level `node_modules`
   can be removed. The release, build marker, manifests and dependencies must be
-  unchanged for **more than 30 days** by mtime and ctime.
+  unchanged for **more than 21 days** by mtime and ctime. Exactly 21 days
+  is still protected. This threshold does not expire existing archives.
 - Current, previous, other release aliases, the three newest recognized releases,
   mounted paths, process references and literal paths in checked service, cron and
   nginx configs are excluded. Pin anything used indirectly or by an external
