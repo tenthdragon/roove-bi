@@ -19,6 +19,7 @@ import {
   resolveWarehouseBusinessCode,
 } from '../../lib/warehouse-domain-helpers';
 import { reconcileScalevOrderWarehouse } from '../../lib/warehouse-order-sync-internal';
+import { requireExplicitWorkspaceId } from '../../lib/workspace-scope';
 
 const DEFAULT_FROM = '2026-05-01';
 const DEFAULT_TO = '2026-05-25';
@@ -55,6 +56,11 @@ function parseEnvFile(path: string) {
 }
 
 function parseArgs() {
+  const scopes = process.argv.filter(arg => arg === '--workspace' || arg.startsWith('--workspace='));
+  const workspace = scopes[0]?.slice('--workspace='.length).trim();
+  if (scopes.length !== 1 || !workspace) {
+    throw new Error('Pilih tepat satu --workspace=SLUG_OR_UUID untuk pemrosesan CS Manual.');
+  }
   const from = process.argv.find((arg) => arg.startsWith('--from='))?.split('=')[1] || DEFAULT_FROM;
   const to = process.argv.find((arg) => arg.startsWith('--to='))?.split('=')[1] || DEFAULT_TO;
   const onlyBusiness = process.argv.find((arg) => arg.startsWith('--business='))?.split('=')[1] || null;
@@ -67,6 +73,7 @@ function parseArgs() {
   }
 
   return {
+    workspace,
     apply: process.argv.includes('--apply'),
     repairDbEmptyLines: process.argv.includes('--repair-db-empty-lines'),
     includeReseller: process.argv.includes('--include-reseller'),
@@ -207,12 +214,13 @@ function deriveSourceClassFields(order: any, businessId: number, maps: ReturnTyp
   });
 }
 
-async function getTax(supabase: any, taxRateName: string | null) {
+async function getTax(supabase: any, workspaceId: string, taxRateName: string | null) {
   if (taxRateName === 'NONE') return { rate: 0, divisor: 1 };
 
   const { data, error } = await supabase
     .from('tax_rates')
     .select('name, rate, effective_from')
+    .eq('workspace_id', workspaceId)
     .eq('name', taxRateName || 'PPN')
     .order('effective_from', { ascending: false })
     .limit(1)
@@ -223,11 +231,12 @@ async function getTax(supabase: any, taxRateName: string | null) {
   return { rate, divisor: 1 + rate / 100 };
 }
 
-async function deriveBrandFromProduct(supabase: any, productName: string, cache: { rows?: Array<{ name: string; keywords: string[] }> }) {
+async function deriveBrandFromProduct(supabase: any, workspaceId: string, productName: string, cache: { rows?: Array<{ name: string; keywords: string[] }> }) {
   if (!cache.rows) {
     const { data, error } = await supabase
       .from('brands')
       .select('name, keywords')
+      .eq('workspace_id', workspaceId)
       .eq('is_active', true);
     if (error) throw error;
     cache.rows = (data || []).map((brand: any) => ({
@@ -239,7 +248,7 @@ async function deriveBrandFromProduct(supabase: any, productName: string, cache:
   }
 
   const normalized = productName.toLowerCase();
-  for (const brand of cache.rows) {
+  for (const brand of cache.rows ?? []) {
     if (brand.keywords.some((keyword) => normalized.includes(keyword))) return brand.name;
   }
   return 'Other';
@@ -247,6 +256,7 @@ async function deriveBrandFromProduct(supabase: any, productName: string, cache:
 
 async function buildOrderLines(args: {
   supabase: any;
+  workspaceId: string;
   order: any;
   dbOrderId: number;
   businessId: number;
@@ -257,7 +267,7 @@ async function buildOrderLines(args: {
 }) {
   const orderId = cleanText(args.order?.order_id);
   const salesChannel = deriveChannel(args.order, args.businessId, args.storeMaps);
-  const tax = await getTax(args.supabase, args.taxRateName);
+  const tax = await getTax(args.supabase, args.workspaceId, args.taxRateName);
   const lines = [];
 
   for (const line of getOrderLines(args.order)) {
@@ -271,10 +281,11 @@ async function buildOrderLines(args: {
     });
 
     lines.push({
+      workspace_id: args.workspaceId,
       scalev_order_id: args.dbOrderId,
       order_id: orderId,
       product_name: productName,
-      product_type: await deriveBrandFromProduct(args.supabase, productName, args.brandCache),
+      product_type: await deriveBrandFromProduct(args.supabase, args.workspaceId, productName, args.brandCache),
       variant_sku: cleanText(line?.variant_unique_id || line?.variant?.sku || line?.sku || '') || null,
       quantity: num(line?.quantity) || 1,
       item_name_raw: itemNameRaw || productName,
@@ -422,7 +433,7 @@ function chunkArray<T>(values: T[], size: number) {
   return chunks;
 }
 
-async function fetchExistingOrders(supabase: any, businessCode: string, orderIds: string[]) {
+async function fetchExistingOrders(supabase: any, workspaceId: string, businessCode: string, orderIds: string[]) {
   const existing = new Map<string, { id: number; order_id: string }>();
   for (const chunk of chunkArray(Array.from(new Set(orderIds)).filter(Boolean), 500)) {
     const { data, error } = await withRetries(
@@ -430,11 +441,13 @@ async function fetchExistingOrders(supabase: any, businessCode: string, orderIds
       async () => await supabase
         .from('scalev_orders')
         .select('id, order_id')
+        .eq('workspace_id', workspaceId)
         .eq('business_code', businessCode)
         .in('order_id', chunk),
     );
     if (error) throw error;
     for (const row of data || []) {
+      if (existing.has(cleanText(row.order_id))) throw new Error('Nomor pesanan ganda dalam bisnis yang sama.');
       existing.set(cleanText(row.order_id), {
         id: Number(row.id),
         order_id: cleanText(row.order_id),
@@ -444,7 +457,7 @@ async function fetchExistingOrders(supabase: any, businessCode: string, orderIds
   return existing;
 }
 
-async function fetchLineCounts(supabase: any, scalevOrderIds: number[]) {
+async function fetchLineCounts(supabase: any, workspaceId: string, scalevOrderIds: number[]) {
   const counts = new Map<number, number>();
   for (const id of scalevOrderIds) counts.set(id, 0);
 
@@ -455,6 +468,7 @@ async function fetchLineCounts(supabase: any, scalevOrderIds: number[]) {
         async () => await supabase
           .from('scalev_order_lines')
           .select('scalev_order_id')
+          .eq('workspace_id', workspaceId)
           .in('scalev_order_id', chunk)
           .range(offset, offset + 999),
       );
@@ -472,6 +486,7 @@ async function fetchLineCounts(supabase: any, scalevOrderIds: number[]) {
 
 async function repairDbEmptyLines(args: {
   supabase: any;
+  workspaceId: string;
   businesses: BusinessConfig[];
   storeMaps: ReturnType<typeof createStoreMaps>;
   businessDirectoryRows: Awaited<ReturnType<typeof fetchWarehouseBusinessDirectoryRows>>;
@@ -486,6 +501,7 @@ async function repairDbEmptyLines(args: {
     const { data, error } = await args.supabase
       .from('scalev_orders')
       .select('id, order_id, business_code, store_name, status, gross_revenue, raw_data')
+      .eq('workspace_id', args.workspaceId)
       .gte('order_id', fromPrefix)
       .lte('order_id', toPrefix)
       .in('business_code', args.businesses.map((business) => business.business_code))
@@ -497,9 +513,10 @@ async function repairDbEmptyLines(args: {
     if (!data || data.length < 1000) break;
   }
 
-  const lineCounts = await fetchLineCounts(args.supabase, (orders || []).map((order: any) => Number(order.id)));
+  const lineCounts = await fetchLineCounts(args.supabase, args.workspaceId, (orders || []).map((order: any) => Number(order.id)));
   const summary = {
     apply: args.config.apply,
+    workspace_id: args.workspaceId,
     repairDbEmptyLines: true,
     includeReseller: args.config.includeReseller,
     from: args.config.from,
@@ -559,6 +576,7 @@ async function repairDbEmptyLines(args: {
 
     const lines = await buildOrderLines({
       supabase: args.supabase,
+      workspaceId: args.workspaceId,
       order: rawData,
       dbOrderId: Number(order.id),
       businessId: business.id,
@@ -568,14 +586,15 @@ async function repairDbEmptyLines(args: {
       brandCache: args.brandCache,
     });
 
+    // Only fill missing lines. A conflict must not reassign or overwrite another row.
     if (args.config.apply && lines.length > 0) {
       const { error: lineError } = await args.supabase
         .from('scalev_order_lines')
-        .upsert(lines, { onConflict: 'scalev_order_id,product_name' });
+        .insert(lines);
       if (lineError) throw lineError;
 
       if (!args.config.skipWarehouse) {
-        const warehouseResult = await reconcileScalevOrderWarehouse(orderId, Number(order.id));
+        const warehouseResult = await reconcileScalevOrderWarehouse(orderId, Number(order.id), args.workspaceId);
         const action = cleanText(warehouseResult?.action) || 'unknown';
         summary.warehouse[action] = (summary.warehouse[action] || 0) + 1;
       }
@@ -603,9 +622,16 @@ async function main() {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
+  const lookup = supabase.from('workspaces').select('id, slug');
+  const key = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(config.workspace) ? 'id' : 'slug';
+  const { data: workspace, error: workspaceError } = await lookup.eq(key, config.workspace).single();
+  if (workspaceError || !workspace) throw new Error('Workspace tidak ditemukan atau tidak unik.');
+  const workspaceId = requireExplicitWorkspaceId(workspace.id, 'CS Manual');
+
   const { data: businessRows, error: businessError } = await supabase
     .from('scalev_webhook_businesses')
     .select('id, business_code, api_key, tax_rate_name')
+    .eq('workspace_id', workspaceId)
     .eq('is_active', true)
     .not('api_key', 'is', null);
   if (businessError) throw businessError;
@@ -614,16 +640,22 @@ async function main() {
     .filter((business) => CONNECTED_BUSINESSES.has(business.business_code))
     .filter((business) => !config.onlyBusiness || business.business_code === config.onlyBusiness);
 
+  if (!businesses.length) throw new Error('Tidak ada bisnis ScaleV aktif yang cocok di workspace ini.');
+  if (new Set(businesses.map(b => b.business_code)).size !== businesses.length) {
+    throw new Error('Kode bisnis ScaleV tidak unik di workspace ini.');
+  }
+
   const { data: storeRows, error: storeError } = await supabase
     .from('scalev_store_channels')
     .select('business_id, store_name, store_type, channel_override')
+    .eq('workspace_id', workspaceId)
     .eq('is_active', true);
   if (storeError) throw storeError;
 
   const storeMaps = createStoreMaps((storeRows || []) as StoreChannelRow[]);
   const [businessDirectoryRows, originRegistryRows] = await Promise.all([
-    fetchWarehouseBusinessDirectoryRows(supabase as any),
-    fetchWarehouseOriginRegistryRows(supabase as any),
+    fetchWarehouseBusinessDirectoryRows(supabase as any, workspaceId),
+    fetchWarehouseOriginRegistryRows(supabase as any, workspaceId),
   ]);
 
   const brandCache: { rows?: Array<{ name: string; keywords: string[] }> } = {};
@@ -631,6 +663,7 @@ async function main() {
   if (config.repairDbEmptyLines) {
     await repairDbEmptyLines({
       supabase,
+      workspaceId,
       businesses,
       storeMaps,
       businessDirectoryRows,
@@ -641,6 +674,7 @@ async function main() {
   }
 
   const summary = {
+    workspace_id: workspaceId,
     apply: config.apply,
     includeReseller: config.includeReseller,
     repairEmptyLines: config.repairEmptyLines,
@@ -665,11 +699,12 @@ async function main() {
     console.log(JSON.stringify({ business: business.business_code, candidates: candidates.length }));
     const existingOrders = await fetchExistingOrders(
       supabase,
+      workspaceId,
       business.business_code,
       candidates.map((candidate) => cleanText(candidate?.order_id)),
     );
     const lineCounts = config.repairEmptyLines
-      ? await fetchLineCounts(supabase, Array.from(existingOrders.values()).map((row) => row.id))
+      ? await fetchLineCounts(supabase, workspaceId, Array.from(existingOrders.values()).map((row) => row.id))
       : new Map<number, number>();
 
     for (const candidate of candidates) {
@@ -702,6 +737,9 @@ async function main() {
         `scalev-detail:${business.business_code}:${detailId}`,
         () => fetchOrderDetail(business.api_key, 'https://api.scalev.id/v2', detailId),
       );
+      if (cleanText(detail?.order_id) !== orderId) {
+        throw new Error('Nomor pesanan pada detail ScaleV berbeda dari daftar. Pemrosesan dibatalkan.');
+      }
       const gross = num(detail?.gross_revenue);
       const storeName = getStoreName(detail);
       for (const [bucket, key] of [
@@ -728,6 +766,7 @@ async function main() {
       const trackingNumber = extractMarketplaceTrackingFromWebhookData(detail);
 
       const orderRow = {
+        workspace_id: workspaceId,
         scalev_id: cleanText(detail?.id) || null,
         order_id: orderId,
         external_id: cleanText(detail?.external_id) || null,
@@ -784,7 +823,12 @@ async function main() {
         const { error: updateError } = await supabase
           .from('scalev_orders')
           .update(orderRow)
-          .eq('id', existing.id);
+          .eq('workspace_id', workspaceId)
+          .eq('business_code', business.business_code)
+          .eq('order_id', orderId)
+          .eq('id', existing.id)
+          .select('id')
+          .single();
         if (updateError) throw updateError;
         dbOrderId = existing.id;
       } else {
@@ -800,6 +844,7 @@ async function main() {
 
       const lines = await buildOrderLines({
         supabase,
+        workspaceId,
         order: detail,
         dbOrderId,
         businessId: business.id,
@@ -812,27 +857,31 @@ async function main() {
       if (lines.length > 0) {
         const { error: lineError } = await supabase
           .from('scalev_order_lines')
-          .upsert(lines, { onConflict: 'scalev_order_id,product_name' });
+          .insert(lines);
         if (lineError) throw lineError;
         summary.lineInserted += lines.length;
       }
 
       if (!config.skipWarehouse) {
-        const warehouseResult = await reconcileScalevOrderWarehouse(orderId, dbOrderId);
+        const warehouseResult = await reconcileScalevOrderWarehouse(orderId, dbOrderId, workspaceId);
         const action = cleanText(warehouseResult?.action) || 'unknown';
         summary.warehouse[action] = (summary.warehouse[action] || 0) + 1;
       }
 
-      if (!existing) await supabase.from('scalev_sync_log').insert({
-        status: 'success',
-        sync_type: 'ops_backfill_missing_cs_manual',
-        business_code: business.business_code,
-        orders_fetched: 1,
-        orders_updated: 0,
-        orders_inserted: 1,
-        error_message: null,
-        completed_at: new Date().toISOString(),
-      });
+      if (!existing) {
+        const { error: logError } = await supabase.from('scalev_sync_log').insert({
+          workspace_id: workspaceId,
+          status: 'success',
+          sync_type: 'ops_backfill_missing_cs_manual',
+          business_code: business.business_code,
+          orders_fetched: 1,
+          orders_updated: 0,
+          orders_inserted: 1,
+          error_message: null,
+          completed_at: new Date().toISOString(),
+        });
+        if (logError) throw logError;
+      }
     }
   }
 

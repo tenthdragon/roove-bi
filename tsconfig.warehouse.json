@@ -6,6 +6,7 @@
     "app/api/warehouse-deduction-repair/route.ts",
     "components/warehouse/**/*",
     "lib/warehouse*.ts",
+    "scripts/ops/backfill-scalev-missing-cs-manual.ts",
     "tests/warehouse*.test.ts",
     "tests/warehouse*.test.tsx",
     "tests/workspace-warehouse-reconcile.test.ts",
