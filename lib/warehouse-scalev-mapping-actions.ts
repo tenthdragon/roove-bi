@@ -2,7 +2,7 @@
 
 import { createServiceSupabase } from './supabase-server';
 import { recordWarehouseActivityLog } from './warehouse-activity-log-actions';
-import { requireWarehouseSettingsPermission, assertWarehouseProductOwnership } from './warehouse-access';
+import { requireWarehouseAccess, requireWarehouseSettingsPermission, assertWarehouseProductOwnership } from './warehouse-access';
 import {
   getWarehouseActivityLogChangedFields as getAuditChangedFields,
   areWarehouseActivityLogValuesEqual as areAuditValuesEqual,
@@ -226,5 +226,61 @@ export async function syncScalevProductNames() {
     targetType: 'rpc',
     targetId: 'warehouse_sync_scalev_names',
     targetLabel: 'warehouse_sync_scalev_names',
+  });
+}
+
+interface AttributionMapping {
+  id: number;
+  scalev_product_name: string;
+  deduct_qty_multiplier: number | null;
+  is_ignored: boolean | null;
+  notes: string | null;
+  warehouse_products: {
+    id: number;
+    owner_workspace_id: string;
+    name: string;
+    category: string | null;
+    entity: string;
+    warehouse: string;
+    brands: { id: number; workspace_id: string; name: string } | null;
+  } | null;
+}
+
+// Compatibility only. The legacy view omits the workspace of all three records.
+export async function getScalevAttributionProfiles(scalevProductNames?: string[]) {
+  const { workspaceId } = await requireWarehouseAccess('Mapping Scalev Attribution');
+  let query = createServiceSupabase()
+    .from('warehouse_scalev_mapping')
+    .select<string, AttributionMapping>(`
+      id, scalev_product_name, deduct_qty_multiplier, is_ignored, notes,
+      warehouse_products(id, owner_workspace_id, name, category, entity, warehouse,
+        brands(id, workspace_id, name))
+    `)
+    .eq('workspace_id', workspaceId)
+    .order('scalev_product_name');
+
+  if (scalevProductNames && scalevProductNames.length > 0) {
+    query = query.in('scalev_product_name', Array.from(new Set(scalevProductNames.filter(Boolean))));
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+  return (data ?? []).map(row => {
+    const product = row.warehouse_products?.owner_workspace_id === workspaceId ? row.warehouse_products : null;
+    const brand = product?.brands?.workspace_id === workspaceId ? product.brands : null;
+    return {
+      mapping_id: row.id,
+      scalev_product_name: row.scalev_product_name,
+      warehouse_product_id: product?.id ?? null,
+      deduct_qty_multiplier: row.deduct_qty_multiplier,
+      is_ignored: row.is_ignored,
+      notes: row.notes,
+      warehouse_product_name: product?.name ?? null,
+      stock_category: product?.category ?? null,
+      entity: product?.entity ?? null,
+      warehouse: product?.warehouse ?? null,
+      brand_id: brand?.id ?? null,
+      brand_name: brand?.name ?? null,
+    };
   });
 }

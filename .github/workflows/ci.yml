@@ -114,6 +114,8 @@ jobs:
       - name: Validate Warehouse stock check timer
         run: |
           systemd-analyze calendar --iterations=4 "$(sed -n 's/^OnCalendar=//p' deploy/digitalocean/roove-bi-warehouse-stock-check.timer)"
+      - name: Typecheck Warehouse modules and tests
+        run: npm run typecheck:warehouse
       - name: Check Warehouse behavior and Ledger/Batch interactions
         run: npm run test:warehouse
 
@@ -133,6 +135,9 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npm run build
+
+      - name: Verify built Warehouse actions and worker isolation
+        run: node tests/warehouse-action-manifest.mjs
 
   access-request-database:
     runs-on: ubuntu-latest

@@ -112,14 +112,16 @@ async function mount(t: { after: (fn: () => Promise<void>) => void }, options: M
       getWarehouseProductOperationalProfiles: async () => [],
       ...options.reclass,
     },
-    '@/lib/warehouse-ledger-actions': {
-      backfillSingleOrder: options.sync ?? options.rtsResync,
+    '@/lib/warehouse-rts-verification-actions': {
       getWarehouseRTSReturnTargets: async () => options.rtsTargets ?? [],
       completeWarehouseRTSVerification: async (id: number, payload: unknown) => {
         requests.push({ action: 'completeRTS', id, payload });
         if (options.rtsComplete) return options.rtsComplete();
         return { success: true };
       },
+    },
+    '@/lib/warehouse-deduction-actions': {
+      backfillSingleOrder: options.sync ?? options.rtsResync,
       getDeductionLog: options.log,
       getUndeductedOrders: options.alerts ?? (async () => ({ rows: [], totalCount: 0, limit: 100, offset: 0, hasMore: false })),
     },

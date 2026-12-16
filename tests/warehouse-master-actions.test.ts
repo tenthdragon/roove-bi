@@ -53,7 +53,7 @@ test('creating products fixes ownership/active state and records a normalized au
 test('product update audits actual changes, ignores alias ordering, and rejects foreign ids', async () => {
   const h = warehouseHarness({ warehouse_products: [product(), product(2, { owner_workspace_id: B })] });
   await h.masters.updateProduct(1, { scalev_product_names: ['Alias', 'Alpha'] });
-  assert.deepEqual(h.auditLogs, []);
+  assert.equal(h.auditLogs.length, 0);
   await h.masters.updateProduct(1, { name: 'Renamed', hpp: 100 });
   assert.equal(h.db.warehouse_products[0].name, 'Renamed');
   assert.deepEqual(h.auditLogs[0].changedFields, ['name', 'hpp']);

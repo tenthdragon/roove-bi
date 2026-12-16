@@ -1,20 +1,14 @@
 import { useRef, useState } from 'react';
 import { getRtsBatches } from '@/lib/warehouse-stock-read-actions';
-import {
-  backfillSingleOrder, completeWarehouseRTSVerification, getWarehouseRTSReturnTargets,
-} from '@/lib/warehouse-ledger-actions';
+import { backfillSingleOrder } from '@/lib/warehouse-deduction-actions';
+import { completeWarehouseRTSVerification, getWarehouseRTSReturnTargets } from '@/lib/warehouse-rts-verification-actions';
 import {
   blankRtsAllocation, editRtsAllocation, prepareRtsDraft, prepareRtsSubmission, recheckRtsDraft, rtsReceiptProducts,
   type RtsAllocation, type RtsDraft, type RtsItem, type RtsItemDraft, type RtsRow,
 } from '@/lib/warehouse-rts-allocation';
 import { useRtsQueue } from './useRtsQueue';
 
-interface ReturnTarget {
-  id: number;
-  name: string;
-  category: string | null;
-  is_source_product: boolean;
-}
+type ReturnTarget = Awaited<ReturnType<typeof getWarehouseRTSReturnTargets>>[number];
 
 function errorMessage(error: unknown, fallback: string) {
   return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'

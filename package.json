@@ -29,6 +29,7 @@
     "test:production-sql-readonly": "node --test tests/production-sql-readonly.test.mjs",
     "test:tax-withholding": "node --import tsx --test tests/tax-withholding-domain.test.ts tests/tax-withholding-rules.test.ts tests/tax-withholding-rekapan-import.test.ts tests/tax-withholding-sheet.test.ts tests/tax-withholding-xml.test.ts tests/tax-withholding-bpnr.test.ts tests/tax-withholding-coretax.test.ts tests/tax-withholding-payment.test.ts tests/tax-withholding-slip-actions.test.ts tests/tax-withholding-actions.test.tsx tests/tax-withholding-slips-ui.test.tsx tests/tax-withholding-modal.test.tsx tests/tax-withholding-object-codes-ui.test.tsx",
     "test:tax-withholding-db": "node tests/tax-withholding-access-database.mjs",
+    "typecheck:warehouse": "tsc --project tsconfig.warehouse.json --noEmit",
     "typecheck:app": "next typegen && tsc --project tsconfig.json --noEmit",
     "check:app": "npm run typecheck:app && npm run lint && npm run build",
     "backfill:scalev-source-class": "tsx scripts/backfill-scalev-source-class.ts",

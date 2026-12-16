@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getDailyMovementSummary } from '@/lib/warehouse-stock-read-actions';
-import { getDeductionLog, getUndeductedOrders } from '@/lib/warehouse-ledger-actions';
+import { getDeductionLog, getUndeductedOrders } from '@/lib/warehouse-deduction-actions';
 import { getWarehouseGoLiveDateValue, isWarehouseGoLiveActive, type WarehouseGoLiveState } from '@/lib/warehouse-display';
 
 export function dailyError(error: unknown, fallback: string) {
