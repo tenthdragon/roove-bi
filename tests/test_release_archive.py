@@ -246,6 +246,23 @@ class ArchiveTests(unittest.TestCase):
             job.run(True)
         self.assertTrue(self.tree.exists())
 
+    def test_dependencies_must_be_unchanged_for_more_than_21_days(self):
+        cutoff = self.now - 21 * 86400
+        binary = self.tree / 'binary'
+        for offset in (1, 0):
+            os.utime(binary, (cutoff + offset, cutoff + offset))
+            self.assertEqual(job.run(True)['status'], 'nothing-eligible')
+            self.assertTrue(binary.exists())
+            self.assertFalse(list(self.vault.iterdir()))
+        os.utime(binary, (cutoff - 1, cutoff - 1))
+        candidate = job.run()
+        self.assertEqual(candidate['status'], 'would-archive')
+        self.assertEqual(candidate['release'], self.old.name)
+        self.assertEqual(job.run(True)['status'], 'archived')
+        self.assertFalse(self.tree.exists())
+        self.assertTrue((self.previous / 'node_modules').exists())
+        self.assertTrue((self.current / 'node_modules').exists())
+
     def test_reject_age_boundary_and_new_build(self):
         # A newly dated build displaces index 3 from the three newest releases.
         (self.root / "spare").symlink_to(self.path(3))
