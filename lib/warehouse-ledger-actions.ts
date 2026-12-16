@@ -5,7 +5,7 @@ export {
   removeWarehouseBusinessMapping,
 } from './warehouse-business-mapping-actions';
 export {
-  getScalevAttributionProfiles, repairPreGoLiveWrongAttributionOrder, backfillWarehouseDeductions,
+  repairPreGoLiveWrongAttributionOrder, backfillWarehouseDeductions,
   getUndeductedOrders, backfillSingleOrder, getDeductionLog,
 } from './warehouse-deduction-actions';
 export {
@@ -20,7 +20,7 @@ export {
 } from './warehouse-rts-verification-actions';
 export {
   getScalevMappings, getScalevFrequencies, getScalevPriceTiers, updateScalevMapping,
-  syncScalevProductNames,
+  syncScalevProductNames, getScalevAttributionProfiles,
 } from './warehouse-scalev-mapping-actions';
 export {
   recordStockIn, recordStockOut, recordStockRTS, recordStockAdjust, recordTransfer,

@@ -65,23 +65,6 @@ function buildWarehouseIssueSummaryFromState(args: {
   };
 }
 
-export async function getScalevAttributionProfiles(scalevProductNames?: string[]) {
-  await requireWarehouseAccess('Mapping Scalev Attribution');
-  const svc = createServiceSupabase();
-  let query = svc
-    .from('v_warehouse_scalev_attribution_profiles')
-    .select('*')
-    .order('scalev_product_name');
-
-  if (scalevProductNames && scalevProductNames.length > 0) {
-    query = query.in('scalev_product_name', Array.from(new Set(scalevProductNames.filter(Boolean))));
-  }
-
-  const { data, error } = await query;
-  if (error) throw error;
-  return data || [];
-}
-
 export async function repairPreGoLiveWrongAttributionOrder(orderId: string, scalevOrderDbId?: number | null) {
   const { workspaceId } = await requireWarehousePermission('wh:mapping_sync', 'Sync Deduction Gudang');
   const svc = createServiceSupabase();

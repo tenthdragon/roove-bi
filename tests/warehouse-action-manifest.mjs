@@ -24,7 +24,7 @@ for (const [name, owner, route] of [
 
 for (const { filename, exportedName } of actions) {
   assert.doesNotMatch(filename, /(^|\/)warehouse-(ledger-actions|[\w-]+-internal)\.ts$/, exportedName);
-  assert.ok(!['reconcileScalevOrderWarehouse', 'reverseWarehouseDeductions', 'deductStockFifo',
+  assert.ok(!['getScalevAttributionProfiles', 'reconcileScalevOrderWarehouse', 'reverseWarehouseDeductions', 'deductStockFifo',
     'postOrderReconciliation', 'loadBackfillOrders', 'queueWarehouseRtsVerification'].includes(exportedName),
   `Internal Warehouse operation exposed by ${filename}: ${exportedName}`);
 }

@@ -604,14 +604,14 @@ test('legacy imports expose only the original dashboard actions, directly from t
       'approveStockReclassRequest', 'rejectStockReclassRequest',
     ],
     'warehouse-deduction-actions': [
-      'getScalevAttributionProfiles', 'repairPreGoLiveWrongAttributionOrder', 'backfillWarehouseDeductions',
+      'repairPreGoLiveWrongAttributionOrder', 'backfillWarehouseDeductions',
       'getUndeductedOrders', 'backfillSingleOrder', 'getDeductionLog',
     ],
     'warehouse-rts-verification-actions': ['getWarehouseRTSReturnTargets', 'completeWarehouseRTSVerification'],
     'warehouse-product-actions': ['getProductsFull', 'getProducts', 'createProduct', 'updateProduct', 'deactivateProduct'],
     'warehouse-vendor-actions': ['getVendors', 'createVendor', 'updateVendor', 'deleteVendor'],
     'warehouse-scalev-mapping-actions': [
-      'getScalevMappings', 'getScalevFrequencies', 'getScalevPriceTiers', 'updateScalevMapping', 'syncScalevProductNames',
+      'getScalevMappings', 'getScalevFrequencies', 'getScalevPriceTiers', 'updateScalevMapping', 'syncScalevProductNames', 'getScalevAttributionProfiles',
     ],
     'warehouse-business-mapping-actions': [
       'getWarehouseBusinessMappings', 'updateWarehouseBusinessMapping', 'createWarehouseBusinessMapping',
@@ -626,4 +626,35 @@ test('legacy imports expose only the original dashboard actions, directly from t
       assert.equal(h.actions[name], direct[name], name);
     }
   }
+});
+
+test('attribution profiles isolate mappings and related product and brand data while retaining unmapped rows', async () => {
+  const linked = { id: 9, owner_workspace_id: W, name: 'Own', category: 'fg', entity: 'RLB',
+    warehouse: 'BTN', brands: { id: 12, workspace_id: W, name: 'Brand' } };
+  const mapping = { id: 1, workspace_id: W, scalev_product_name: 'A', warehouse_products: linked,
+    deduct_qty_multiplier: 1, is_ignored: false, notes: 'own' };
+  const h = warehouseHarness({
+    v_warehouse_scalev_attribution_profiles: [{ mapping_id: 2, notes: 'foreign' }],
+    warehouse_scalev_mapping: [
+      { ...mapping, id: 5, scalev_product_name: 'D', warehouse_products: null },
+      { ...mapping, id: 3, scalev_product_name: 'B', warehouse_products: { ...linked, owner_workspace_id: B } },
+      { ...mapping, id: 4, scalev_product_name: 'C', warehouse_products: { ...linked, brands: { ...linked.brands, workspace_id: B } } },
+      { ...mapping, id: 2, workspace_id: B, notes: 'foreign' },
+      mapping,
+    ],
+  });
+  const own = { mapping_id: 1, scalev_product_name: 'A', warehouse_product_id: 9,
+    deduct_qty_multiplier: 1, is_ignored: false, notes: 'own', warehouse_product_name: 'Own',
+    stock_category: 'fg', entity: 'RLB', warehouse: 'BTN', brand_id: 12, brand_name: 'Brand' };
+  const unmapped = { ...own, warehouse_product_id: null, warehouse_product_name: null,
+    stock_category: null, entity: null, warehouse: null, brand_id: null, brand_name: null };
+  assert.deepEqual(await h.actions.getScalevAttributionProfiles(), [
+    own,
+    { ...unmapped, mapping_id: 3, scalev_product_name: 'B' },
+    { ...own, mapping_id: 4, scalev_product_name: 'C', brand_id: null, brand_name: null },
+    { ...unmapped, mapping_id: 5, scalev_product_name: 'D' },
+  ]);
+  assert.deepEqual(await h.actions.getScalevAttributionProfiles(['A', 'A']), [own]);
+  assert.deepEqual(h.permissions, ['warehouse', 'warehouse']);
+  assert.deepEqual(writes(h), []);
 });
