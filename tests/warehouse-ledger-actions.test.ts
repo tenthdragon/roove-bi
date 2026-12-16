@@ -478,12 +478,15 @@ test('bulk sync honors an empty backlog, deduplicates references and rejects for
   const run = () => h.actions.backfillWarehouseDeductions('2026-05-02');
   h.control.rpcData.warehouse_daily_undeducted_orders = [];
   assert.equal((await run()).checked, 0);
-  h.control.rpcData.warehouse_daily_undeducted_orders = ['ORDER-20', 'ORDER-20', 'FOREIGN'].map(order_id => ({ order_id, total_count: 3 }));
+  h.control.rpcData.warehouse_daily_undeducted_orders = ['ORDER-20', 'ORDER-20'].map(order_id => ({ order_id, total_count: 2 }));
   h.control.rpcData[transaction] = { deducted: 1, reversed: 0 };
   assert.deepEqual(await run(), { checked: 1, deducted: 1, reversed: 0, skipped: 0 });
   assert.deepEqual(h.rpcCalls.map(c => c.name), ['warehouse_daily_undeducted_orders', 'warehouse_daily_undeducted_orders', transaction]);
   assert.equal(h.rpcCalls[2].args.p_workspace_id, W);
   assert.equal(h.rpcCalls[2].args.p_order_id, 'ORDER-20');
+  h.control.rpcData.warehouse_daily_undeducted_orders = ['ORDER-20', 'FOREIGN'].map(order_id => ({ order_id, total_count: 2 }));
+  await assert.rejects(run(), /tidak lengkap/);
+  assert.equal(h.rpcCalls.filter(c => c.name === transaction).length, 1);
 });
 
 test('worker reconciliation and legacy FIFO helpers are not public dashboard actions', () => {
@@ -657,4 +660,59 @@ test('attribution profiles isolate mappings and related product and brand data w
   assert.deepEqual(await h.actions.getScalevAttributionProfiles(['A', 'A']), [own]);
   assert.deepEqual(h.permissions, ['warehouse', 'warehouse']);
   assert.deepEqual(writes(h), []);
+});
+
+test('daily legacy backfill stops the whole selection before writing on a same-day business collision', async () => {
+  const h = warehouseHarness(reconciliation());
+  h.db.workspaces[0].settings.warehouse_reconcile_mode = 'legacy_attribution';
+  h.db.scalev_orders.push(
+    { ...h.db.scalev_orders[0], id: 21, order_id: 'OTHER' },
+    { ...h.db.scalev_orders[0], id: 22, order_id: 'OTHER', business_code: 'JHN' },
+  );
+  h.control.rpcData.warehouse_daily_undeducted_orders = ['ORDER-20', 'OTHER'].map(order_id =>
+    ({ order_id, business_code: 'RLB', total_count: 2 }));
+  h.control.rpcData[transaction] = { deducted: 1, reversed: 0 };
+  await assert.rejects(h.actions.backfillWarehouseDeductions('2026-05-02'), /lebih dari satu pesanan/);
+  assert.deepEqual(h.rpcCalls.map(call => call.name), ['warehouse_daily_undeducted_orders']);
+  assert.deepEqual(writes(h), []);
+});
+
+test('daily backlog uses the Jakarta shipping day and database id even when the seller code differs', async () => {
+  const h = warehouseHarness(reconciliation());
+  h.db.workspaces[0].settings.warehouse_reconcile_mode = 'legacy_attribution';
+  const order = h.db.scalev_orders[0];
+  order.shipped_time = '2026-05-02T16:59:59.999Z';
+  h.db.scalev_orders.push(
+    { ...order, id: 21, business_code: 'JHN', shipped_time: '2026-05-02T17:00:00Z' },
+    { ...order, id: 22, business_code: 'JHN', shipped_time: '2026-05-01T16:59:59.999Z' },
+    { ...order, id: 23, workspace_id: B },
+  );
+  h.control.rpcData.warehouse_daily_undeducted_orders = [{ order_id: order.order_id, business_code: 'SELLER', total_count: 1 }];
+  const { loadBackfillOrders } = h.load('warehouse-backfill-internal') as typeof import('../lib/warehouse-backfill-internal');
+  const selected = await loadBackfillOrders(h.client as unknown as Parameters<typeof loadBackfillOrders>[0],
+    W, '2026-05-02', false, 'legacy_attribution');
+  assert.deepEqual(selected.map(row => row.id), [20]);
+});
+
+test('daily legacy backfill refuses truncated lookup results before reconciling', async () => {
+  const h = warehouseHarness(reconciliation());
+  h.db.workspaces[0].settings.warehouse_reconcile_mode = 'legacy_attribution';
+  h.db.scalev_orders.push({ ...h.db.scalev_orders[0], id: 21, business_code: 'JHN' });
+  h.control.maxReadRows = 1;
+  h.control.rpcData.warehouse_daily_undeducted_orders = [{ order_id: 'ORDER-20', total_count: 1 }];
+  await assert.rejects(h.actions.backfillWarehouseDeductions('2026-05-02'), /tidak lengkap/);
+  assert.deepEqual(h.rpcCalls.map(c => c.name), ['warehouse_daily_undeducted_orders']);
+  assert.deepEqual(writes(h), []);
+});
+
+test('daily legacy backfill rejects short, blank or changing queue pages before any posting', async () => {
+  for (const rows of [[{ order_id: 'ORDER-20', total_count: 2 }], [{ order_id: ' ', total_count: 1 }],
+    Array.from({ length: 500 }, (_, i) => ({ order_id: String(i), total_count: 501 }))]) {
+    const h = warehouseHarness(reconciliation());
+    h.db.workspaces[0].settings.warehouse_reconcile_mode = 'legacy_attribution';
+    h.control.rpcData.warehouse_daily_undeducted_orders = rows;
+    await assert.rejects(h.actions.backfillWarehouseDeductions('2026-05-02'), /Antrean berubah/);
+    assert.ok(h.rpcCalls.every(c => c.name === 'warehouse_daily_undeducted_orders'));
+    assert.deepEqual(writes(h), []);
+  }
 });
