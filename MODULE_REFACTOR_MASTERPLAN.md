@@ -111,7 +111,7 @@ Review menemukan risiko transaksi ganda saat balasan hilang. Dua tes regresi yan
 
 - [Pemeriksaan stok](docs/runbooks/warehouse-stock-checks.md) dijadwalkan setiap 15 menit. Laporan berumur lebih dari 35 menit ditandai usang. Periksa ketepatan waktu per workspace, termasuk saat satu workspace gagal. Catat selisih baru dan yang berubah, lalu periksa lagi setelah pemindaian berikutnya. Tidak ada koreksi stok otomatis.
 - Untuk kasus gagal, catat waktu kejadian, deteksi, pemulihan dan penanggung jawab tindak lanjut. Gunakan identitas transaksi seperlunya tanpa menyimpan rahasia atau data pelanggan dalam masterplan. Usulkan kanal notifikasi dan ambang eskalasi setelah pola kegagalan diketahui.
-- [Pengarsipan rilis](docs/runbooks/production-release-archive.md) sudah memiliki timer. Verifikasi hasil jadwal pertama, lalu pantau kapasitas disk, pekerjaan yang dilewati dan pertumbuhan arsip. Bedakan hasil simulasi, eksekusi terjadwal dan uji ekstraksi. Uji pemulihan di lokasi terisolasi, termasuk kecocokan checksum dan izin berkas.
+- [Pengarsipan rilis](docs/runbooks/production-release-archive.md) sudah memiliki timer. Pada 16 Desember 2026, tiga pemeriksaan dengan aturan 30 hari tidak menemukan kandidat. Simulasi 21 hari menemukan delapan kandidat dengan estimasi penghematan bersih 5,06 GiB. Setelah perubahan aktif, periksa hasil terjadwal, ruang disk, pekerjaan yang dilewati dan pertumbuhan arsip. Bedakan hasil simulasi, eksekusi terjadwal dan uji ekstraksi. Uji pemulihan di lokasi terisolasi, termasuk kecocokan checksum dan izin berkas.
 
 #### Modularisasi
 
