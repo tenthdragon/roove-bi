@@ -1,3 +1,4 @@
+import { shopeeAmounts } from '../marketplace-shopee-amounts';
 import { aggregateCanonicalLines } from './lines';
 import type { CanonicalOrder, CanonicalLine } from './types';
 import { cleanText, normalizeLoose, parseInteger, parseNumber, parseDateTime, normalizePhone } from './values';
@@ -44,11 +45,7 @@ export function parseShopeeOrders(rows: Record<string, string>[]): CanonicalOrde
     const parsedAddress = parseShopeeAddress(cleanText(row['Alamat Pengiriman']), city, province);
     const existing = orders.get(externalId);
     const quantity = Math.max(parseInteger(row.Jumlah) || 1, 1);
-    const initialUnitPrice = parseNumber(row['Harga Awal']);
-    const discountedUnitPrice = parseNumber(row['Harga Setelah Diskon']) || initialUnitPrice;
-    const totalDiscount = parseNumber(row['Total Diskon']);
-    const discountSeller = parseNumber(row['Diskon Dari Penjual']);
-    const discountShopee = parseNumber(row['Diskon Dari Shopee']);
+    const amounts = shopeeAmounts(row, quantity);
     const rawSellerSku = cleanText(row['Nomor Referensi SKU']) || cleanText(row['SKU Induk']);
     const line: CanonicalLine = {
       parentSku: cleanText(row['SKU Induk']),
@@ -61,15 +58,15 @@ export function parseShopeeOrders(rows: Record<string, string>[]): CanonicalOrde
       productName: cleanText(row['Nama Produk']) || 'Produk Marketplace',
       variation: cleanText(row['Nama Variasi']),
       quantity,
-      unitPrice: discountedUnitPrice,
-      lineSubtotal: discountedUnitPrice * quantity,
-      lineDiscount: discountSeller + discountShopee,
-      priceInitial: initialUnitPrice,
-      priceAfterDiscount: discountedUnitPrice,
+      unitPrice: amounts.unitPrice,
+      lineSubtotal: amounts.lineSubtotal,
+      lineDiscount: amounts.lineDiscount,
+      priceInitial: amounts.initialUnitPrice,
+      priceAfterDiscount: amounts.unitPrice,
       returnedQuantity: parseInteger(row['Returned quantity']),
-      totalDiscount,
-      discountSeller,
-      discountShopee,
+      totalDiscount: parseNumber(row['Total Diskon']),
+      discountSeller: amounts.discountSeller,
+      discountShopee: amounts.discountShopee,
       productWeightGrams: parseNumber(row['Berat Produk']),
       orderProductCount: parseInteger(row['Jumlah Produk di Pesan']),
       totalWeightGrams: parseNumber(row['Total Berat']),
@@ -114,11 +111,11 @@ export function parseShopeeOrders(rows: Record<string, string>[]): CanonicalOrde
       addressNotes: cleanText(row.Catatan) || cleanText(row['Catatan dari Pembeli']),
       buyerNote: cleanText(row['Catatan dari Pembeli']),
       rawAddress: cleanText(row['Alamat Pengiriman']),
-      shippingCost: parseNumber(row['Ongkos Kirim Dibayar oleh Pembeli']) || parseNumber(row['Perkiraan Ongkos Kirim']),
-      orderAmount: parseNumber(row['Total Pembayaran']) || parseNumber(row['Dibayar Pembeli']),
-      buyerPaidAmount: parseNumber(row['Dibayar Pembeli']),
-      totalPaymentAmount: parseNumber(row['Total Pembayaran']),
-      estimatedShippingCost: parseNumber(row['Perkiraan Ongkos Kirim']),
+      shippingCost: amounts.shippingCost,
+      orderAmount: amounts.orderAmount,
+      buyerPaidAmount: amounts.buyerPaidAmount,
+      totalPaymentAmount: amounts.totalPaymentAmount,
+      estimatedShippingCost: amounts.estimatedShippingCost,
       shippingFeeEstimatedDeduction: parseNumber(row['Estimasi Potongan Biaya Pengiriman']),
       returnShippingCost: parseNumber(row['Ongkos Kirim Pengembalian Barang']),
       lines: [line],

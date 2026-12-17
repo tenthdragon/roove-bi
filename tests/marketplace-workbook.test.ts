@@ -127,8 +127,8 @@ for (const platform of Object.keys(rows) as MarketplaceIntakePlatform[]) {
     assert.equal(order.lines.length, 1);
     assert.equal(order.lines[0].quantity, 2);
     assert.equal(order.lines[0].sku, 'ABC');
-    // Existing Upload reads '12.500' as 12.5 and uses Lazada paidPrice, unlike Intake.
-    assert.equal(order.lines[0].lineSubtotal, { lazada: 24000, shopee: 25, tiktok: 25000 }[platform]);
+    // Lazada Upload uses paidPrice while Intake uses unitPrice.
+    assert.equal(order.lines[0].lineSubtotal, { lazada: 24000, shopee: 25000, tiktok: 25000 }[platform]);
   });
 }
 
@@ -200,4 +200,45 @@ test('Preview and Upload check their original access rules before touching the f
   assert.equal((await preview.POST(request)).status, 403);
   assert.equal((await upload.POST(request)).status, 403);
   assert.deepEqual(checks, [['owner'], 'admin:daily']);
+});
+
+test('Shopee applies the same rupiah formats to prices, discounts, shipping and totals', async () => {
+  for (const value of ['12.500', 'Rp 12.500,00', 'IDR 12,500.00', 12500, '12500.00']) {
+    const file = workbook([{ ...rows.shopee[0], 'Harga Setelah Diskon': value,
+      'Diskon Dari Penjual': '1.500', 'Diskon Dari Shopee': '2.500',
+      'Ongkos Kirim Dibayar oleh Pembeli': '3.000', 'Total Pembayaran': '28.000' }]);
+    const [preview] = (await previewMarketplaceIntake({ workspaceId, file })).orders;
+    const [upload] = (await parseMarketplaceWorkbook(file)).orders;
+    for (const order of [preview, upload]) {
+      assert.equal(order.lines[0].unitPrice, 12500);
+      assert.equal(order.lines[0].lineSubtotal, 25000);
+      assert.equal(order.lines[0].lineDiscount, 4000);
+      assert.equal(order.orderAmount, 28000);
+    }
+    assert.equal(upload.shippingCost, 3000);
+  }
+});
+
+test('Shopee keeps zero prices and falls back to the original price only for blank cells', async () => {
+  for (const value of [0, '0', '', 12.5]) {
+    const file = workbook([{ ...rows.shopee[0], 'Harga Awal': '12.500', 'Harga Setelah Diskon': value }]);
+    const expected = value === '' ? 25000 : Number(value) * 2;
+    for (const result of [await previewMarketplaceIntake({ workspaceId, file }), await parseMarketplaceWorkbook(file)]) {
+      assert.equal(result.orders[0].lines[0].lineSubtotal, expected);
+    }
+  }
+});
+
+test('Shopee rejects ambiguous numeric cells and invalid amounts before import', async () => {
+  for (const value of [12.345, '12.50.0', 'bad', '9007199254740991']) {
+    const file = workbook([{ ...rows.shopee[0], 'Harga Setelah Diskon': value, 'Harga Awal': 500 }]);
+    await assert.rejects(previewMarketplaceIntake({ workspaceId, file }), /Harga Setelah Diskon/);
+    await assert.rejects(parseMarketplaceWorkbook(file), /Harga Setelah Diskon/);
+  }
+});
+
+test('Shopee CSV preserves a dotted text price through sheet decoding', async () => {
+  const file = new File(['No. Pesanan,Nama Produk,Jumlah,Harga Setelah Diskon\nCSV01,Sample,2,12.500'], 'orders.csv');
+  const preview = await previewMarketplaceIntake({ workspaceId, file });
+  assert.equal(preview.orders[0].lines[0].lineSubtotal, 25000);
 });

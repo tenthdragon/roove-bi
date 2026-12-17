@@ -1,10 +1,10 @@
+import { shopeeAmounts } from '../marketplace-shopee-amounts';
 import { aggregateCanonicalLines } from './lines';
 import type { CanonicalOrder, CanonicalLine } from './types';
 import {
   cleanText,
   normalizeLoose,
   parseInteger,
-  parseNumber,
   parseWeightGrams,
   parseDateTime,
   normalizePhone,
@@ -51,14 +51,16 @@ export function parseShopeeOrders(rows: Record<string, string>[]): CanonicalOrde
     const province = cleanText(row.Provinsi);
     const parsedAddress = parseShopeeAddress(cleanText(row['Alamat Pengiriman']), city, province);
     const existing = orders.get(externalId);
+    const quantity = Math.max(parseInteger(row.Jumlah) || 1, 1);
+    const amounts = shopeeAmounts(row, quantity);
     const line: CanonicalLine = {
       sku: cleanText(row['Nomor Referensi SKU']) || cleanText(row['SKU Induk']),
       productName: cleanText(row['Nama Produk']) || 'Produk Marketplace',
       variation: cleanText(row['Nama Variasi']),
-      quantity: Math.max(parseInteger(row.Jumlah) || 1, 1),
-      unitPrice: parseNumber(row['Harga Setelah Diskon']) || parseNumber(row['Harga Awal']),
-      lineSubtotal: (parseNumber(row['Harga Setelah Diskon']) || parseNumber(row['Harga Awal'])) * Math.max(parseInteger(row.Jumlah) || 1, 1),
-      lineDiscount: parseNumber(row['Diskon Dari Penjual']) + parseNumber(row['Diskon Dari Shopee']),
+      quantity,
+      unitPrice: amounts.unitPrice,
+      lineSubtotal: amounts.lineSubtotal,
+      lineDiscount: amounts.lineDiscount,
       weightGrams: parseWeightGrams(row['Total Berat']) || parseWeightGrams(row['Berat Produk']),
       rawRow: row,
     };
@@ -97,8 +99,8 @@ export function parseShopeeOrders(rows: Record<string, string>[]): CanonicalOrde
       address: parsedAddress.address,
       addressNotes: cleanText(row.Catatan) || cleanText(row['Catatan dari Pembeli']),
       rawAddress: cleanText(row['Alamat Pengiriman']),
-      shippingCost: parseNumber(row['Ongkos Kirim Dibayar oleh Pembeli']) || parseNumber(row['Perkiraan Ongkos Kirim']),
-      orderAmount: parseNumber(row['Total Pembayaran']) || parseNumber(row['Dibayar Pembeli']),
+      shippingCost: amounts.shippingCost,
+      orderAmount: amounts.orderAmount,
       totalWeightGrams: parseWeightGrams(row['Total Berat']) || parseWeightGrams(row['Berat Produk']),
       lines: [line],
       rawMeta: {
