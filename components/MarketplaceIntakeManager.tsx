@@ -1,7 +1,25 @@
 // @ts-nocheck
 'use client';
 
-import { LAZADA_REVIEW, needsLazadaReview } from '@/lib/marketplace-lazada-identity';
+import { LAZADA_REVIEW } from '@/lib/marketplace-lazada-identity';
+import PreviewQueue from './marketplace-intake/PreviewQueue';
+import { groupOrdersByBatch } from './marketplace-intake/batches';
+import DetailLineTable from './marketplace-intake/DetailLineTable';
+import {
+  formatAppPromoteStatusText, formatReconcileStatusText, formatReconcileSuccessText,
+  getAppButtonMeta, getScalevButtonMeta, getScalevReconcileButtonMeta,
+} from './marketplace-intake/batch-status';
+import {
+  fmtCompactDate, fmtCurrency, fmtDateLabel, fmtDateTime, fmtNumber, fmtShortDateTime, getCurrentDateValue,
+} from './marketplace-intake/format';
+import {
+  buildDraftFromPreviewData,
+  getLineKey,
+  isActionablePreviewIssueCode,
+  resolvePreviewOrders,
+  summarizePreview,
+  upsertDraft,
+} from './marketplace-intake/preview';
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { invalidateAll } from '@/lib/dashboard-cache';
@@ -32,81 +50,8 @@ const WAREHOUSE_STATUS_META = {
   canceled: { label: 'Canceled', color: 'var(--tone-red)', bg: 'rgba(239,68,68,0.12)' },
 };
 
-function fmtNumber(value) {
-  return new Intl.NumberFormat('id-ID').format(Number(value || 0));
-}
-
-function fmtCurrency(value) {
-  return `Rp ${fmtNumber(Math.round(Number(value || 0)))}`;
-}
-
 function cleanText(value) {
   return String(value ?? '').trim();
-}
-
-const NON_BLOCKING_PREVIEW_ISSUE_CODES = new Set([
-  'remembered_manual_match',
-  'manual_match_confirmed',
-  'sku_alias_applied',
-]);
-
-function isActionablePreviewIssueCode(code) {
-  return !NON_BLOCKING_PREVIEW_ISSUE_CODES.has(String(code || '').trim());
-}
-
-function getCurrentDateValue() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function fmtDateTime(value) {
-  if (!value) return '-';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return String(value);
-  return new Intl.DateTimeFormat('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(parsed);
-}
-
-function fmtShortDateTime(value) {
-  if (!value) return '-';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return String(value);
-  return new Intl.DateTimeFormat('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(parsed);
-}
-
-function fmtDateLabel(value) {
-  if (!value) return '-';
-  const parsed = new Date(`${value}T00:00:00+07:00`);
-  if (Number.isNaN(parsed.getTime())) return value || '-';
-  return new Intl.DateTimeFormat('id-ID', {
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric',
-  }).format(parsed);
-}
-
-function fmtCompactDate(value) {
-  if (!value) return '-';
-  const parsed = new Date(`${value}T00:00:00+07:00`);
-  if (Number.isNaN(parsed.getTime())) return value || '-';
-  return new Intl.DateTimeFormat('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(parsed);
 }
 
 function StatusPill({ status, warehouse = false }) {
@@ -328,229 +273,6 @@ function ActionButton({ children, onClick, tone = 'default', disabled = false })
   );
 }
 
-function getAppButtonMeta(status) {
-  if (status === 'success') {
-    return { label: 'Sync Ulang App', tone: 'default' };
-  }
-  if (status === 'failed') {
-    return { label: 'Coba Lagi App', tone: 'warn' };
-  }
-  return { label: 'Masuk ke App', tone: 'primary' };
-}
-
-function getScalevButtonMeta(status) {
-  if (status === 'success') {
-    return { label: 'Push Ulang Scalev', tone: 'default' };
-  }
-  if (status === 'failed') {
-    return { label: 'Coba Lagi Scalev', tone: 'warn' };
-  }
-  return { label: 'Push ke Scalev', tone: 'primary' };
-}
-
-function getScalevReconcileButtonMeta(status) {
-  if (status === 'success') {
-    return { label: 'Tarik Ulang ID', tone: 'default' };
-  }
-  if (status === 'partial') {
-    return { label: 'Lanjut Tarik ID', tone: 'warn' };
-  }
-  if (status === 'failed') {
-    return { label: 'Coba Lagi ID', tone: 'warn' };
-  }
-  return { label: 'Tarik ID Scalev', tone: 'primary' };
-}
-
-function formatReconcileStatusText(batch) {
-  if (batch.scalevLastReconcileStatus === 'success') {
-    return `${fmtShortDateTime(batch.scalevLastReconcileAt)} • ${fmtNumber(batch.scalevLastReconcileMatchedCount || 0)} cocok • ${fmtNumber(batch.scalevLastReconcileUpdatedCount || 0)} update • ${fmtNumber(batch.scalevLastReconcileAlreadyLinkedCount || 0)} sudah linked`;
-  }
-  if (batch.scalevLastReconcileStatus === 'partial') {
-    return `${fmtShortDateTime(batch.scalevLastReconcileAt)} • ${fmtNumber(batch.scalevLastReconcileMatchedCount || 0)} cocok • ${fmtNumber(batch.scalevLastReconcileUnmatchedCount || 0)} belum ketemu • ${fmtNumber(batch.scalevLastReconcileConflictCount || 0)} conflict`;
-  }
-  if (batch.scalevLastReconcileStatus === 'failed') {
-    return batch.scalevLastReconcileError || 'Tarik Scalev ID gagal.';
-  }
-  return 'Belum ada percobaan tarik Scalev ID.';
-}
-
-function formatAppPromoteStatusText(batch) {
-  if (batch.appLastPromoteStatus === 'success') {
-    const parts = [
-      fmtShortDateTime(batch.appLastPromoteAt),
-      `${fmtNumber(batch.appLastPromoteInsertedCount || 0)} baru`,
-      `${fmtNumber(batch.appLastPromoteUpdatedCount || 0)} update`,
-    ];
-
-    const detailParts = [];
-    if (Number(batch.appLastPromoteUpdatedWebhookCount || 0) > 0) {
-      detailParts.push(`${fmtNumber(batch.appLastPromoteUpdatedWebhookCount || 0)} bind webhook`);
-    }
-    if (Number(batch.appLastPromoteUpdatedAuthoritativeCount || 0) > 0) {
-      detailParts.push(`${fmtNumber(batch.appLastPromoteUpdatedAuthoritativeCount || 0)} update authoritative`);
-    }
-    if (Number(batch.appLastPromoteMatchedTrackingCount || 0) > 0) {
-      detailParts.push(`${fmtNumber(batch.appLastPromoteMatchedTrackingCount || 0)} via tracking`);
-    }
-    if (Number(batch.appLastPromoteMatchedExternalIdCount || 0) > 0) {
-      detailParts.push(`${fmtNumber(batch.appLastPromoteMatchedExternalIdCount || 0)} via external ID`);
-    }
-
-    return detailParts.length ? `${parts.join(' • ')} • ${detailParts.join(' • ')}` : parts.join(' • ');
-  }
-  if (batch.appLastPromoteStatus === 'failed') {
-    return batch.appLastPromoteError || 'Promosi ke app gagal.';
-  }
-  return 'Batch ini belum pernah dipromosikan ke app.';
-}
-
-function formatReconcileSuccessText(summary) {
-  if (!summary) return '';
-  const base = `${fmtNumber(summary.matchedCount || 0)} cocok • ${fmtNumber(summary.updatedCount || 0)} update • ${fmtNumber(summary.alreadyLinkedCount || 0)} sudah linked`;
-  if (summary.status === 'success') return base;
-  return `${base} • ${fmtNumber(summary.unmatchedCount || 0)} belum ketemu • ${fmtNumber(summary.conflictCount || 0)} conflict`;
-}
-
-function DetailLineTable({ order }) {
-  return (
-    <div style={{ padding: 12, background: 'rgba(255,255,255,0.02)', display: 'grid', gap: 10 }}>
-      <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 12, color: 'var(--dim)' }}>
-        <span>File: <strong style={{ color: 'var(--text-secondary)' }}>{order.batchFilename}</strong></span>
-        <span>Uploaded: <strong style={{ color: 'var(--text-secondary)' }}>{fmtDateTime(order.uploadedAt)}</strong></span>
-        <span>Store: <strong style={{ color: 'var(--text-secondary)' }}>{order.finalStoreName || '-'}</strong></span>
-        <span>Tracking: <strong style={{ color: 'var(--text-secondary)' }}>{order.trackingNumber || '-'}</strong></span>
-        <span>Updated: <strong style={{ color: 'var(--text-secondary)' }}>{fmtDateTime(order.warehouseUpdatedAt)}</strong></span>
-      </div>
-
-      {(order.issueCodes || []).length ? (
-        <div style={{ fontSize: 12, color: 'var(--tone-amber)' }}>
-          Issue intake: {order.issueCodes.join(', ')}
-        </div>
-      ) : null}
-
-      {order.warehouseNote ? (
-        <div style={{ fontSize: 12, color: 'var(--tone-blue)' }}>
-          Catatan warehouse: {order.warehouseNote}
-        </div>
-      ) : null}
-
-      <div style={{ overflowX: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 920 }}>
-          <thead>
-            <tr style={{ background: 'var(--bg)' }}>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left', fontSize: 12, color: 'var(--dim)' }}>Line</th>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left', fontSize: 12, color: 'var(--dim)' }}>SKU MP</th>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left', fontSize: 12, color: 'var(--dim)' }}>Produk MP</th>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left', fontSize: 12, color: 'var(--dim)' }}>Custom ID</th>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left', fontSize: 12, color: 'var(--dim)' }}>Entity</th>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left', fontSize: 12, color: 'var(--dim)' }}>Store</th>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'right', fontSize: 12, color: 'var(--dim)' }}>Qty</th>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'right', fontSize: 12, color: 'var(--dim)' }}>Subtotal</th>
-              <th style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'left', fontSize: 12, color: 'var(--dim)' }}>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(order.lines || []).map((line) => (
-              <tr key={`${order.id}-${line.lineIndex}`}>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>{line.lineIndex + 1}</td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>
-                  <div>{line.rawSellerSku || line.mpSku || line.rawPlatformSkuId || '-'}</div>
-                  {line.normalizedSku && line.normalizedSku !== (line.rawSellerSku || line.mpSku || '') ? (
-                    <div style={{ marginTop: 4, color: 'var(--tone-blue)' }}>Normalized → {line.normalizedSku}</div>
-                  ) : null}
-                  {line.skuNormalizationReason ? (
-                    <div style={{ marginTop: 4, color: 'var(--dim)' }}>{line.skuNormalizationReason}</div>
-                  ) : null}
-                </td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>
-                  {line.mpProductName}
-                  {line.mpVariation ? ` / ${line.mpVariation}` : ''}
-                </td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>{line.detectedCustomId || '-'}</td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>{line.matchedEntityLabel || '-'}</td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>{line.mappedStoreName || '-'}</td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'right', fontSize: 12 }}>{fmtNumber(line.quantity)}</td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'right', fontSize: 12 }}>{fmtCurrency(line.lineSubtotal)}</td>
-                <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>
-                  {line.lineStatus}{line.issueCodes?.length ? ` • ${line.issueCodes.join(', ')}` : ''}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-function groupOrdersByBatch(orders) {
-  const grouped = new Map();
-
-  for (const order of orders || []) {
-    const key = String(order.batchId || '');
-    const existing = grouped.get(key);
-    if (!existing) {
-      grouped.set(key, {
-        batchId: order.batchId,
-        batchFilename: order.batchFilename,
-        uploadedAt: order.uploadedAt,
-        uploadedByEmail: order.uploadedByEmail,
-        appLastPromoteStatus: order.batchAppLastPromoteStatus || null,
-        appLastPromoteAt: order.batchAppLastPromoteAt || null,
-        appLastPromoteOrderCount: Number(order.batchAppLastPromoteOrderCount || 0),
-        appLastPromoteInsertedCount: Number(order.batchAppLastPromoteInsertedCount || 0),
-        appLastPromoteUpdatedCount: Number(order.batchAppLastPromoteUpdatedCount || 0),
-        appLastPromoteUpdatedWebhookCount: Number(order.batchAppLastPromoteUpdatedWebhookCount || 0),
-        appLastPromoteUpdatedAuthoritativeCount: Number(order.batchAppLastPromoteUpdatedAuthoritativeCount || 0),
-        appLastPromoteMatchedExternalIdCount: Number(order.batchAppLastPromoteMatchedExternalIdCount || 0),
-        appLastPromoteMatchedTrackingCount: Number(order.batchAppLastPromoteMatchedTrackingCount || 0),
-        appLastPromoteSkippedCount: Number(order.batchAppLastPromoteSkippedCount || 0),
-        appLastPromoteError: order.batchAppLastPromoteError || null,
-        scalevLastSendStatus: order.batchScalevLastSendStatus || null,
-        scalevLastSendAt: order.batchScalevLastSendAt || null,
-        scalevLastSendRowCount: Number(order.batchScalevLastSendRowCount || 0),
-        scalevLastSendError: order.batchScalevLastSendError || null,
-        scalevLastReconcileStatus: order.batchScalevLastReconcileStatus || null,
-        scalevLastReconcileAt: order.batchScalevLastReconcileAt || null,
-        scalevLastReconcileTargetCount: Number(order.batchScalevLastReconcileTargetCount || 0),
-        scalevLastReconcileMatchedCount: Number(order.batchScalevLastReconcileMatchedCount || 0),
-        scalevLastReconcileUpdatedCount: Number(order.batchScalevLastReconcileUpdatedCount || 0),
-        scalevLastReconcileAlreadyLinkedCount: Number(order.batchScalevLastReconcileAlreadyLinkedCount || 0),
-        scalevLastReconcileUnmatchedCount: Number(order.batchScalevLastReconcileUnmatchedCount || 0),
-        scalevLastReconcileConflictCount: Number(order.batchScalevLastReconcileConflictCount || 0),
-        scalevLastReconcileErrorCount: Number(order.batchScalevLastReconcileErrorCount || 0),
-        scalevLastReconcileError: order.batchScalevLastReconcileError || null,
-        orders: [order],
-        orderIds: [order.id],
-        totalOrders: 1,
-        totalLines: Number(order.lineCount || 0),
-        totalAmount: Number(order.orderAmount || 0),
-        statusCounts: {
-          staged: order.warehouseStatus === 'staged' ? 1 : 0,
-          scheduled: order.warehouseStatus === 'scheduled' ? 1 : 0,
-          hold: order.warehouseStatus === 'hold' ? 1 : 0,
-          canceled: order.warehouseStatus === 'canceled' ? 1 : 0,
-        },
-      });
-      continue;
-    }
-
-    existing.orders.push(order);
-    existing.orderIds.push(order.id);
-    existing.totalOrders += 1;
-    existing.totalLines += Number(order.lineCount || 0);
-    existing.totalAmount += Number(order.orderAmount || 0);
-    existing.statusCounts[order.warehouseStatus] = (existing.statusCounts[order.warehouseStatus] || 0) + 1;
-  }
-
-  return Array.from(grouped.values()).sort((left, right) => {
-    const leftTime = new Date(left.uploadedAt || 0).getTime();
-    const rightTime = new Date(right.uploadedAt || 0).getTime();
-    if (rightTime !== leftTime) return rightTime - leftTime;
-    return Number(right.batchId || 0) - Number(left.batchId || 0);
-  });
-}
-
 export default function MarketplaceIntakeManager() {
   const { sources: marketplaceSources, loading: sourcesLoading, error: sourcesError } = useMarketplaceIntakeSources();
   const uploadSources = useMemo(
@@ -647,45 +369,6 @@ export default function MarketplaceIntakeManager() {
     const previewStores = (preview?.source?.allowedStores || []).filter(Boolean);
     return previewStores.length > 0 ? previewStores : (activeSource?.allowedStores || []);
   }, [activeSource?.allowedStores, preview?.source?.allowedStores]);
-
-  function getLineKey(orderId, lineIndex) {
-    return `${orderId}::${lineIndex}`;
-  }
-
-  function buildDraftFromPreviewData(data) {
-    const initialSelections = {};
-    for (const order of data.orders || []) {
-      for (const line of order.lines || []) {
-        if (line.selectedSuggestion) {
-          initialSelections[getLineKey(order.externalOrderId, line.lineIndex)] = line.selectedSuggestion;
-        }
-      }
-    }
-
-    return {
-      key: `${data.source?.sourceKey || 'unknown'}::${data.fingerprint || data.filename || Date.now()}`,
-      preview: data,
-      expandedPreviewOrders: {},
-      manualSelections: initialSelections,
-      issueSelections: {},
-      issueSearchQueries: {},
-      issueSearchResults: {},
-      inlineFixOpen: {},
-      inlineFixForms: {},
-      lineSearchQueries: {},
-      lineSearchResults: {},
-      search: '',
-      issuesOnly: Boolean(data.summary?.needsReviewOrders),
-    };
-  }
-
-  function upsertDraft(currentDrafts, nextDraft) {
-    const existingIndex = currentDrafts.findIndex((item) => item.key === nextDraft.key);
-    if (existingIndex === -1) return [...currentDrafts, nextDraft];
-    const next = [...currentDrafts];
-    next[existingIndex] = nextDraft;
-    return next;
-  }
 
   function clearActivePreviewEditor() {
     setActivePreviewKey('');
@@ -792,118 +475,10 @@ export default function MarketplaceIntakeManager() {
     setWorkspaceDate(getCurrentDateValue());
   }, [sourceKey]);
 
-  const effectivePreviewOrders = useMemo(() => {
-    if (!preview?.orders) return [];
-
-    return preview.orders.map((order) => {
-      const lines = (order.lines || []).map((line) => {
-        const lineKey = getLineKey(order.externalOrderId, line.lineIndex);
-        const selectedCandidate = manualSelections[lineKey] || line.selectedSuggestion || null;
-        let effectiveStatus = line.lineStatus;
-        let effectiveEntityLabel = line.matchedEntityLabel;
-        let effectiveCustomId = line.detectedCustomId;
-        let effectiveStoreName = line.mappedStoreName;
-        let effectiveEntitySource = line.matchedEntitySource;
-        let effectiveClassifierLabel = line.matchedRuleLabel;
-        const effectiveIssueCodes = new Set(line.issueCodes || []);
-
-        if (selectedCandidate) {
-          effectiveEntityLabel = selectedCandidate.entityLabel || effectiveEntityLabel;
-          effectiveCustomId = selectedCandidate.customId || effectiveCustomId;
-          effectiveStoreName = selectedCandidate.storeName || effectiveStoreName;
-          effectiveEntitySource = selectedCandidate.source || effectiveEntitySource;
-          effectiveClassifierLabel = selectedCandidate.classifierLabel || effectiveClassifierLabel;
-
-          if (selectedCandidate.storeName) {
-            effectiveStatus = 'identified';
-            effectiveIssueCodes.delete('custom_id_not_found');
-            effectiveIssueCodes.delete('custom_id_ambiguous');
-            effectiveIssueCodes.delete('store_classifier_missing');
-            effectiveIssueCodes.delete('entity_mismatch');
-          } else if (line.lineStatus !== 'identified') {
-            effectiveStatus = 'store_unmapped';
-            effectiveIssueCodes.delete('custom_id_not_found');
-            effectiveIssueCodes.delete('custom_id_ambiguous');
-            effectiveIssueCodes.add('store_classifier_missing');
-          }
-        }
-
-        return {
-          ...line,
-          selectedCandidate,
-          effectiveStatus,
-          effectiveEntityLabel,
-          effectiveCustomId,
-          effectiveStoreName,
-          effectiveEntitySource,
-          effectiveClassifierLabel,
-          effectiveIssueCodes: Array.from(effectiveIssueCodes),
-        };
-      });
-
-      const issueCodes = new Set(
-        (order.issueCodes || []).filter((code) => (
-          !['custom_id_not_found', 'custom_id_ambiguous', 'store_classifier_missing', 'store_amount_tie'].includes(code)
-          && isActionablePreviewIssueCode(code)
-        )),
-      );
-      const identifiedLineCount = lines.filter((line) => line.effectiveStatus !== 'not_identified').length;
-      const classifiedLineCount = lines.filter((line) => line.effectiveStatus === 'identified').length;
-      const storeTotals = new Map();
-
-      for (const line of lines) {
-        for (const code of line.effectiveIssueCodes || []) {
-          if (isActionablePreviewIssueCode(code)) {
-            issueCodes.add(code);
-          }
-        }
-        if (!line.effectiveStoreName || line.effectiveStatus !== 'identified') continue;
-        storeTotals.set(line.effectiveStoreName, (storeTotals.get(line.effectiveStoreName) || 0) + Number(line.lineSubtotal || 0));
-      }
-
-      let finalStoreName = null;
-      let finalStoreResolution = 'unclassified';
-      let orderStatus = 'needs_review';
-
-      if (classifiedLineCount === lines.length && storeTotals.size === 1) {
-        finalStoreName = Array.from(storeTotals.keys())[0];
-        finalStoreResolution = 'single_store';
-        orderStatus = 'ready';
-      } else if (classifiedLineCount === lines.length && storeTotals.size > 1) {
-        const ranked = Array.from(storeTotals.entries()).sort((left, right) => right[1] - left[1]);
-        if (ranked[0] && ranked[1] && ranked[0][1] === ranked[1][1]) {
-          issueCodes.add('store_amount_tie');
-          finalStoreResolution = 'ambiguous';
-        } else if (ranked[0]) {
-          finalStoreName = ranked[0][0];
-          finalStoreResolution = 'dominant_amount';
-          orderStatus = 'ready';
-        }
-      }
-
-      if (preview.platform === 'lazada' && needsLazadaReview(lines, order.rawMeta?.orderItemIds)) {
-        orderStatus = 'needs_review';
-        issueCodes.add(LAZADA_REVIEW);
-      }
-      if (lines.some((line) => line.effectiveStatus === 'store_unmapped')) {
-        issueCodes.add('store_classifier_missing');
-      }
-      if (lines.some((line) => line.effectiveStatus === 'not_identified')) {
-        issueCodes.add('custom_id_not_found');
-      }
-
-      return {
-        ...order,
-        lines,
-        issueCodes: Array.from(issueCodes),
-        identifiedLineCount,
-        classifiedLineCount,
-        finalStoreName,
-        finalStoreResolution,
-        orderStatus,
-      };
-    });
-  }, [manualSelections, preview]);
+  const effectivePreviewOrders = useMemo(
+    () => resolvePreviewOrders(preview, manualSelections),
+    [preview, manualSelections],
+  );
 
   function getDefaultInlineFixNormalizedSku(line, candidate) {
     const candidateCustomId = cleanText(candidate?.customId);
@@ -1040,31 +615,10 @@ export default function MarketplaceIntakeManager() {
     });
   }
 
-  const effectivePreviewSummary = useMemo(() => {
-    const totalLines = effectivePreviewOrders.reduce((sum, order) => sum + Number(order.lineCount || 0), 0);
-    const identifiedLines = effectivePreviewOrders.reduce((sum, order) => sum + Number(order.identifiedLineCount || 0), 0);
-    const classifiedLines = effectivePreviewOrders.reduce((sum, order) => sum + Number(order.classifiedLineCount || 0), 0);
-    const unidentifiedLines = effectivePreviewOrders.reduce(
-      (sum, order) => sum + (order.lines || []).filter((line) => line.effectiveStatus === 'not_identified').length,
-      0,
-    );
-    const unresolvedStoreLines = effectivePreviewOrders.reduce(
-      (sum, order) => sum + (order.lines || []).filter((line) => line.effectiveStatus === 'store_unmapped' || line.effectiveStatus === 'entity_mismatch').length,
-      0,
-    );
-
-    return {
-      totalOrders: effectivePreviewOrders.length,
-      totalLines,
-      readyOrders: effectivePreviewOrders.filter((order) => order.orderStatus === 'ready').length,
-      needsReviewOrders: effectivePreviewOrders.filter((order) => order.orderStatus === 'needs_review').length,
-      mixedStoreOrders: effectivePreviewOrders.filter((order) => order.isMixedStore).length,
-      identifiedLines,
-      classifiedLines,
-      unidentifiedLines,
-      unresolvedStoreLines,
-    };
-  }, [effectivePreviewOrders]);
+  const effectivePreviewSummary = useMemo(
+    () => summarizePreview(effectivePreviewOrders),
+    [effectivePreviewOrders],
+  );
 
   const issueClusters = useMemo(() => {
     const clusters = new Map();
@@ -2160,98 +1714,13 @@ export default function MarketplaceIntakeManager() {
 
         <style>{`@keyframes spin { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }`}</style>
 
-        {livePreviewDrafts.length > 0 ? (
-          <div style={{ marginTop: 14, display: 'grid', gap: 10 }}>
-            <div style={{ fontSize: 12, color: 'var(--dim)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-              Queue Preview Batch
-            </div>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                gap: 10,
-              }}
-            >
-              {livePreviewDrafts.map((draft) => {
-                const isActive = draft.key === activePreviewKey;
-                const draftSummary = isActive ? effectivePreviewSummary : (draft.preview?.summary || {});
-                return (
-                  <div
-                    key={draft.key}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => switchToDraft(draft.key)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        switchToDraft(draft.key);
-                      }
-                    }}
-                    style={{
-                      textAlign: 'left',
-                      padding: 12,
-                      borderRadius: 12,
-                      border: isActive ? '1px solid rgba(34,197,94,0.4)' : '1px solid var(--border)',
-                      background: isActive ? 'rgba(34,197,94,0.08)' : 'var(--bg)',
-                      color: 'var(--text)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'flex-start' }}>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 12, color: 'var(--dim)', marginBottom: 4 }}>
-                          {draft.preview?.source?.sourceLabel || 'Marketplace'}
-                        </div>
-                        <div style={{ fontSize: 13, fontWeight: 700, lineHeight: 1.45, wordBreak: 'break-word' }}>
-                          {draft.preview?.filename || 'Tanpa nama file'}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexShrink: 0 }}>
-                        {isActive ? (
-                          <div
-                            style={{
-                              padding: '4px 8px',
-                              borderRadius: 999,
-                              fontSize: 11,
-                              fontWeight: 700,
-                              background: 'rgba(34,197,94,0.12)',
-                              color: 'var(--tone-green)',
-                            }}
-                          >
-                            Aktif
-                          </div>
-                        ) : null}
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            dismissDraft(draft.key);
-                          }}
-                          style={{
-                            border: '1px solid var(--border)',
-                            background: 'transparent',
-                            color: 'var(--dim)',
-                            borderRadius: 8,
-                            padding: '4px 8px',
-                            fontSize: 11,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          Tutup
-                        </button>
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 10, fontSize: 12, color: 'var(--dim)' }}>
-                      <span>Order {fmtNumber(draftSummary.totalOrders || 0)}</span>
-                      <span>Ready {fmtNumber(draftSummary.readyOrders || 0)}</span>
-                      <span>Review {fmtNumber(draftSummary.needsReviewOrders || 0)}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
+        <PreviewQueue
+          livePreviewDrafts={livePreviewDrafts}
+          activePreviewKey={activePreviewKey}
+          effectivePreviewSummary={effectivePreviewSummary}
+          switchToDraft={switchToDraft}
+          dismissDraft={dismissDraft}
+        />
       </div>
 
       {preview ? (
