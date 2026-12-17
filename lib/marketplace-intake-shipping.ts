@@ -38,7 +38,7 @@ function cleanText(value: unknown): string {
 
 function parseLocalizedNumber(value: unknown): number {
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
-  const raw = cleanText(value);
+  const raw = cleanText(value).replace(/^Rp\.\s*/i, '');
   if (!raw) return 0;
 
   let normalized = raw.replace(/[^0-9,.-]+/g, '');

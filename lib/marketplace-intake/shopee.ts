@@ -1,4 +1,4 @@
-import { shopeeAmounts } from '../marketplace-shopee-amounts';
+import { shopeeAmounts, shopeeQuantity } from '../marketplace-shopee-amounts';
 import { aggregateCanonicalLines } from './lines';
 import type { CanonicalOrder, CanonicalLine } from './types';
 import { cleanText, normalizeLoose, parseInteger, parseNumber, parseDateTime, normalizePhone } from './values';
@@ -33,7 +33,24 @@ function parseShopeeAddress(rawAddress: string | null, city: string | null, prov
   };
 }
 
-export function parseShopeeOrders(rows: Record<string, string>[]): CanonicalOrder[] {
+// Only used to look up batches saved before the Shopee amount fix.
+function legacyAmounts(row: Record<string, string>, quantity: number) {
+  const initialUnitPrice = parseNumber(row['Harga Awal']);
+  const unitPrice = parseNumber(row['Harga Setelah Diskon']) || initialUnitPrice;
+  const discountSeller = parseNumber(row['Diskon Dari Penjual']);
+  const discountShopee = parseNumber(row['Diskon Dari Shopee']);
+  const buyerPaidAmount = parseNumber(row['Dibayar Pembeli']);
+  const totalPaymentAmount = parseNumber(row['Total Pembayaran']);
+  const estimatedShippingCost = parseNumber(row['Perkiraan Ongkos Kirim']);
+  return {
+    initialUnitPrice, unitPrice, lineSubtotal: unitPrice * quantity,
+    discountSeller, discountShopee, lineDiscount: discountSeller + discountShopee,
+    buyerPaidAmount, totalPaymentAmount, orderAmount: totalPaymentAmount || buyerPaidAmount,
+    estimatedShippingCost, shippingCost: parseNumber(row['Ongkos Kirim Dibayar oleh Pembeli']) || estimatedShippingCost,
+  };
+}
+
+export function parseShopeeOrders(rows: Record<string, string>[], mode: 'current' | 'legacyFingerprint' = 'current'): CanonicalOrder[] {
   const orders = new Map<string, CanonicalOrder>();
 
   for (const row of rows) {
@@ -44,8 +61,8 @@ export function parseShopeeOrders(rows: Record<string, string>[]): CanonicalOrde
     const province = cleanText(row.Provinsi);
     const parsedAddress = parseShopeeAddress(cleanText(row['Alamat Pengiriman']), city, province);
     const existing = orders.get(externalId);
-    const quantity = Math.max(parseInteger(row.Jumlah) || 1, 1);
-    const amounts = shopeeAmounts(row, quantity);
+    const quantity = mode === 'legacyFingerprint' ? Math.max(parseInteger(row.Jumlah) || 1, 1) : shopeeQuantity(row.Jumlah);
+    const amounts = mode === 'legacyFingerprint' ? legacyAmounts(row, quantity) : shopeeAmounts(row, quantity);
     const rawSellerSku = cleanText(row['Nomor Referensi SKU']) || cleanText(row['SKU Induk']);
     const line: CanonicalLine = {
       parentSku: cleanText(row['SKU Induk']),

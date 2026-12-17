@@ -1,10 +1,10 @@
 import { moneyCents } from './marketplace-parser/money';
 
-const fields = [
+export const shopeeMoneyFields = [
   'Harga Awal', 'Harga Setelah Diskon', 'Diskon Dari Penjual', 'Diskon Dari Shopee',
   'Ongkos Kirim Dibayar oleh Pembeli', 'Perkiraan Ongkos Kirim', 'Total Pembayaran', 'Dibayar Pembeli',
 ] as const;
-type Field = typeof fields[number];
+type Field = typeof shopeeMoneyFields[number];
 
 function cents(row: Record<string, unknown>, field: Field) {
   try {
@@ -18,9 +18,19 @@ function cents(row: Record<string, unknown>, field: Field) {
 // so a numeric 12.345 cannot be mistaken for the string "12.345" (12345 IDR).
 export function validateShopeeNumbers(row: Record<string, unknown>) {
   if (!String(row['No. Pesanan'] ?? '').trim()) return;
-  for (const field of fields) {
+  for (const field of shopeeMoneyFields) {
     if (typeof row[field] === 'number') cents(row, field);
   }
+}
+
+export function shopeeQuantity(value: string | undefined): number {
+  const text = value?.trim();
+  if (!text) return 1;
+  const quantity = Number(text.replace(',', '.'));
+  if (!/^\d+(?:[.,]0+)?$/.test(text) || !Number.isSafeInteger(quantity) || quantity < 1) {
+    throw new Error('Jumlah Shopee harus bilangan bulat positif.');
+  }
+  return quantity;
 }
 
 export function shopeeAmounts(row: Record<string, string>, quantity: number) {

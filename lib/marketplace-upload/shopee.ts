@@ -1,10 +1,9 @@
-import { shopeeAmounts } from '../marketplace-shopee-amounts';
+import { shopeeAmounts, shopeeQuantity } from '../marketplace-shopee-amounts';
 import { aggregateCanonicalLines } from './lines';
 import type { CanonicalOrder, CanonicalLine } from './types';
 import {
   cleanText,
   normalizeLoose,
-  parseInteger,
   parseWeightGrams,
   parseDateTime,
   normalizePhone,
@@ -51,7 +50,7 @@ export function parseShopeeOrders(rows: Record<string, string>[]): CanonicalOrde
     const province = cleanText(row.Provinsi);
     const parsedAddress = parseShopeeAddress(cleanText(row['Alamat Pengiriman']), city, province);
     const existing = orders.get(externalId);
-    const quantity = Math.max(parseInteger(row.Jumlah) || 1, 1);
+    const quantity = shopeeQuantity(row.Jumlah);
     const amounts = shopeeAmounts(row, quantity);
     const line: CanonicalLine = {
       sku: cleanText(row['Nomor Referensi SKU']) || cleanText(row['SKU Induk']),

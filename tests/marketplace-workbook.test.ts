@@ -57,12 +57,18 @@ function from(table: string) {
   function read() {
     assert.equal(filters.get('workspace_id'), workspaceId, table);
     if (table.startsWith('scalev_catalog_')) assert.equal(filters.get('business_id'), 1);
+    if (table === 'marketplace_intake_batches' && tables[table].length) {
+      assert.equal(filters.get('source_key'), config('shopee').sourceKey);
+      assert.equal(filters.get('business_code'), 'DEMO');
+      assert.ok((filters.get('batch_fingerprint') as string[]).includes(fingerprints.shopee));
+    }
     return structuredClone(tables[table]);
   }
   return {
     select() { return this; },
     eq(key: string, value: unknown) { filters.set(key, value); return this; },
     in(key: string, value: string[]) { filters.set(key, value); return this; },
+    limit() { return this; },
     order() { return this; },
     maybeSingle() { return { data: read()[0] || null, error: null }; },
     then(resolve: (result: unknown) => void) { resolve({ data: read(), error: null }); },
@@ -241,4 +247,47 @@ test('Shopee CSV preserves a dotted text price through sheet decoding', async ()
   const file = new File(['No. Pesanan,Nama Produk,Jumlah,Harga Setelah Diskon\nCSV01,Sample,2,12.500'], 'orders.csv');
   const preview = await previewMarketplaceIntake({ workspaceId, file });
   assert.equal(preview.orders[0].lines[0].lineSubtotal, 25000);
+});
+
+test('Shopee CSV preserves localized amounts without scaling quantities, including sep and UTF-16', async () => {
+  for (const encoding of ['utf8', 'utf16le'] as const) {
+    for (const prefix of ['', 'sep=;\r\n', 'sep=;\n']) {
+      const body = prefix + 'No. Pesanan;Jumlah;Harga Setelah Diskon\r\nS01;2.00;12.500';
+      const file = new File([Uint8Array.from(Buffer.from('\ufeff' + body, encoding))], 'orders.csv');
+      const preview = await previewMarketplaceIntake({ workspaceId, file });
+      assert.equal(preview.orders[0].lines[0].quantity, 2);
+      assert.equal(preview.orders[0].lines[0].lineSubtotal, 25000);
+      assert.ok(preview.legacyShopeeFingerprint);
+    }
+  }
+  for (const value of ['2.5', '2 units', '0', '-1']) {
+    const file = workbook([{ ...rows.shopee[0], Jumlah: value }]);
+    await assert.rejects(previewMarketplaceIntake({ workspaceId, file }), /Jumlah Shopee/);
+    await assert.rejects(parseMarketplaceWorkbook(file), /Jumlah Shopee/);
+  }
+});
+
+test('Shopee recognizes explicit zero payment and Rp. prefixes in both paths', async () => {
+  const file = workbook([{ ...rows.shopee[0], 'Harga Setelah Diskon': 'Rp. 12,500',
+    'Total Pembayaran': 0, 'Dibayar Pembeli': 5000, 'Ongkos Kirim Dibayar oleh Pembeli': 'Rp. 12,500' }]);
+  const [preview] = (await previewMarketplaceIntake({ workspaceId, file })).orders;
+  const [upload] = (await parseMarketplaceWorkbook(file)).orders;
+  assert.equal(preview.rawMeta.shippingCostBuyer, 12500);
+  assert.equal(upload.shippingCost, 12500);
+  for (const order of [preview, upload]) {
+    assert.equal(order.orderAmount, 0);
+    assert.equal(order.lines[0].lineSubtotal, 25000);
+  }
+});
+
+test('Shopee checks pre-fix fingerprints before inserting a corrected preview', async () => {
+  tables.scalev_catalog_identifiers = [{ identifier: 'ABC', entity_key: 'bundle:8',
+    entity_label: 'Example Shop Sample', scalev_bundle_id: 8, source: 'bundle.custom_id' }];
+  const file = workbook([{ ...rows.shopee[0], 'Harga Awal': 12500, 'Harga Setelah Diskon': 0 }]);
+  const preview = await previewMarketplaceIntake({ workspaceId, file });
+  assert.notEqual(preview.fingerprint, fingerprints.shopee);
+  assert.equal(preview.legacyShopeeFingerprint, fingerprints.shopee);
+  tables.marketplace_intake_batches = [{ id: 33, batch_fingerprint: fingerprints.shopee }];
+  const { saveMarketplaceIntakePreview } = require('../lib/marketplace-intake') as typeof import('../lib/marketplace-intake');
+  await assert.rejects(saveMarketplaceIntakePreview({ workspaceId, preview, uploadedByEmail: null }), /batch #33/);
 });

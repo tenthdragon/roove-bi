@@ -10,6 +10,7 @@ import {
   loadManualMemoryMap,
   loadSkuAliasRules,
 } from './catalog';
+import { parseShopeeOrders } from './shopee';
 import { classifyOrder } from './classify';
 import { applySkuAliasesToOrders } from './sku';
 import { buildPreviewSummary } from './summary';
@@ -180,6 +181,14 @@ export async function previewMarketplaceIntake(input: {
     sourceOrderDate,
     orders,
   });
+  const legacyShopeeFingerprint = sourceConfig.parserFamily === 'shopee'
+    ? buildPreviewFingerprint({
+        sourceKey: sourceConfig.sourceKey,
+        businessCode: business.business_code,
+        sourceOrderDate,
+        orders: parseShopeeOrders(data.legacyShopeeRows ?? data.rows, 'legacyFingerprint'),
+      })
+    : undefined;
   const [bundleCatalog, manualMemoryMap, skuAliasRules] = await Promise.all([
     loadBundleCatalog(input.workspaceId, business.id),
     loadManualMemoryMap(input.workspaceId, business.id, sourceConfig),
@@ -214,6 +223,7 @@ export async function previewMarketplaceIntake(input: {
     sourceOrderDate,
     sourceHeaders: headers,
     fingerprint,
+    ...(legacyShopeeFingerprint && legacyShopeeFingerprint !== fingerprint ? { legacyShopeeFingerprint } : {}),
     rowCount,
     platform: sourceConfig.platform,
     generatedAt: new Date().toISOString(),
