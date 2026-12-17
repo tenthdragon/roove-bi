@@ -1,28 +1,21 @@
+import { lazadaSingleId } from '../marketplace-lazada-identity';
 import { aggregateCanonicalLines } from './lines';
 import type { CanonicalOrder, CanonicalLine } from './types';
 import { cleanText, parseNumber, parseDateTime, normalizePhone } from './values';
 
 export function parseLazadaOrders(rows: Record<string, string>[]): CanonicalOrder[] {
   const orders = new Map<string, CanonicalOrder>();
-  const orderKeyToExternalIdCandidates = new Map<string, string[]>();
+  // Stable head and line order even when the export lists items in reverse.
+  const ordered = rows.slice().sort((a, b) =>
+    a.orderNumber.localeCompare(b.orderNumber) ||
+    String(a.orderItemId || a.lazadaId || '').localeCompare(String(b.orderItemId || b.lazadaId || '')) ||
+    JSON.stringify(a).localeCompare(JSON.stringify(b)));
 
-  for (const row of rows) {
+  for (const row of ordered) {
     const orderNumber = cleanText(row.orderNumber);
-    if (!orderNumber) continue;
-
+    if (!orderNumber) throw new Error('Nomor pesanan Lazada kosong. Periksa file sebelum memproses.');
     const orderKey = orderNumber;
-    const externalIdCandidates = [
-      cleanText(row.orderItemId),
-      cleanText(row.lazadaId),
-      orderNumber,
-    ].filter((value): value is string => Boolean(value));
-    const knownCandidates = orderKeyToExternalIdCandidates.get(orderKey) || [];
-    for (const candidate of externalIdCandidates) {
-      if (!knownCandidates.includes(candidate)) knownCandidates.push(candidate);
-    }
-    knownCandidates.sort((left, right) => left.localeCompare(right, 'en', { numeric: true }));
-    orderKeyToExternalIdCandidates.set(orderKey, knownCandidates);
-    const externalId = knownCandidates[0] || orderNumber;
+    const externalId = lazadaSingleId(row);
 
     const existing = orders.get(orderKey);
     const quantity = 1;
@@ -52,6 +45,8 @@ export function parseLazadaOrders(rows: Record<string, string>[]): CanonicalOrde
     };
 
     if (existing) {
+      // A held order uses the order number for display only.
+      existing.externalId = orderNumber;
       existing.lines.push(line);
       existing.orderAmount += paidPrice;
       existing.buyerPaidAmount = (existing.buyerPaidAmount || 0) + paidPrice;
@@ -124,6 +119,8 @@ export function parseLazadaOrders(rows: Record<string, string>[]): CanonicalOrde
     });
   }
 
+  const ids = new Set(Array.from(orders.values(), order => order.externalId));
+  if (ids.size !== orders.size) throw new Error('ID pesanan Lazada tidak unik. Periksa nomor pesanan dan item.');
   return Array.from(orders.values()).map((order) => ({
     ...order,
     lines: aggregateCanonicalLines(order.lines),

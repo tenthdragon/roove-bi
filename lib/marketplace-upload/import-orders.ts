@@ -1,3 +1,4 @@
+import { assertLazadaSingleItem } from '../marketplace-lazada-identity';
 import { hasShopeeBuyerCharge } from '../marketplace-shopee-amounts';
 import { describeUnknownError } from './errors';
 import { createServiceSupabase } from '../service-supabase';
@@ -46,6 +47,7 @@ export async function importSingleMarketplaceOrderFromWorkbook(input: {
     throw new Error(`Order ${targetExternalId} tidak ditemukan di workbook.`);
   }
 
+  if (order.platform === 'lazada') assertLazadaSingleItem(order.externalId, order.lines);
   const context = await loadImportContext(svc, input.workspaceId, [order]);
   const resolved = await resolveOrderBusinessAndStore(context, order);
   await maybePersistResolvedStore(context, resolved.store);
@@ -168,6 +170,7 @@ export async function importSingleMarketplaceIntakeOrder(input: {
     .select(`
       id,
       external_order_id,
+      line_count,
       recipient_name,
       customer_label,
       tracking_number,
@@ -239,9 +242,14 @@ export async function importSingleMarketplaceIntakeOrder(input: {
   const { data: lineRows, error: lineError } = lineRes;
   if (lineError) throw lineError;
 
+  const storedLines = (lineRows || []) as IntakeLineCreateRow[];
+  const lazadaNumber = storedLines[0]?.raw_row?.orderNumber;
+  if (orderRow.raw_meta?.platform === 'lazada' || lazadaNumber) {
+    assertLazadaSingleItem(lazadaNumber || orderRow.external_order_id, storedLines, orderRow.raw_meta?.orderItemIds, orderRow.line_count);
+  }
   const canonicalOrder = buildCanonicalOrderFromMarketplaceIntake(
     orderRow as IntakeOrderCreateRow,
-    (lineRows || []) as IntakeLineCreateRow[],
+    storedLines,
   );
   if (input.debug) {
     console.log('[single-intake] canonical-order', JSON.stringify({
@@ -381,6 +389,10 @@ export async function importMarketplaceWorkbook(input: {
   };
 
   const importableOrders = parsed.orders.filter((order) => !shouldSkipOrderStatus(order.status));
+  // Check the full selection before the first external submission.
+  for (const order of importableOrders) {
+    if (order.platform === 'lazada') assertLazadaSingleItem(order.externalId, order.lines);
+  }
   const context = await loadImportContext(svc, input.workspaceId, importableOrders);
   const businessesTouched = new Set<string>();
 

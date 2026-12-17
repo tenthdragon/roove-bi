@@ -1,3 +1,4 @@
+import { assertLazadaSingleItem } from './marketplace-lazada-identity';
 import { createServiceSupabase } from './service-supabase';
 import { resolveMarketplaceIntakeShippingCost } from './marketplace-intake-shipping';
 
@@ -56,6 +57,7 @@ type IntakeBatchRow = {
 type IntakeOrderRow = {
   id: number;
   external_order_id: string;
+  line_count: number;
   final_store_name: string | null;
   tracking_number: string | null;
   recipient_name: string | null;
@@ -319,6 +321,7 @@ export async function buildScalevOpsProjectionForBatch(input: {
     .select([
       'id',
       'external_order_id',
+      'line_count',
       'final_store_name',
       'tracking_number',
       'recipient_name',
@@ -404,6 +407,10 @@ export async function buildScalevOpsProjectionForBatch(input: {
   for (const rawOrder of (orders || []) as any[]) {
     const order = rawOrder as IntakeOrderRow;
     const orderLines = (linesByOrderId.get(Number(order.id)) || []).slice().sort((left, right) => left.line_index - right.line_index);
+    const lazadaNumber = orderLines[0]?.raw_row?.orderNumber;
+    if (isLazadaSourceKey(batch.source_key) || order.raw_meta?.platform === 'lazada' || lazadaNumber) {
+      assertLazadaSingleItem(lazadaNumber || order.external_order_id, orderLines, order.raw_meta?.orderItemIds, order.line_count);
+    }
     if (orderLines.length === 0) {
       warnings.push({
         externalOrderId: order.external_order_id,

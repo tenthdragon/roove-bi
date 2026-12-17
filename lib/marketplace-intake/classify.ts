@@ -1,3 +1,4 @@
+import { LAZADA_REVIEW, needsLazadaReview } from '../marketplace-lazada-identity';
 import { resolveMarketplaceIntakeShippingFinancials } from '../marketplace-intake-shipping';
 import type { MarketplaceIntakeSourceConfig } from '../marketplace-intake-sources';
 import {
@@ -214,6 +215,11 @@ export function summarizeOrderFromLines(
 
   if (lines.some((line) => line.lineStatus === 'store_unmapped')) {
     issueCodes.add('store_classifier_missing');
+  }
+
+  if (order.platform === 'lazada' && needsLazadaReview(lines, order.rawMeta.orderItemIds)) {
+    issueCodes.add(LAZADA_REVIEW);
+    orderStatus = 'needs_review';
   }
 
   const firstRow = order.lines[0]?.rawRow;
