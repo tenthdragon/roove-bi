@@ -1,3 +1,4 @@
+import { moneyCents } from '../marketplace-parser/money';
 import { resolveMarketplaceIntakeFeeFinancials } from '../marketplace-intake-fee';
 import { resolveMarketplaceIntakeSourceConfig } from '../marketplace-intake-source-store-scopes';
 import type { MarketplaceIntakePlatform } from '../marketplace-intake-sources';
@@ -79,6 +80,10 @@ export async function saveMarketplaceIntakePreview(input: {
   }
   if (Number(preview.source.businessId || 0) !== business.id) {
     throw new Error('Business preview berubah. Refresh preview lalu coba simpan lagi.');
+  }
+
+  if (sourceConfig.parserFamily === 'shopee' && preview.shopeeAmountVersion !== 2) {
+    throw new Error('Format nominal Shopee sudah diperbarui. Buat ulang preview sebelum menyimpan.');
   }
 
   const bundleCatalog = await loadBundleCatalog(input.workspaceId, business.id);
@@ -288,14 +293,17 @@ export async function saveMarketplaceIntakePreview(input: {
     throw new Error('Fingerprint preview tidak valid. Refresh preview lalu coba simpan lagi.');
   }
 
-  const duplicateRes = await createServiceSupabase()
+  const legacy = sourceConfig.parserFamily === 'shopee' ? preview.legacyShopeeFingerprint : undefined;
+  const duplicateQuery = createServiceSupabase()
     .from('marketplace_intake_batches')
     .select('id')
     .eq('workspace_id', input.workspaceId)
     .eq('source_key', sourceConfig.sourceKey)
-    .eq('business_code', business.business_code)
-    .eq('batch_fingerprint', fingerprint)
-    .maybeSingle();
+    .eq('business_code', business.business_code);
+  const duplicateRes = await (legacy && /^[a-f0-9]{64}$/.test(legacy)
+    ? duplicateQuery.in('batch_fingerprint', [fingerprint, legacy]).limit(1)
+    : duplicateQuery.eq('batch_fingerprint', fingerprint)
+  ).maybeSingle();
 
   if (duplicateRes.error && !isMissingTableError(duplicateRes.error)) {
     throw duplicateRes.error;
@@ -500,8 +508,12 @@ export async function saveMarketplaceIntakePreview(input: {
       unit_price: line.unitPrice,
       line_subtotal: line.lineSubtotal,
       line_discount: line.lineDiscount,
-      mp_price_initial: parseNumber(line.rawRow?.['Harga Awal']) || parseNumber(line.rawRow?.['SKU Unit Original Price']),
-      mp_price_after_discount: parseNumber(line.rawRow?.['Harga Setelah Diskon'])
+      mp_price_initial: sourceConfig.parserFamily === 'shopee'
+        ? (moneyCents(line.rawRow?.['Harga Awal']) ?? 0) / 100
+        : parseNumber(line.rawRow?.['Harga Awal']) || parseNumber(line.rawRow?.['SKU Unit Original Price']),
+      mp_price_after_discount: sourceConfig.parserFamily === 'shopee'
+        ? line.unitPrice
+        : parseNumber(line.rawRow?.['Harga Setelah Diskon'])
         || (
           parseNumber(line.rawRow?.['SKU Subtotal After Discount']) > 0
             ? parseNumber(line.rawRow?.['SKU Subtotal After Discount']) / Math.max(line.quantity, 1)
@@ -511,8 +523,12 @@ export async function saveMarketplaceIntakePreview(input: {
       mp_returned_quantity: parseInteger(line.rawRow?.['Returned quantity']),
       mp_total_discount: parseNumber(line.rawRow?.['Total Diskon'])
         || parseNumber(line.rawRow?.['SKU Seller Discount']) + parseNumber(line.rawRow?.['SKU Platform Discount']),
-      mp_discount_seller: parseNumber(line.rawRow?.['Diskon Dari Penjual']) || parseNumber(line.rawRow?.['SKU Seller Discount']),
-      mp_discount_shopee: parseNumber(line.rawRow?.['Diskon Dari Shopee']) || parseNumber(line.rawRow?.['SKU Platform Discount']),
+      mp_discount_seller: sourceConfig.parserFamily === 'shopee'
+        ? (moneyCents(line.rawRow?.['Diskon Dari Penjual']) ?? 0) / 100
+        : parseNumber(line.rawRow?.['Diskon Dari Penjual']) || parseNumber(line.rawRow?.['SKU Seller Discount']),
+      mp_discount_shopee: sourceConfig.parserFamily === 'shopee'
+        ? (moneyCents(line.rawRow?.['Diskon Dari Shopee']) ?? 0) / 100
+        : parseNumber(line.rawRow?.['Diskon Dari Shopee']) || parseNumber(line.rawRow?.['SKU Platform Discount']),
       mp_product_weight_grams: parseNumber(line.rawRow?.['Berat Produk']) || parseWeightGrams(line.rawRow?.['Weight(kg)']) || 0,
       mp_order_product_count: parseInteger(line.rawRow?.['Jumlah Produk di Pesan']) || parseInteger(line.rawRow?.Quantity),
       mp_total_weight_grams: parseNumber(line.rawRow?.['Total Berat']) || parseWeightGrams(line.rawRow?.['Weight(kg)']) || 0,
