@@ -67,6 +67,7 @@ jobs:
         run: >-
           node --import tsx --test
           tests/marketplace-workbook.test.ts
+          tests/marketplace-intake-manager.test.tsx
           tests/marketplace-intake-app-promote.test.ts
           tests/marketplace-intake-fee.test.ts
           tests/marketplace-intake-shipping.test.ts
