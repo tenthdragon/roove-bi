@@ -109,6 +109,35 @@ async function withManager(run: (root: ReactTestInstance, reads: string[], write
   }
 }
 
+for (const filename of ['sku.xlsx', 'store.xlsx']) {
+  test('One manual selection resolves both matching lines in ' + filename, async () => {
+    await withManager(async (root, _, writes) => {
+      const upload = root.findByProps({ type: 'file' });
+      await act(async () => upload.props.onChange({ target: { files: [new File(['test'], filename)] } }));
+      const button = (label: string) => root.findAllByType('button').find(b => b.children.includes(label))!;
+      assert.equal(button('Confirm & Save').props.disabled, true);
+      assert.equal(button('Simpan').props.disabled, true);
+      const select = root.findAllByType('select').find(node =>
+        node.findAllByType('option').some(option => option.children.includes('Pilih bundle/entity…')))!;
+      await act(async () => select.props.onChange({ target: { value: 'bundle:4' } }));
+      assert.equal(button('Simpan').props.disabled, false);
+      await act(async () => button('Simpan').props.onClick());
+      const rule = { path: '/api/marketplace-intake/manual-rules', sourceKey: shopee.sourceKey,
+        mpSku: 'SKU4', mpProductName: 'Coffee', mpVariation: 'Decaf', targetEntityKey: 'bundle:4',
+        targetEntityLabel: 'Bundle', targetCustomId: 'SKU4', scalevBundleId: 4, mappedStoreName: 'Shop', isActive: true };
+      if (filename === 'sku.xlsx') {
+        assert.deepEqual(writes, [{ path: '/api/marketplace-intake/sku-aliases', sourceKey: shopee.sourceKey,
+          normalizedSku: 'SKU4', reason: 'Seller SKU kosong atau tidak stabil; intake memakai platform SKU ID sebagai matcher normalisasi.',
+          isActive: true, rawPlatformSkuId: 'P1', rawSellerSku: null, rawProductName: null, rawVariation: null }, rule]);
+      } else {
+        assert.deepEqual(writes, [rule]);
+      }
+      assert.equal(button('Confirm & Save').props.disabled, false);
+      assert.equal(button('Simpan'), undefined);
+    });
+  });
+}
+
 test('Intake isolates drafts by source, restores edits, and blocks unresolved confirmation', async () => {
   await withManager(async (root, _, writes) => {
     const upload = root.findByProps({ type: 'file' });
@@ -185,32 +214,3 @@ test('Only a scheduled shipment enables the ScaleV upload and sends the active s
     assert.deepEqual(writes, [{ batchId: 7, shipmentDate: date, statuses: ['scheduled'], createType: 'regular' }]);
   });
 });
-
-for (const filename of ['sku.xlsx', 'store.xlsx']) {
-  test('One manual selection resolves both matching lines in ' + filename, async () => {
-    await withManager(async (root, _, writes) => {
-      const upload = root.findByProps({ type: 'file' });
-      await act(async () => upload.props.onChange({ target: { files: [new File(['test'], filename)] } }));
-      const button = (label: string) => root.findAllByType('button').find(b => b.children.includes(label))!;
-      assert.equal(button('Confirm & Save').props.disabled, true);
-      assert.equal(button('Simpan').props.disabled, true);
-      const select = root.findAllByType('select').find(node =>
-        node.findAllByType('option').some(option => option.children.includes('Pilih bundle/entity…')))!;
-      await act(async () => select.props.onChange({ target: { value: 'bundle:4' } }));
-      assert.equal(button('Simpan').props.disabled, false);
-      await act(async () => button('Simpan').props.onClick());
-      const rule = { path: '/api/marketplace-intake/manual-rules', sourceKey: shopee.sourceKey,
-        mpSku: 'SKU4', mpProductName: 'Coffee', mpVariation: 'Decaf', targetEntityKey: 'bundle:4',
-        targetEntityLabel: 'Bundle', targetCustomId: 'SKU4', scalevBundleId: 4, mappedStoreName: 'Shop', isActive: true };
-      if (filename === 'sku.xlsx') {
-        assert.deepEqual(writes, [{ path: '/api/marketplace-intake/sku-aliases', sourceKey: shopee.sourceKey,
-          normalizedSku: 'SKU4', reason: 'Seller SKU kosong atau tidak stabil; intake memakai platform SKU ID sebagai matcher normalisasi.',
-          isActive: true, rawPlatformSkuId: 'P1', rawSellerSku: null, rawProductName: null, rawVariation: null }, rule]);
-      } else {
-        assert.deepEqual(writes, [rule]);
-      }
-      assert.equal(button('Confirm & Save').props.disabled, false);
-      assert.equal(button('Simpan'), undefined);
-    });
-  });
-}
