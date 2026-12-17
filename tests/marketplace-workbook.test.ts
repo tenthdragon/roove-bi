@@ -184,24 +184,6 @@ test('Intake reads a CSV and keeps conflicting header priority distinct from Upl
   assert.equal((await parseMarketplaceWorkbook(both)).platform, 'tiktok');
 });
 
-test('Preview and Upload check their original access rules before touching the file', async () => {
-  const checks: unknown[] = [];
-  stub('../lib/dashboard-access', {
-    requireDashboardRoles: async (roles: string[]) => { checks.push(roles); throw new Error('Akses ditolak'); },
-    requireDashboardPermissionAccess: async (permission: string) => { checks.push(permission); throw new Error('Akses ditolak'); },
-  });
-  stub('../lib/request-hardening', {
-    rejectUntrustedOrigin: () => null, rejectMissingDashboardSession: () => null, limitByIp: () => null,
-  });
-  stub('../lib/supabase-server', { createServerSupabase: () => assert.fail('Unexpected client') });
-  const preview = require('../app/api/marketplace-intake/preview/route');
-  const upload = require('../app/api/marketplace-upload/route');
-  const request = { formData: () => assert.fail('Unexpected file read') };
-  assert.equal((await preview.POST(request)).status, 403);
-  assert.equal((await upload.POST(request)).status, 403);
-  assert.deepEqual(checks, [['owner'], 'admin:daily']);
-});
-
 type TestRow = Record<string, unknown>;
 type SaveOptions = {
   truncate?: boolean;
@@ -291,4 +273,22 @@ test('Intake reports uncertain cleanup and warns against a blind retry', async t
   h.options.shortLines = true;
   h.options.cleanupFails = true;
   await assert.rejects(h.run(), /batch #41.*Jangan/i);
+});
+
+test('Preview and Upload check their original access rules before touching the file', async () => {
+  const checks: unknown[] = [];
+  stub('../lib/dashboard-access', {
+    requireDashboardRoles: async (roles: string[]) => { checks.push(roles); throw new Error('Akses ditolak'); },
+    requireDashboardPermissionAccess: async (permission: string) => { checks.push(permission); throw new Error('Akses ditolak'); },
+  });
+  stub('../lib/request-hardening', {
+    rejectUntrustedOrigin: () => null, rejectMissingDashboardSession: () => null, limitByIp: () => null,
+  });
+  stub('../lib/supabase-server', { createServerSupabase: () => assert.fail('Unexpected client') });
+  const preview = require('../app/api/marketplace-intake/preview/route');
+  const upload = require('../app/api/marketplace-upload/route');
+  const request = { formData: () => assert.fail('Unexpected file read') };
+  assert.equal((await preview.POST(request)).status, 403);
+  assert.equal((await upload.POST(request)).status, 403);
+  assert.deepEqual(checks, [['owner'], 'admin:daily']);
 });
