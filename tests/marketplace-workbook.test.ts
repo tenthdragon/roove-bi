@@ -201,3 +201,94 @@ test('Preview and Upload check their original access rules before touching the f
   assert.equal((await upload.POST(request)).status, 403);
   assert.deepEqual(checks, [['owner'], 'admin:daily']);
 });
+
+type TestRow = Record<string, unknown>;
+type SaveOptions = {
+  truncate?: boolean;
+  duplicateId?: boolean;
+  wrongRef?: boolean;
+  shortLines?: boolean;
+  cleanupFails?: boolean;
+};
+
+async function saveFixture(t: import('node:test').TestContext) {
+  tables.scalev_catalog_identifiers = [{ identifier: 'ABC', entity_key: 'bundle:8',
+    entity_label: 'Example Shop Sample', scalev_bundle_id: 8, source: 'bundle.custom_id' }];
+  const preview = await previewMarketplaceIntake({ workspaceId,
+    file: workbook([rows.shopee[0], { ...rows.shopee[0], 'No. Pesanan': 'S02' }]) });
+  assert.equal(preview.summary.readyOrders, 2);
+  const writes: string[] = [];
+  const deleted: TestRow[] = [];
+  const options: SaveOptions = {};
+  tables.marketplace_intake_batches = [];
+  function saveFrom(table: string) {
+    return {
+      insert(payload: TestRow | TestRow[], settings?: { count: string }) {
+        writes.push(table);
+        for (const row of Array.isArray(payload) ? payload : [payload]) {
+          assert.equal(row.workspace_id, workspaceId);
+        }
+        if (table === 'marketplace_intake_batches') {
+          return { select: () => ({ single: () => ({ data: { id: 41 }, error: null }) }) };
+        }
+        assert.equal(settings?.count, 'exact');
+        if (table === 'marketplace_intake_orders') {
+          assert.ok(Array.isArray(payload));
+          assert.deepEqual(payload.map(o => o.batch_id), [41, 41]);
+          const data = [
+            { id: 52, external_order_id: options.wrongRef ? 'OTHER' : 'S02' },
+            { id: options.duplicateId ? 52 : 51, external_order_id: 'S01' },
+          ];
+          return { select: () => ({ data: options.truncate ? data.slice(0, 1) : data, count: 2, error: null }) };
+        }
+        assert.equal(table, 'marketplace_intake_order_lines');
+        assert.ok(Array.isArray(payload));
+        assert.deepEqual(payload.map(row => row.intake_order_id), [51, 52]);
+        return { count: options.shortLines ? 1 : 2, error: null };
+      },
+      delete() {
+        const filters: TestRow = { table };
+        deleted.push(filters);
+        return {
+          eq(k: string, v: unknown) { filters[k] = v; return this; },
+          select() { return this; },
+          single() {
+            return options.cleanupFails ? { data: null, error: { message: 'cleanup' } }
+              : { data: { id: 41 }, error: null };
+          },
+        };
+      },
+      select: () => from(table),
+    };
+  }
+  const service = require('../lib/service-supabase');
+  t.mock.method(service, 'createServiceSupabase', () => ({ from: saveFrom }));
+  const { saveMarketplaceIntakePreview } = require('../lib/marketplace-intake') as typeof import('../lib/marketplace-intake');
+  const run = () => saveMarketplaceIntakePreview({ workspaceId, preview, uploadedByEmail: null });
+  return { run, options, writes, deleted };
+}
+
+for (const fault of ['truncate', 'duplicateId', 'wrongRef', 'shortLines'] as const) {
+  test('Intake refuses incomplete save results and removes only the new workspace batch: ' + fault, async t => {
+    const h = await saveFixture(t);
+    h.options[fault] = true;
+    await assert.rejects(h.run(), /tidak lengkap/);
+    assert.equal(h.writes.includes('marketplace_intake_order_lines'), fault === 'shortLines');
+    assert.deepEqual(h.deleted, [{ table: 'marketplace_intake_batches', workspace_id: workspaceId, id: 41 }]);
+  });
+}
+
+test('Intake maps reordered insert results to the corresponding lines', async t => {
+  const h = await saveFixture(t);
+  const result = await h.run();
+  assert.equal(result.summary.totalLines, 2);
+  assert.deepEqual(h.writes, ['marketplace_intake_batches', 'marketplace_intake_orders', 'marketplace_intake_order_lines']);
+  assert.deepEqual(h.deleted, []);
+});
+
+test('Intake reports uncertain cleanup and warns against a blind retry', async t => {
+  const h = await saveFixture(t);
+  h.options.shortLines = true;
+  h.options.cleanupFails = true;
+  await assert.rejects(h.run(), /batch #41.*Jangan/i);
+});
