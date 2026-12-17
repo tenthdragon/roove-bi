@@ -1,4 +1,5 @@
 import { assertLazadaSingleItem, lazadaSingleId } from '../marketplace-lazada-identity';
+import { moneyCents } from '../marketplace-parser/money';
 import { resolveMarketplaceIntakeFeeFinancials } from '../marketplace-intake-fee';
 import { resolveMarketplaceIntakeSourceConfig } from '../marketplace-intake-source-store-scopes';
 import type { MarketplaceIntakePlatform } from '../marketplace-intake-sources';
@@ -35,13 +36,18 @@ async function insertRowsWithSchemaFallback<T extends Record<string, any>>(input
   let rows = input.rows.map((row) => ({ ...row }));
 
   while (true) {
-    let query: any = svc.from(input.table).insert(rows);
+    let query: any = svc.from(input.table).insert(rows, { count: 'exact' });
     if (input.select) {
       query = query.select(input.select);
     }
 
     const result = await query;
-    if (!result.error) return result;
+    if (!result.error) {
+      if (result.count !== rows.length) {
+        throw new Error('Hasil penyimpanan Marketplace tidak lengkap. Periksa jumlah data.');
+      }
+      return result;
+    }
 
     const missingColumn = extractMissingSchemaColumnName(result.error, input.table);
     if (!missingColumn || !removable.has(missingColumn) || removed.has(missingColumn)) {
@@ -90,6 +96,10 @@ export async function saveMarketplaceIntakePreview(input: {
       }
       seen.add(number);
     }
+  }
+
+  if (sourceConfig.parserFamily === 'shopee' && preview.shopeeAmountVersion !== 2) {
+    throw new Error('Format nominal Shopee sudah diperbarui. Buat ulang preview sebelum menyimpan.');
   }
 
   const bundleCatalog = await loadBundleCatalog(input.workspaceId, business.id);
@@ -212,6 +222,11 @@ export async function saveMarketplaceIntakePreview(input: {
     }, lines, []);
   }));
 
+  const expectedIds = new Set(normalizedOrders.map(order => order.externalOrderId));
+  if (!expectedIds.size || expectedIds.size !== normalizedOrders.length ||
+      normalizedOrders.some(order => !cleanText(order.externalOrderId) || !order.lines.length)) {
+    throw new Error('Nomor pesanan kosong, ganda atau tanpa rincian. Periksa kembali file.');
+  }
   const summary = buildPreviewSummary(normalizedOrders);
   if (summary.needsReviewOrders > 0 || summary.unidentifiedLines > 0 || summary.unresolvedStoreLines > 0) {
     throw new Error('Masih ada order yang belum siap. Selesaikan identifikasi SKU dulu sebelum menyimpan.');
@@ -298,14 +313,17 @@ export async function saveMarketplaceIntakePreview(input: {
     throw new Error('Fingerprint preview tidak valid. Refresh preview lalu coba simpan lagi.');
   }
 
-  const duplicateRes = await createServiceSupabase()
+  const legacy = sourceConfig.parserFamily === 'shopee' ? preview.legacyShopeeFingerprint : undefined;
+  const duplicateQuery = createServiceSupabase()
     .from('marketplace_intake_batches')
     .select('id')
     .eq('workspace_id', input.workspaceId)
     .eq('source_key', sourceConfig.sourceKey)
-    .eq('business_code', business.business_code)
-    .eq('batch_fingerprint', fingerprint)
-    .maybeSingle();
+    .eq('business_code', business.business_code);
+  const duplicateRes = await (legacy && /^[a-f0-9]{64}$/.test(legacy)
+    ? duplicateQuery.in('batch_fingerprint', [fingerprint, legacy]).limit(1)
+    : duplicateQuery.eq('batch_fingerprint', fingerprint)
+  ).maybeSingle();
 
   if (duplicateRes.error && !isMissingTableError(duplicateRes.error)) {
     throw duplicateRes.error;
@@ -356,7 +374,9 @@ export async function saveMarketplaceIntakePreview(input: {
   }
 
   const batchId = Number(batchRes.data.id);
-  let insertedOrderIds: number[] = [];
+  if (!Number.isSafeInteger(batchId) || batchId <= 0) {
+    throw new Error('ID batch tidak dapat dikonfirmasi. Jangan unggah ulang sebelum diperiksa.');
+  }
 
   try {
     const orderRows = normalizedOrders.map((order) => {
@@ -471,16 +491,23 @@ export async function saveMarketplaceIntakePreview(input: {
     });
 
     const orderIdByExternalId = new Map<string, number>();
-    insertedOrderIds = (ordersRes.data || [])
-      .map((row: any) => Number(row.id || 0))
-      .filter((id: number) => Number.isFinite(id) && id > 0);
+    const insertedIds = new Set<number>();
     for (const row of ordersRes.data || []) {
-      orderIdByExternalId.set(String(row.external_order_id), Number(row.id));
+      const id = Number(row.id);
+      if (!Number.isSafeInteger(id) || id <= 0 || insertedIds.has(id) ||
+          !expectedIds.has(row.external_order_id) || orderIdByExternalId.has(row.external_order_id)) {
+        throw new Error('Hasil penyimpanan pesanan tidak lengkap atau tidak cocok.');
+      }
+      insertedIds.add(id);
+      orderIdByExternalId.set(row.external_order_id, id);
+    }
+    if (orderIdByExternalId.size !== expectedIds.size) {
+      throw new Error('Hasil penyimpanan pesanan tidak lengkap. Coba pecah file menjadi lebih kecil.');
     }
 
     const lineRows = normalizedOrders.flatMap((order) => {
       const intakeOrderId = orderIdByExternalId.get(order.externalOrderId);
-      if (!intakeOrderId) return [];
+      if (!intakeOrderId) throw new Error('ID pesanan tidak lengkap.');
       return (order.lines || []).map((line) => ({
       workspace_id: input.workspaceId,
       intake_order_id: intakeOrderId,
@@ -501,8 +528,12 @@ export async function saveMarketplaceIntakePreview(input: {
       unit_price: line.unitPrice,
       line_subtotal: line.lineSubtotal,
       line_discount: line.lineDiscount,
-      mp_price_initial: parseNumber(line.rawRow?.['Harga Awal']) || parseNumber(line.rawRow?.['SKU Unit Original Price']),
-      mp_price_after_discount: parseNumber(line.rawRow?.['Harga Setelah Diskon'])
+      mp_price_initial: sourceConfig.parserFamily === 'shopee'
+        ? (moneyCents(line.rawRow?.['Harga Awal']) ?? 0) / 100
+        : parseNumber(line.rawRow?.['Harga Awal']) || parseNumber(line.rawRow?.['SKU Unit Original Price']),
+      mp_price_after_discount: sourceConfig.parserFamily === 'shopee'
+        ? line.unitPrice
+        : parseNumber(line.rawRow?.['Harga Setelah Diskon'])
         || (
           parseNumber(line.rawRow?.['SKU Subtotal After Discount']) > 0
             ? parseNumber(line.rawRow?.['SKU Subtotal After Discount']) / Math.max(line.quantity, 1)
@@ -512,8 +543,12 @@ export async function saveMarketplaceIntakePreview(input: {
       mp_returned_quantity: parseInteger(line.rawRow?.['Returned quantity']),
       mp_total_discount: parseNumber(line.rawRow?.['Total Diskon'])
         || parseNumber(line.rawRow?.['SKU Seller Discount']) + parseNumber(line.rawRow?.['SKU Platform Discount']),
-      mp_discount_seller: parseNumber(line.rawRow?.['Diskon Dari Penjual']) || parseNumber(line.rawRow?.['SKU Seller Discount']),
-      mp_discount_shopee: parseNumber(line.rawRow?.['Diskon Dari Shopee']) || parseNumber(line.rawRow?.['SKU Platform Discount']),
+      mp_discount_seller: sourceConfig.parserFamily === 'shopee'
+        ? (moneyCents(line.rawRow?.['Diskon Dari Penjual']) ?? 0) / 100
+        : parseNumber(line.rawRow?.['Diskon Dari Penjual']) || parseNumber(line.rawRow?.['SKU Seller Discount']),
+      mp_discount_shopee: sourceConfig.parserFamily === 'shopee'
+        ? (moneyCents(line.rawRow?.['Diskon Dari Shopee']) ?? 0) / 100
+        : parseNumber(line.rawRow?.['Diskon Dari Shopee']) || parseNumber(line.rawRow?.['SKU Platform Discount']),
       mp_product_weight_grams: parseNumber(line.rawRow?.['Berat Produk']) || parseWeightGrams(line.rawRow?.['Weight(kg)']) || 0,
       mp_order_product_count: parseInteger(line.rawRow?.['Jumlah Produk di Pesan']) || parseInteger(line.rawRow?.Quantity),
       mp_total_weight_grams: parseNumber(line.rawRow?.['Total Berat']) || parseWeightGrams(line.rawRow?.['Weight(kg)']) || 0,
@@ -670,13 +705,16 @@ export async function saveMarketplaceIntakePreview(input: {
     };
   } catch (error) {
     try {
-      if (insertedOrderIds.length > 0) {
-        await svc.from('marketplace_intake_order_lines').delete().eq('workspace_id', input.workspaceId).in('intake_order_id', insertedOrderIds);
-        await svc.from('marketplace_intake_orders').delete().eq('workspace_id', input.workspaceId).in('id', insertedOrderIds);
+      // Migration 119 cascades this batch to its orders and lines. Never
+      // choose deletion targets from a potentially truncated insert response.
+      const cleanup = await svc.from('marketplace_intake_batches').delete()
+        .eq('workspace_id', input.workspaceId).eq('id', batchId).select('id').single();
+      if (cleanup.error || Number(cleanup.data?.id) !== batchId) {
+        throw cleanup.error || new Error('Batch tidak ditemukan saat pembersihan.');
       }
-      await svc.from('marketplace_intake_batches').delete().eq('workspace_id', input.workspaceId).eq('id', batchId);
     } catch (cleanupError) {
-      console.error('Marketplace intake cleanup after failed save error:', cleanupError);
+      throw new Error(`Pembersihan batch #${batchId} belum terkonfirmasi. Jangan unggah ulang sebelum diperiksa.`,
+        { cause: new AggregateError([error, cleanupError]) });
     }
     throw error;
   }

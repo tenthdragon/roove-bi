@@ -57,12 +57,18 @@ function from(table: string) {
   function read() {
     assert.equal(filters.get('workspace_id'), workspaceId, table);
     if (table.startsWith('scalev_catalog_')) assert.equal(filters.get('business_id'), 1);
+    if (table === 'marketplace_intake_batches' && tables[table][0]?.batch_fingerprint) {
+      assert.equal(filters.get('source_key'), config('shopee').sourceKey);
+      assert.equal(filters.get('business_code'), 'DEMO');
+      assert.ok((filters.get('batch_fingerprint') as string[]).includes(fingerprints.shopee));
+    }
     return structuredClone(tables[table]);
   }
   return {
     select() { return this; },
     eq(key: string, value: unknown) { filters.set(key, value); return this; },
     in(key: string, value: string[]) { filters.set(key, value); return this; },
+    limit() { return this; },
     order() { return this; },
     maybeSingle() { return { data: read()[0] || null, error: null }; },
     then(resolve: (result: unknown) => void) { resolve({ data: read(), error: null }); },
@@ -127,8 +133,8 @@ for (const platform of Object.keys(rows) as MarketplaceIntakePlatform[]) {
     assert.equal(order.lines.length, 1);
     assert.equal(order.lines[0].quantity, 2);
     assert.equal(order.lines[0].sku, 'ABC');
-    // Existing Upload reads '12.500' as 12.5 and uses Lazada paidPrice, unlike Intake.
-    assert.equal(order.lines[0].lineSubtotal, { lazada: 24000, shopee: 25, tiktok: 25000 }[platform]);
+    // Lazada Upload uses paidPrice while Intake uses unitPrice.
+    assert.equal(order.lines[0].lineSubtotal, { lazada: 24000, shopee: 25000, tiktok: 25000 }[platform]);
   });
 }
 
@@ -243,6 +249,99 @@ test('Intake reads a CSV and keeps conflicting header priority distinct from Upl
   assert.equal((await parseMarketplaceWorkbook(both)).platform, 'tiktok');
 });
 
+type TestRow = Record<string, unknown>;
+type SaveOptions = {
+  truncate?: boolean;
+  duplicateId?: boolean;
+  wrongRef?: boolean;
+  shortLines?: boolean;
+  cleanupFails?: boolean;
+};
+
+async function saveFixture(t: import('node:test').TestContext, extra: TestRow = {}) {
+  tables.scalev_catalog_identifiers = [{ identifier: 'ABC', entity_key: 'bundle:8',
+    entity_label: 'Example Shop Sample', scalev_bundle_id: 8, source: 'bundle.custom_id' }];
+  const preview = await previewMarketplaceIntake({ workspaceId,
+    file: workbook([{ ...rows.shopee[0], ...extra }, { ...rows.shopee[0], 'No. Pesanan': 'S02' }]) });
+  assert.equal(preview.summary.readyOrders, 2);
+  const writes: string[] = [];
+  const saved: Record<string, TestRow[]> = {};
+  const deleted: TestRow[] = [];
+  const options: SaveOptions = {};
+  tables.marketplace_intake_batches = [];
+  function saveFrom(table: string) {
+    return {
+      insert(payload: TestRow | TestRow[], settings?: { count: string }) {
+        writes.push(table);
+        saved[table] = Array.isArray(payload) ? payload : [payload];
+        for (const row of Array.isArray(payload) ? payload : [payload]) {
+          assert.equal(row.workspace_id, workspaceId);
+        }
+        if (table === 'marketplace_intake_batches') {
+          return { select: () => ({ single: () => ({ data: { id: 41 }, error: null }) }) };
+        }
+        assert.equal(settings?.count, 'exact');
+        if (table === 'marketplace_intake_orders') {
+          assert.ok(Array.isArray(payload));
+          assert.deepEqual(payload.map(o => o.batch_id), [41, 41]);
+          const data = [
+            { id: 52, external_order_id: options.wrongRef ? 'OTHER' : 'S02' },
+            { id: options.duplicateId ? 52 : 51, external_order_id: 'S01' },
+          ];
+          return { select: () => ({ data: options.truncate ? data.slice(0, 1) : data, count: 2, error: null }) };
+        }
+        assert.equal(table, 'marketplace_intake_order_lines');
+        assert.ok(Array.isArray(payload));
+        assert.deepEqual(payload.map(row => row.intake_order_id), [51, 52]);
+        return { count: options.shortLines ? 1 : 2, error: null };
+      },
+      delete() {
+        const filters: TestRow = { table };
+        deleted.push(filters);
+        return {
+          eq(k: string, v: unknown) { filters[k] = v; return this; },
+          select() { return this; },
+          single() {
+            return options.cleanupFails ? { data: null, error: { message: 'cleanup' } }
+              : { data: { id: 41 }, error: null };
+          },
+        };
+      },
+      select: () => from(table),
+    };
+  }
+  const service = require('../lib/service-supabase');
+  t.mock.method(service, 'createServiceSupabase', () => ({ from: saveFrom }));
+  const { saveMarketplaceIntakePreview } = require('../lib/marketplace-intake') as typeof import('../lib/marketplace-intake');
+  const run = () => saveMarketplaceIntakePreview({ workspaceId, preview, uploadedByEmail: null });
+  return { run, options, writes, deleted, saved, preview };
+}
+
+for (const fault of ['truncate', 'duplicateId', 'wrongRef', 'shortLines'] as const) {
+  test('Intake refuses incomplete save results and removes only the new workspace batch: ' + fault, async t => {
+    const h = await saveFixture(t);
+    h.options[fault] = true;
+    await assert.rejects(h.run(), /tidak lengkap/);
+    assert.equal(h.writes.includes('marketplace_intake_order_lines'), fault === 'shortLines');
+    assert.deepEqual(h.deleted, [{ table: 'marketplace_intake_batches', workspace_id: workspaceId, id: 41 }]);
+  });
+}
+
+test('Intake maps reordered insert results to the corresponding lines', async t => {
+  const h = await saveFixture(t);
+  const result = await h.run();
+  assert.equal(result.summary.totalLines, 2);
+  assert.deepEqual(h.writes, ['marketplace_intake_batches', 'marketplace_intake_orders', 'marketplace_intake_order_lines']);
+  assert.deepEqual(h.deleted, []);
+});
+
+test('Intake reports uncertain cleanup and warns against a blind retry', async t => {
+  const h = await saveFixture(t);
+  h.options.shortLines = true;
+  h.options.cleanupFails = true;
+  await assert.rejects(h.run(), /batch #41.*Jangan/i);
+});
+
 test('Preview and Upload check their original access rules before touching the file', async () => {
   const checks: unknown[] = [];
   stub('../lib/dashboard-access', {
@@ -259,4 +358,139 @@ test('Preview and Upload check their original access rules before touching the f
   assert.equal((await preview.POST(request)).status, 403);
   assert.equal((await upload.POST(request)).status, 403);
   assert.deepEqual(checks, [['owner'], 'admin:daily']);
+});
+
+test('Shopee applies the same rupiah formats to prices, discounts, shipping and totals', async () => {
+  for (const value of ['12.500', 'Rp 12.500,00', 'IDR 12,500.00', 12500, '12500.00']) {
+    const file = workbook([{ ...rows.shopee[0], 'Harga Setelah Diskon': value,
+      'Diskon Dari Penjual': '1.500', 'Diskon Dari Shopee': '2.500',
+      'Ongkos Kirim Dibayar oleh Pembeli': '3.000', 'Total Pembayaran': '28.000' }]);
+    const [preview] = (await previewMarketplaceIntake({ workspaceId, file })).orders;
+    const [upload] = (await parseMarketplaceWorkbook(file)).orders;
+    for (const order of [preview, upload]) {
+      assert.equal(order.lines[0].unitPrice, 12500);
+      assert.equal(order.lines[0].lineSubtotal, 25000);
+      assert.equal(order.lines[0].lineDiscount, 4000);
+      assert.equal(order.orderAmount, 28000);
+    }
+    assert.equal(upload.shippingCost, 3000);
+  }
+});
+
+test('Shopee keeps zero prices and falls back to the original price only for blank cells', async () => {
+  for (const value of [0, '0', '', 12.5]) {
+    const file = workbook([{ ...rows.shopee[0], 'Harga Awal': '12.500', 'Harga Setelah Diskon': value }]);
+    const expected = value === '' ? 25000 : Number(value) * 2;
+    for (const result of [await previewMarketplaceIntake({ workspaceId, file }), await parseMarketplaceWorkbook(file)]) {
+      assert.equal(result.orders[0].lines[0].lineSubtotal, expected);
+    }
+  }
+});
+
+test('Shopee rejects ambiguous numeric cells and invalid amounts before import', async () => {
+  for (const value of [12.345, '12.50.0', 'bad', '9007199254740991']) {
+    const file = workbook([{ ...rows.shopee[0], 'Harga Setelah Diskon': value, 'Harga Awal': 500 }]);
+    await assert.rejects(previewMarketplaceIntake({ workspaceId, file }), /Harga Setelah Diskon/);
+    await assert.rejects(parseMarketplaceWorkbook(file), /Harga Setelah Diskon/);
+  }
+});
+
+test('Shopee CSV preserves a dotted text price through sheet decoding', async () => {
+  const file = new File(['No. Pesanan,Nama Produk,Jumlah,Harga Setelah Diskon\nCSV01,Sample,2,12.500'], 'orders.csv');
+  const preview = await previewMarketplaceIntake({ workspaceId, file });
+  assert.equal(preview.orders[0].lines[0].lineSubtotal, 25000);
+});
+
+test('Shopee CSV preserves localized amounts without scaling quantities, including sep and UTF-16', async () => {
+  for (const encoding of ['utf8', 'utf16le'] as const) {
+    for (const prefix of ['', 'sep=;\r\n', 'sep=;\n']) {
+      const body = prefix + 'No. Pesanan;Jumlah;Harga Setelah Diskon\r\nS01;2.00;12.500';
+      const file = new File([Uint8Array.from(Buffer.from('\ufeff' + body, encoding))], 'orders.csv');
+      const preview = await previewMarketplaceIntake({ workspaceId, file });
+      assert.equal(preview.orders[0].lines[0].quantity, 2);
+      assert.equal(preview.orders[0].lines[0].lineSubtotal, 25000);
+      assert.ok(preview.legacyShopeeFingerprint);
+    }
+  }
+  for (const value of ['2.5', '2 units', '0', '-1', '2.000', '2,000']) {
+    const file = workbook([{ ...rows.shopee[0], Jumlah: value }]);
+    await assert.rejects(previewMarketplaceIntake({ workspaceId, file }), /Jumlah Shopee/);
+    await assert.rejects(parseMarketplaceWorkbook(file), /Jumlah Shopee/);
+  }
+});
+
+test('Shopee recognizes explicit zero payment and Rp. prefixes in both paths', async () => {
+  const file = workbook([{ ...rows.shopee[0], 'Harga Setelah Diskon': 'Rp. 12,500',
+    'Total Pembayaran': 0, 'Dibayar Pembeli': 5000, 'Ongkos Kirim Dibayar oleh Pembeli': 'Rp. 12,500' }]);
+  const [preview] = (await previewMarketplaceIntake({ workspaceId, file })).orders;
+  const [upload] = (await parseMarketplaceWorkbook(file)).orders;
+  assert.equal(preview.rawMeta.shippingCostBuyer, 12500);
+  assert.equal(upload.shippingCost, 12500);
+  for (const order of [preview, upload]) {
+    assert.equal(order.orderAmount, 0);
+    assert.equal(order.lines[0].lineSubtotal, 25000);
+  }
+});
+
+test('Shopee checks pre-fix fingerprints before inserting a corrected preview', async () => {
+  tables.scalev_catalog_identifiers = [{ identifier: 'ABC', entity_key: 'bundle:8',
+    entity_label: 'Example Shop Sample', scalev_bundle_id: 8, source: 'bundle.custom_id' }];
+  const file = workbook([{ ...rows.shopee[0], 'Harga Awal': 12500, 'Harga Setelah Diskon': 0 }]);
+  const preview = await previewMarketplaceIntake({ workspaceId, file });
+  assert.notEqual(preview.fingerprint, fingerprints.shopee);
+  assert.equal(preview.legacyShopeeFingerprint, fingerprints.shopee);
+  tables.marketplace_intake_batches = [{ id: 33, batch_fingerprint: fingerprints.shopee }];
+  const { saveMarketplaceIntakePreview } = require('../lib/marketplace-intake') as typeof import('../lib/marketplace-intake');
+  await assert.rejects(saveMarketplaceIntakePreview({ workspaceId, preview, uploadedByEmail: null }), /batch #33/);
+});
+
+test('Shopee confirmation persists the same values as preview and refuses stale tabs', async t => {
+  const h = await saveFixture(t, { 'Harga Awal': 'Rp. 15,000', 'Harga Setelah Diskon': 'Rp. 12,500.00',
+    'Total Pembayaran': 0, 'Dibayar Pembeli': 5000, 'Ongkos Kirim Dibayar oleh Pembeli': 'Rp. 12,500' });
+  delete h.preview.shopeeAmountVersion;
+  await assert.rejects(h.run(), /Buat ulang preview/);
+  assert.deepEqual(h.writes, []);
+  h.preview.shopeeAmountVersion = 2;
+  await h.run();
+  const [order] = h.saved.marketplace_intake_orders;
+  const [line] = h.saved.marketplace_intake_order_lines;
+  assert.equal(order.order_amount, 0);
+  assert.equal(order.mp_shipping_cost_buyer, 12500);
+  assert.equal(line.mp_price_initial, 15000);
+  assert.equal(line.mp_price_after_discount, 12500);
+  assert.equal(line.line_subtotal, 25000);
+});
+
+test('Shopee ScaleV payload honors free shipping and falls back to a quote for missing shipping', async () => {
+  const { resolveOrderShippingCost } = require('../lib/marketplace-upload/scalev') as typeof import('../lib/marketplace-upload/scalev');
+  for (const [charge, estimate, expected] of [[0, 12500, 0], ['', '', 17000], ['', 12500, 12500]] as const) {
+    const file = workbook([{ ...rows.shopee[0], 'Ongkos Kirim Dibayar oleh Pembeli': charge, 'Perkiraan Ongkos Kirim': estimate }]);
+    const [order] = (await parseMarketplaceWorkbook(file)).orders;
+    assert.equal(resolveOrderShippingCost(order, 17000), expected);
+  }
+});
+
+test('Shopee refuses negative shipping and never submits a negative legacy charge', async () => {
+  const { resolveOrderShippingCost } = require('../lib/marketplace-upload/scalev') as typeof import('../lib/marketplace-upload/scalev');
+  for (const field of ['Ongkos Kirim Dibayar oleh Pembeli', 'Perkiraan Ongkos Kirim']) {
+    const file = workbook([{ ...rows.shopee[0], [field]: -500 }]);
+    await assert.rejects(previewMarketplaceIntake({ workspaceId, file }), /tidak boleh negatif/);
+    await assert.rejects(parseMarketplaceWorkbook(file), /tidak boleh negatif/);
+  }
+  const file = workbook([{ ...rows.shopee[0], 'Ongkos Kirim Dibayar oleh Pembeli': 0 }]);
+  const [order] = (await parseMarketplaceWorkbook(file)).orders;
+  assert.equal(resolveOrderShippingCost({ ...order, shippingCost: -500 }, 17000), 17000);
+});
+
+test('Lazada refuses missing order numbers and competing legacy IDs before confirmation', async () => {
+  const row = rows.lazada[0];
+  const file = workbook([{ ...row, orderNumber: '' }]);
+  await assert.rejects(previewMarketplaceIntake({ workspaceId, file }), /Nomor pesanan Lazada/);
+  await assert.rejects(parseMarketplaceWorkbook(file), /Nomor pesanan Lazada/);
+  await assert.rejects(previewMarketplaceIntake({ workspaceId,
+    file: workbook([row, { ...row, orderNumber: '901' }]) }), /tidak unik/);
+  const preview = await previewMarketplaceIntake({ workspaceId, file: workbook([row]) });
+  preview.orders[0].externalOrderId = '900';
+  const { saveMarketplaceIntakePreview } = require('../lib/marketplace-intake') as typeof import('../lib/marketplace-intake');
+  await assert.rejects(saveMarketplaceIntakePreview({ workspaceId, preview, uploadedByEmail: null }), /tidak cocok/);
 });

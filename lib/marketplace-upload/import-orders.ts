@@ -1,4 +1,5 @@
 import { assertLazadaSingleItem } from '../marketplace-lazada-identity';
+import { hasShopeeBuyerCharge } from '../marketplace-shopee-amounts';
 import { describeUnknownError } from './errors';
 import { createServiceSupabase } from '../service-supabase';
 import { aggregateCanonicalLines } from './lines';
@@ -141,7 +142,9 @@ function buildCanonicalOrderFromMarketplaceIntake(
     address: cleanText(order.mp_shipping_address),
     addressNotes: cleanText(order.mp_buyer_note),
     rawAddress: cleanText(order.mp_raw_shipping_address),
-    shippingCost: Number(order.mp_shipping_cost_buyer || order.mp_estimated_shipping_cost || 0),
+    shippingCost: hasShopeeBuyerCharge(lines[0]?.raw_row)
+      ? Number(order.mp_shipping_cost_buyer ?? 0)
+      : Number(order.mp_shipping_cost_buyer || order.mp_estimated_shipping_cost || 0),
     orderAmount: Number(order.order_amount || 0),
     totalWeightGrams,
     lines: aggregateCanonicalLines(normalizedLines),

@@ -20,7 +20,7 @@ import type {
   ManualMemoryRow,
   BusinessRow,
 } from './types';
-import { normalizeIdentifier } from './values';
+import { cleanText, normalizeIdentifier } from './values';
 
 export function buildLineFromBundleCandidate(
   line: CanonicalLine,
@@ -222,7 +222,10 @@ export function summarizeOrderFromLines(
     orderStatus = 'needs_review';
   }
 
-  const computedOrderAmount = order.orderAmount > 0
+  const firstRow = order.lines[0]?.rawRow;
+  const explicitShopeePayment = firstRow?.['No. Pesanan'] &&
+    (cleanText(firstRow['Total Pembayaran']) || cleanText(firstRow['Dibayar Pembeli']));
+  const computedOrderAmount = order.orderAmount > 0 || explicitShopeePayment
     ? order.orderAmount
     : order.lines.reduce((sum, line) => sum + line.lineSubtotal, 0);
 
