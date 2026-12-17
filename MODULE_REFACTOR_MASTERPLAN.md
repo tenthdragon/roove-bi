@@ -1,6 +1,6 @@
 # Masterplan teknis Roove BI
 
-**Pembaruan 16 Desember 2026 WIB** · main dan produksi [e3e00ba](https://github.com/tenthdragon/roove-bi/commit/e3e00ba496bbcaebf08b06f681894cb226d61cac) · fungsi database [e99205b](https://github.com/tenthdragon/roove-bi/commit/e99205b443ebc2aba51ace2800a14f9806514b22) · [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49764027430) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49764027237)
+**Pembaruan 17 Desember 2026 WIB** · main dan produksi [e3e00ba](https://github.com/tenthdragon/roove-bi/commit/e3e00ba496bbcaebf08b06f681894cb226d61cac) · fungsi database [e99205b](https://github.com/tenthdragon/roove-bi/commit/e99205b443ebc2aba51ace2800a14f9806514b22) · [CI](https://github.com/tenthdragon/roove-bi/actions/runs/49764027430) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49764027237)
 
 **Titik awal** — Sebelum tahap 1A, halaman Warehouse berisi 5.200 baris. Setelah [#117](https://github.com/tenthdragon/roove-bi/pull/117) dirilis di `8add6d7`, ukurannya menjadi 4.576 baris.
 
@@ -10,9 +10,9 @@
 
 ## Mulai di sini
 
-**Status** — Tahap 8 dan [#140](https://github.com/tenthdragon/roove-bi/pull/140) sudah di produksi. [Draf #141](https://github.com/tenthdragon/roove-bi/pull/141) memulai tahap 9 dengan pemisahan modul server Marketplace Intake dan Upload. Belum digabung atau dirilis.
+**Status** — Main dan produksi masih di [#140](https://github.com/tenthdragon/roove-bi/pull/140). Tinjauan independen dan CI [#141](https://github.com/tenthdragon/roove-bi/pull/141) lulus. Tiga draf perbaikan terpisah berbasis cabang #141 belum digabung atau dirilis.
 
-**Berikutnya** — Tinjau #141 secara independen dan periksa CI. Validasi perbedaan harga Shopee dan nomor pesanan Lazada sebelum mengubah perhitungan. Blueberry dan Coffee masih menunggu hitung fisik. Koreksi stok belum diizinkan.
+**Berikutnya** — Setelah persetujuan #141, arahkan ketiga draf ke main dan uji ulang. Prioritaskan #143 untuk mencegah penyimpanan tidak lengkap. Validasi format Shopee dan keputusan identitas Lazada sebelum rilis. Blueberry dan Coffee masih menunggu hitung fisik. Koreksi stok belum diizinkan.
 
 **Tujuan** — Lindungi stok dan nilai transaksi, percepat deteksi gangguan, dan mudahkan perubahan tanpa mengubah izin, isolasi workspace, hasil perhitungan atau perilaku pengguna.
 
@@ -52,7 +52,7 @@ Huruf A–E menunjukkan urutan pekerjaan lintas pilar. Nomor 1A–10 di bagian W
 
 ### Antrean terdekat
 
-1. **Tahap 9, pemeriksaan hasil** — Bandingkan [tes pratinjau](tests/marketplace-workbook.test.ts) dengan format ekspor yang dipakai tim. Simulasikan kegagalan penyimpanan dan pengiriman ulang ke ScaleV secara terisolasi. Jangan mengunggah pesanan ke produksi untuk pengujian.
+1. **Tahap 9, integritas** — Periksa jumlah hasil dan penghapusan berantai #143 pada database terisolasi. Gunakan contoh ekspor tersamarkan untuk #142 dan #144. Simulasikan gangguan saat pengiriman ke ScaleV sebelum mencoba ulang. Jangan memproses ulang pesanan produksi.
 2. **Fase B, verifikasi fisik** — Tunggu hasil hitung gudang, cocokkan lot dan mutasi pada waktu hitung. Simulasikan dampak, siapkan cadangan dan minta persetujuan terpisah sebelum koreksi apa pun.
 3. **Tahap 9, antarmuka** — Setelah kontrak server stabil, uji draf, pratinjau, pergantian sumber dan tindakan batch di [Marketplace Intake Manager](components/MarketplaceIntakeManager.tsx) sebelum memisahkannya. Pemeriksaan arsip dan stabilitas pada 18 Desember tetap terpisah.
 
@@ -172,7 +172,7 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 | 6 | Dirilis [#136](https://github.com/tenthdragon/roove-bi/pull/136) | Resolusi katalog dan mapping ScaleV | Prioritas identifier, bundle, pemilik produk dan workspace |
 | 7 | Dirilis [#137](https://github.com/tenthdragon/roove-bi/pull/137) | Rekonsiliasi, reversal dan backfill | FIFO, webhook berulang, pembatalan, retur dan saldo tanpa mutasi ganda |
 | 8 | Dirilis [#139](https://github.com/tenthdragon/roove-bi/pull/139) | Pemeriksaan tipe Warehouse dan kompatibilitas API lama | 55 ekspor aksi, izin, halaman, rute perbaikan dan pemisahan worker pada hasil build |
-| 9 | [Draf #141](https://github.com/tenthdragon/roove-bi/pull/141) | Marketplace Intake dan Upload | Server dipisah. Uji berkas per kanal, pencocokan dan izin. Lanjutkan uji kegagalan dan antarmuka |
+| 9 | Draf #141–144 | Marketplace Intake dan Upload | Review independen refaktor server lulus. Perbaikan integritas terpisah masih perlu review. Lanjutkan uji kegagalan pengiriman dan antarmuka |
 | 10 | Belum mulai | Webhook ScaleV | Pisahkan penanganan per kejadian. Pastikan autentikasi, isolasi bisnis dan pemrosesan ulang tetap benar |
 
 ### Batas tahap pertama
@@ -246,6 +246,10 @@ Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singka
 | 16 Des 2026 | B · Pemrosesan ulang | [#140](https://github.com/tenthdragon/roove-bi/pull/140) · Satu nomor memilih tiga pesanan lintas tanggal pada simulasi versi lama. Kini pencarian memakai hari WIB dan berhenti sebelum rekonsiliasi jika ambigu atau hasilnya terpotong. Skrip CS memerlukan satu `--workspace=SLUG_OR_UUID`, termasuk saat simulasi. | 324 tes Warehouse lulus lokal, termasuk [sembilan skenario skrip](tests/warehouse-cs-backfill.test.ts) dengan layanan tiruan dan empat skenario antrean. Tinjauan ulang lulus 58 tes setelah perbaikan validasi rincian, perlindungan data utama pesanan dan penolakan antrean yang tidak lengkap. Pemeriksaan tipe aplikasi dan Warehouse, lint, build serta daftar aksi lulus. | Kode penjual di antrean bisa berbeda dari kode bisnis sumber. Hindari menebak identitasnya. Penulisan pesanan, rincian dan rekonsiliasi CS masih terpisah sehingga kegagalan parsial perlu diperiksa sebelum mengulang. Tanpa migrasi atau pemrosesan ulang di produksi. |
 | 16 Des 2026 | B · Rilis #140 | Review independen dan perbaikan tiga temuan. [CI main](https://github.com/tenthdragon/roove-bi/actions/runs/49764027430) dan [integritas](https://github.com/tenthdragon/roove-bi/actions/runs/49764027237) lulus. | Main dan produksi `e3e00ba496bbcaebf08b06f681894cb226d61cac`, 16.34 WIB, build `Ay4T5nZK2roDFBpfKa1wO`. Tanpa migrasi. Dua tabel harian identik, 38 produk dan 15 pesanan perlu pemetaan. RTS 48 tertunda, 3.397 selesai, 64 unit menunggu. HTTP 200 dan worker normal. | Skrip CS tidak dijalankan. Pemeriksaan rincian kosong dan penyimpanan masih terpisah. Jangan menjalankan bersamaan dengan penulis lain. |
 | 16 Des 2026 | D · 9 · Server | [Draf #141](https://github.com/tenthdragon/roove-bi/pull/141) · Dua berkas awal 3.438 dan 2.201 baris menjadi 19 dan 6 baris ekspor. Modul terbesar 663 baris. [Intake](lib/marketplace-intake/preview.ts) dan [Upload](lib/marketplace-upload/workbook.ts) memakai [pembacaan lembar pertama](lib/marketplace-sheet.ts) yang sama. Pratinjau otomatis membaca berkas sekali. | Belum dirilis. 168 tes lokal termasuk 13 tes baru, pemeriksaan tipe, lint, build dan daftar aksi lulus. Tujuh keluaran sintetis identik selain waktu pembuatan, 19 ekspor publik tetap dan 110 fungsi identik. | Pada contoh sintetis Shopee dua unit berharga `12.500`, subtotal Intake 25.000 dan Upload 25. Contoh Lazada memakai ID item 12 di Intake dan nomor pesanan 900 di Upload, subtotal 25.000 dan 24.000. Perbedaan lama dipertahankan. Validasi dengan tim sebelum mengubah nilai atau identitas. Belum menguji simpan dan kirim nyata. |
+| 17 Des 2026 | D · 9 · Review | [#141](https://github.com/tenthdragon/roove-bi/pull/141) · Agen terpisah memverifikasi 19 ekspor, 168 tes dan empat simulasi penyimpanan. Tiga risiko lama terkonfirmasi. | Empat pemeriksaan CI lulus. Belum dirilis. | Ketiga draf berikut berdiri sendiri di atas #141. Simulasi gabungan tiga perubahan tanpa konflik, 182 tes lulus. |
+| 17 Des 2026 | B · Nominal Shopee | [#142](https://github.com/tenthdragon/roove-bi/pull/142) · Harga teks 12.500 untuk dua unit menjadi Rp25.000 di kedua jalur. Input angka Excel dibedakan dari teks dan nol tidak diganti harga awal. | 172 tes lokal dan CI lulus. Belum dirilis. | Validasi berkas tim. Perubahan nilai bisa mengubah sidik berkas lama. Jangan unggah ulang data historis. |
+| 17 Des 2026 | B · Kelengkapan Intake | [#143](https://github.com/tenthdragon/roove-bi/pull/143) · Periksa jumlah header dan rincian, pasangan ID dan nomor, serta hasil pembersihan batch baru di workspace terkait. | 174 tes lokal dan CI lulus. Belum dirilis. | Permintaan HTTP masih terpisah. Verifikasi count dan cascade migrasi 119 secara terisolasi. |
+| 17 Des 2026 | B · Identitas Lazada | [#144](https://github.com/tenthdragon/roove-bi/pull/144) · Usulan menahan pesanan beberapa item seperti modul ekspor CSV. Urutan baris tidak menentukan ID pratinjau. Validasi konfirmasi lama dan rincian tersimpan sebelum kirim. | 172 tes lokal, lint dan build lulus. Belum dirilis. | Perlu keputusan bisnis sebelum promosi. Pertahankan ID satu item per jalur dan perbedaan unitPrice dengan paidPrice. Jangan mengubah transaksi lama. |
 
 Migrasi `20261215020809_warehouse_rts_queue_page.sql` tercatat sebagai `20261215023641`. Tiga halaman menampilkan 25, 25 dan 3 retur unik. ID dan urutan cocok dengan database. Pencarian retur lama berhasil. Bila sinkronisasi mengubah urutan, pilih ulang Pending.
 
