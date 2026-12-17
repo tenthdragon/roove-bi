@@ -199,13 +199,14 @@ type SaveOptions = {
   cleanupFails?: boolean;
 };
 
-async function saveFixture(t: import('node:test').TestContext) {
+async function saveFixture(t: import('node:test').TestContext, extra: TestRow = {}) {
   tables.scalev_catalog_identifiers = [{ identifier: 'ABC', entity_key: 'bundle:8',
     entity_label: 'Example Shop Sample', scalev_bundle_id: 8, source: 'bundle.custom_id' }];
   const preview = await previewMarketplaceIntake({ workspaceId,
-    file: workbook([rows.shopee[0], { ...rows.shopee[0], 'No. Pesanan': 'S02' }]) });
+    file: workbook([{ ...rows.shopee[0], ...extra }, { ...rows.shopee[0], 'No. Pesanan': 'S02' }]) });
   assert.equal(preview.summary.readyOrders, 2);
   const writes: string[] = [];
+  const saved: Record<string, TestRow[]> = {};
   const deleted: TestRow[] = [];
   const options: SaveOptions = {};
   tables.marketplace_intake_batches = [];
@@ -213,6 +214,7 @@ async function saveFixture(t: import('node:test').TestContext) {
     return {
       insert(payload: TestRow | TestRow[], settings?: { count: string }) {
         writes.push(table);
+        saved[table] = Array.isArray(payload) ? payload : [payload];
         for (const row of Array.isArray(payload) ? payload : [payload]) {
           assert.equal(row.workspace_id, workspaceId);
         }
@@ -253,7 +255,7 @@ async function saveFixture(t: import('node:test').TestContext) {
   t.mock.method(service, 'createServiceSupabase', () => ({ from: saveFrom }));
   const { saveMarketplaceIntakePreview } = require('../lib/marketplace-intake') as typeof import('../lib/marketplace-intake');
   const run = () => saveMarketplaceIntakePreview({ workspaceId, preview, uploadedByEmail: null });
-  return { run, options, writes, deleted };
+  return { run, options, writes, deleted, saved, preview };
 }
 
 for (const fault of ['truncate', 'duplicateId', 'wrongRef', 'shortLines'] as const) {
@@ -351,7 +353,7 @@ test('Shopee CSV preserves localized amounts without scaling quantities, includi
       assert.ok(preview.legacyShopeeFingerprint);
     }
   }
-  for (const value of ['2.5', '2 units', '0', '-1']) {
+  for (const value of ['2.5', '2 units', '0', '-1', '2.000', '2,000']) {
     const file = workbook([{ ...rows.shopee[0], Jumlah: value }]);
     await assert.rejects(previewMarketplaceIntake({ workspaceId, file }), /Jumlah Shopee/);
     await assert.rejects(parseMarketplaceWorkbook(file), /Jumlah Shopee/);
@@ -381,4 +383,30 @@ test('Shopee checks pre-fix fingerprints before inserting a corrected preview', 
   tables.marketplace_intake_batches = [{ id: 33, batch_fingerprint: fingerprints.shopee }];
   const { saveMarketplaceIntakePreview } = require('../lib/marketplace-intake') as typeof import('../lib/marketplace-intake');
   await assert.rejects(saveMarketplaceIntakePreview({ workspaceId, preview, uploadedByEmail: null }), /batch #33/);
+});
+
+test('Shopee confirmation persists the same values as preview and refuses stale tabs', async t => {
+  const h = await saveFixture(t, { 'Harga Awal': 'Rp. 15,000', 'Harga Setelah Diskon': 'Rp. 12,500.00',
+    'Total Pembayaran': 0, 'Dibayar Pembeli': 5000, 'Ongkos Kirim Dibayar oleh Pembeli': 'Rp. 12,500' });
+  delete h.preview.shopeeAmountVersion;
+  await assert.rejects(h.run(), /Buat ulang preview/);
+  assert.deepEqual(h.writes, []);
+  h.preview.shopeeAmountVersion = 2;
+  await h.run();
+  const [order] = h.saved.marketplace_intake_orders;
+  const [line] = h.saved.marketplace_intake_order_lines;
+  assert.equal(order.order_amount, 0);
+  assert.equal(order.mp_shipping_cost_buyer, 12500);
+  assert.equal(line.mp_price_initial, 15000);
+  assert.equal(line.mp_price_after_discount, 12500);
+  assert.equal(line.line_subtotal, 25000);
+});
+
+test('Shopee ScaleV payload honors free shipping and falls back to a quote for missing shipping', async () => {
+  const { resolveOrderShippingCost } = require('../lib/marketplace-upload/scalev') as typeof import('../lib/marketplace-upload/scalev');
+  for (const [charge, estimate, expected] of [[0, 12500, 0], ['', '', 17000], ['', 12500, 12500]] as const) {
+    const file = workbook([{ ...rows.shopee[0], 'Ongkos Kirim Dibayar oleh Pembeli': charge, 'Perkiraan Ongkos Kirim': estimate }]);
+    const [order] = (await parseMarketplaceWorkbook(file)).orders;
+    assert.equal(resolveOrderShippingCost(order, 17000), expected);
+  }
 });

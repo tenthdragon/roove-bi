@@ -235,6 +235,7 @@ export type MarketplaceIntakePreview = {
   sourceOrderDate: string | null;
   sourceHeaders: string[];
   fingerprint: string;
+  shopeeAmountVersion?: 2;
   legacyShopeeFingerprint?: string;
   rowCount: number;
   platform: MarketplaceIntakePlatform;

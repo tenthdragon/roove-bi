@@ -82,6 +82,10 @@ export async function saveMarketplaceIntakePreview(input: {
     throw new Error('Business preview berubah. Refresh preview lalu coba simpan lagi.');
   }
 
+  if (sourceConfig.parserFamily === 'shopee' && preview.shopeeAmountVersion !== 2) {
+    throw new Error('Format nominal Shopee sudah diperbarui. Buat ulang preview sebelum menyimpan.');
+  }
+
   const bundleCatalog = await loadBundleCatalog(input.workspaceId, business.id);
   const bundleById = new Map<number, BundleCatalogRow>(bundleCatalog.map((bundle) => [bundle.scalev_bundle_id, bundle]));
   const selectionMap = new Map<string, MarketplaceIntakeManualSelectionInput>();

@@ -1,3 +1,4 @@
+import { hasShopeeBuyerCharge } from '../marketplace-shopee-amounts';
 import { SCALEV_BASE_URL, PHYSICAL_PAYMENT_METHOD } from './settings';
 import type {
   ImportContext,
@@ -327,6 +328,11 @@ function pickBestCourier(
   return scored[0].candidate;
 }
 
+export function resolveOrderShippingCost(order: CanonicalOrder, courierCost: number | null) {
+  const explicit = order.platform === 'shopee' && hasShopeeBuyerCharge(order.lines[0]?.rawRow);
+  return Math.round(order.shippingCost > 0 || explicit ? order.shippingCost : courierCost || 0);
+}
+
 export async function buildScalevPayload(
   context: ImportContext,
   business: BusinessRow,
@@ -407,7 +413,7 @@ export async function buildScalevPayload(
     postal_code: order.postalCode,
     warehouse_unique_id: warehouse.warehouse.unique_id,
     courier_service_id: courier.courier_service.id,
-    shipping_cost: order.shippingCost > 0 ? Math.round(order.shippingCost) : Math.round(courier.cost || 0),
+    shipping_cost: resolveOrderShippingCost(order, courier.cost),
     shipment_provider_code: courier.shipment_provider_code || undefined,
     notes: `Imported from ${salesChannelForPlatform(order.platform)} via app`,
   };

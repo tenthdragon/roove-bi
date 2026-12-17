@@ -223,6 +223,7 @@ export async function previewMarketplaceIntake(input: {
     sourceOrderDate,
     sourceHeaders: headers,
     fingerprint,
+    ...(sourceConfig.parserFamily === 'shopee' ? { shopeeAmountVersion: 2 as const } : {}),
     ...(legacyShopeeFingerprint && legacyShopeeFingerprint !== fingerprint ? { legacyShopeeFingerprint } : {}),
     rowCount,
     platform: sourceConfig.platform,

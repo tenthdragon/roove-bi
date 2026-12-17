@@ -27,10 +27,16 @@ export function shopeeQuantity(value: string | undefined): number {
   const text = value?.trim();
   if (!text) return 1;
   const quantity = Number(text.replace(',', '.'));
-  if (!/^\d+(?:[.,]0+)?$/.test(text) || !Number.isSafeInteger(quantity) || quantity < 1) {
+  if (!/^\d+(?:[.,]0{1,2})?$/.test(text) || !Number.isSafeInteger(quantity) || quantity < 1) {
     throw new Error('Jumlah Shopee harus bilangan bulat positif.');
   }
   return quantity;
+}
+
+// An explicit zero buyer charge must not be replaced by a courier quote.
+export function hasShopeeBuyerCharge(row?: Record<string, string> | null): boolean {
+  return !!String(row?.['No. Pesanan'] ?? '').trim()
+    && !!String(row?.['Ongkos Kirim Dibayar oleh Pembeli'] ?? '').trim();
 }
 
 export function shopeeAmounts(row: Record<string, string>, quantity: number) {
