@@ -27,6 +27,7 @@ export type MarketplaceIntakeWorkspaceLineRow = {
 };
 
 export type MarketplaceIntakeWorkspaceOrderRow = {
+  dispatchState?: 'accepted' | 'uncertain' | 'pending' | 'legacy' | 'available';
   id: number;
   batchId: number;
   batchFilename: string;
@@ -551,6 +552,15 @@ export async function listMarketplaceIntakeWorkspace(input: {
     }),
   ]);
 
+  const scheduled = shipmentOrders.filter(order => order.warehouseStatus === 'scheduled');
+  if (scheduled.length) {
+    const { data, error } = await createServiceSupabase().rpc('marketplace_scalev_dispatch_states', {
+      p_workspace: input.workspaceId,
+      p_order_ids: scheduled.map(order => order.id),
+    });
+    if (error) throw error;
+    for (const order of scheduled) order.dispatchState = data?.[order.id] ?? 'uncertain';
+  }
   return {
     shipmentDate,
     summary: {

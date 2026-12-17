@@ -42,7 +42,9 @@ function preview(filename: string) {
   };
 }
 
-async function withManager(run: (root: ReactTestInstance, reads: string[], writes: unknown[]) => Promise<void>) {
+async function withManager(run: (root: ReactTestInstance, reads: string[], writes: unknown[]) => Promise<void>,
+  options: { delayedShopee?: Promise<void>; mixed?: boolean } = {},
+) {
   const original = globalThis.fetch;
   const reads: string[] = [];
   const writes: unknown[] = [];
@@ -65,6 +67,7 @@ async function withManager(run: (root: ReactTestInstance, reads: string[], write
     if (path === '/api/marketplace-intake/workspace') {
       const key = url.searchParams.get('sourceKey')!;
       reads.push(key);
+      if (key === shopee.sourceKey) await options.delayedShopee;
       const stagedOrders = (key === shopee.sourceKey ? [11, 12, 13] : [99]).map(id => ({
         id, batchId: id === 13 ? 1 : 2, batchFilename: 'batch.xlsx', warehouseStatus: 'staged',
         externalOrderId: 'order-' + id, warehouseNote: 'Check SKU',
@@ -73,8 +76,13 @@ async function withManager(run: (root: ReactTestInstance, reads: string[], write
       }));
       const shipmentOrders = key === tiktok.sourceKey ? [
         { ...stagedOrders[0], id: 101, batchId: 8, warehouseStatus: 'hold' },
-        { ...stagedOrders[0], id: 102, batchId: 7, warehouseStatus: 'scheduled', batchScalevLastReconcileStatus: 'partial' },
+        { ...stagedOrders[0], id: 102, dispatchState: 'available', batchId: 7, warehouseStatus: 'scheduled', batchScalevLastReconcileStatus: 'partial' },
       ] : [];
+      if (options.mixed && key === tiktok.sourceKey) {
+        for (const state of ['accepted', 'pending', 'uncertain', 'legacy']) {
+          shipmentOrders.push({ ...shipmentOrders[1], id: 200 + shipmentOrders.length, dispatchState: state });
+        }
+      }
       return Response.json({ stagedOrders, shipmentOrders, summary: {} });
     }
     unexpected.push(path);
@@ -164,6 +172,34 @@ test('Only a scheduled shipment enables the ScaleV upload and sends the active s
     assert.deepEqual(push.map(button => button.props.disabled), [true, true, false]);
     assert.ok(root.findAllByType('button').some(b => b.children.includes('Lanjut Tarik ID')));
     await act(async () => push[2].props.onClick());
-    assert.deepEqual(writes, [{ batchId: 7, shipmentDate: date, statuses: ['scheduled'], createType: 'regular' }]);
+    assert.deepEqual(writes, [{ batchId: 7, sourceKey: tiktok.sourceKey, orderIds: [102], shipmentDate: date, statuses: ['scheduled'], createType: 'regular' }]);
   });
+});
+
+test('A late Shopee response cannot replace an active TikTok batch', async () => {
+  let finish!: () => void;
+  const delayedShopee = new Promise<void>(resolve => { finish = resolve; });
+  await withManager(async (root, reads, writes) => {
+    const source = root.findByProps({ value: 'all' });
+    await act(async () => source.props.onChange({ target: { value: shopee.sourceKey } }));
+    assert.equal(root.findAllByType('button').filter(b => b.children.includes('Shipped Semua')).length, 0);
+    await act(async () => source.props.onChange({ target: { value: tiktok.sourceKey } }));
+    assert.deepEqual(reads, ['all', shopee.sourceKey, tiktok.sourceKey]);
+    await act(async () => finish());
+    const send = root.findAllByType('button').find(b => b.children.includes('Push ke Scalev') && !b.props.disabled)!;
+    await act(async () => send.props.onClick());
+    assert.equal(writes.length, 1);
+    assert.deepEqual((writes[0] as {orderIds: number[]}).orderIds, [102]);
+  }, { delayedShopee });
+});
+
+test('A mixed batch explicitly sends only new orders, including when legacy and pending orders are present', async () => {
+  await withManager(async (root, _, writes) => {
+    await act(async () => root.findByProps({ value: 'all' }).props.onChange({ target: { value: tiktok.sourceKey } }));
+    const send = root.findAllByType('button').find(b => b.children.includes('Kirim 1 pesanan baru'))!;
+    assert.equal(send.props.disabled, false);
+    await act(async () => send.props.onClick());
+    assert.equal(writes.length, 1);
+    assert.deepEqual((writes[0] as {orderIds: number[]}).orderIds, [102]);
+  }, { mixed: true });
 });

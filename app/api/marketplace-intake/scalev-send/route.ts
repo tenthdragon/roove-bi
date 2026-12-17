@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireDashboardRoles } from '@/lib/dashboard-access';
 import { limitByIp, rejectMissingDashboardSession, rejectUntrustedOrigin } from '@/lib/request-hardening';
 import { createServerSupabase } from '@/lib/supabase-server';
-import { sendMarketplaceIntakeBatchToScalev } from '@/lib/marketplace-intake-scalev-send';
+import { MarketplaceDispatchConflict, MarketplaceDispatchUncertain, sendMarketplaceIntakeBatchToScalev } from '@/lib/marketplace-intake-scalev-send';
 
 export const maxDuration = 250;
 
@@ -52,6 +52,8 @@ export async function POST(req: NextRequest) {
     const result = await sendMarketplaceIntakeBatchToScalev({
       workspaceId,
       batchId,
+      sourceKey: String(body?.sourceKey ?? '').trim(),
+      selectedOrderIds: Array.isArray(body?.orderIds) ? body.orderIds : [],
       shipmentDate,
       includeWarehouseStatuses,
       createType,
@@ -64,6 +66,9 @@ export async function POST(req: NextRequest) {
       ...result,
     });
   } catch (error: any) {
+    if (error instanceof MarketplaceDispatchConflict || error instanceof MarketplaceDispatchUncertain) {
+      return NextResponse.json({ error: error.message, refresh: true }, { status: 409 });
+    }
     console.error('Marketplace intake Scalev send error:', error);
     return NextResponse.json(
       { error: error.message || 'Gagal mengirim batch intake ke Scalev.' },
