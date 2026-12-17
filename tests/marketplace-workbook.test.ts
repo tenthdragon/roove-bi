@@ -19,14 +19,14 @@ const rows = {
   lazada: ['12', '2'].map(orderItemId => ({ orderNumber: '900', orderItemId, sellerSku: 'ABC',
     itemName: 'Sample', unitPrice: 12500, paidPrice: 12000, createTime: created, trackingCode: 'SHIP' })),
 };
-const ids = { shopee: 'S01', tiktok: 'T01', blibli: 'B01', lazada: '12' };
+const ids = { shopee: 'S01', tiktok: 'T01', blibli: 'B01', lazada: '900' };
 
-// Capture the pre-refactor keys so a parser change cannot silently defeat duplicate detection.
+// Only held multi-item Lazada previews change keys. No new key is saved for these orders.
 const fingerprints = {
   shopee: 'e8600e571025a850cdd0df412a5d9522edcb46fc1b9722206549baec6f0740cb',
   tiktok: '266859d4baede3290d2bc07ebe0f08a6b8d8c1b49e09b0311e939033ca016fec',
   blibli: '42968f05609268448b657701b253409195811cc9044e34bac9376e5564f7bd3f',
-  lazada: 'cd9ee278a33b56339c84b5ad9f42e9ada9b300e0f15302d3c21f836612f7ab37',
+  lazada: '01d9f79ab405efb9d52af61f9612cee82fcceb420331ebf7ff758f9d18d5fa90',
 };
 
 function workbook(data: object[]) {
@@ -131,6 +131,65 @@ for (const platform of Object.keys(rows) as MarketplaceIntakePlatform[]) {
     assert.equal(order.lines[0].lineSubtotal, { lazada: 24000, shopee: 25, tiktok: 25000 }[platform]);
   });
 }
+
+test('Lazada holds multi-item orders despite complete store matches, independent of row order', async () => {
+  tables.scalev_catalog_identifiers = [{ identifier: 'ABC', entity_key: 'bundle:8',
+    entity_label: 'Example Shop Sample', scalev_bundle_id: 8, source: 'bundle.custom_id' }];
+  const preview = await previewMarketplaceIntake({ workspaceId, file: workbook(rows.lazada) });
+  const reversed = await previewMarketplaceIntake({ workspaceId, file: workbook([...rows.lazada].reverse()) });
+  assert.equal(preview.fingerprint, reversed.fingerprint);
+  assert.equal(preview.summary.identifiedLines, 1);
+  assert.equal(preview.summary.readyOrders, 0);
+  assert.equal(preview.orders[0].orderStatus, 'needs_review');
+  assert.ok(preview.orders[0].issueCodes.includes('lazada_multi_item'));
+  const { saveMarketplaceIntakePreview } = require('../lib/marketplace-intake');
+  // An older tab may still say ready, have no review marker and only one aggregated SKU.
+  preview.orders[0].issueCodes = [];
+  preview.orders[0].orderStatus = 'ready';
+  delete preview.orders[0].rawMeta.orderItemIds;
+  await assert.rejects(saveMarketplaceIntakePreview({ workspaceId, preview, uploadedByEmail: null }), /Lazada.*ditinjau/);
+});
+
+test('Lazada keeps single-item IDs and amounts on both paths', async () => {
+  const file = workbook([rows.lazada[0]]);
+  const preview = await previewMarketplaceIntake({ workspaceId, file });
+  assert.equal(preview.orders[0].externalOrderId, '12');
+  assert.equal(preview.orders[0].rawMeta.marketplaceOrderNumber, '900');
+  assert.equal(preview.orders[0].lines[0].lineSubtotal, 12500);
+  assert.ok(!preview.orders[0].issueCodes.includes('lazada_multi_item'));
+  const result = await parseMarketplaceWorkbook(file);
+  assert.equal(result.orders[0].externalId, '900');
+  assert.equal(result.orders[0].lines[0].lineSubtotal, 12000);
+});
+
+test('Lazada never starts an import for a held order, including duplicated source rows', async () => {
+  const { importMarketplaceWorkbook, importSingleMarketplaceOrderFromWorkbook } = require('../lib/marketplace-upload');
+  for (const second of [rows.lazada[1], rows.lazada[0], { ...rows.lazada[1], sellerSku: 'XYZ' }]) {
+    const file = workbook([{ ...rows.lazada[0], orderNumber: '800' }, rows.lazada[0], second]);
+    const input = { file, workspaceId, uploadedBy: null };
+    await assert.rejects(importMarketplaceWorkbook(input), /Lazada.*900.*ditinjau/);
+    await assert.rejects(importSingleMarketplaceOrderFromWorkbook({ ...input, externalId: '900' }), /Lazada.*900.*ditinjau/);
+  }
+});
+
+test('Lazada verifies historical lines before building a ScaleV export, even if metadata was lost', async t => {
+  const { buildScalevOpsProjectionForBatch } = require('../lib/marketplace-intake-scalev-export');
+  tables.marketplace_intake_batches = [{ id: 4, source_key: 'lazada_demo' }];
+  tables.marketplace_intake_source_store_scopes = [];
+  tables.marketplace_intake_orders = [{ id: 1, external_order_id: '12', line_count: 1, raw_meta: {} }];
+  tables.marketplace_intake_order_lines = [{ intake_order_id: 1, quantity: 2, raw_row: rows.lazada[0] }];
+  t.mock.method(require('../lib/service-supabase'), 'createServiceSupabase', () => ({
+    from(table: string) {
+      const query = from(table);
+      return Object.assign(query, { single: () => query.maybeSingle() });
+    },
+  }));
+  await assert.rejects(buildScalevOpsProjectionForBatch({ workspaceId, batchId: 4 }), /Lazada.*900.*ditinjau/);
+  // A paginated response must not make one line of a two-line order look safe.
+  tables.marketplace_intake_orders[0].line_count = 2;
+  tables.marketplace_intake_order_lines[0].quantity = 1;
+  await assert.rejects(buildScalevOpsProjectionForBatch({ workspaceId, batchId: 4 }), /Lazada.*900.*ditinjau/);
+});
 
 test('Intake resolves seller aliases against the store scope without changing the source fingerprint', async () => {
   const file = workbook(rows.shopee);

@@ -252,6 +252,7 @@ export type ImportContext = {
 export type IntakeOrderCreateRow = {
   id: number;
   external_order_id: string;
+  line_count: number;
   recipient_name: string | null;
   customer_label: string | null;
   tracking_number: string | null;

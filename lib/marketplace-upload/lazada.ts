@@ -7,7 +7,7 @@ export function parseLazadaOrders(rows: Record<string, string>[]): CanonicalOrde
 
   for (const row of rows) {
     const externalId = cleanText(row.orderNumber);
-    if (!externalId) continue;
+    if (!externalId) throw new Error('Nomor pesanan Lazada kosong. Periksa file sebelum memproses.');
     const existing = orders.get(externalId);
     const line: CanonicalLine = {
       sku: cleanText(row.sellerSku) || cleanText(row.lazadaSku),

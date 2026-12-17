@@ -1,6 +1,8 @@
 // @ts-nocheck
 'use client';
 
+import { LAZADA_REVIEW, needsLazadaReview } from '@/lib/marketplace-lazada-identity';
+
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { invalidateAll } from '@/lib/dashboard-cache';
 import { useMarketplaceIntakeSources } from '@/lib/use-marketplace-intake-sources';
@@ -879,6 +881,10 @@ export default function MarketplaceIntakeManager() {
         }
       }
 
+      if (preview.platform === 'lazada' && needsLazadaReview(lines, order.rawMeta?.orderItemIds)) {
+        orderStatus = 'needs_review';
+        issueCodes.add(LAZADA_REVIEW);
+      }
       if (lines.some((line) => line.effectiveStatus === 'store_unmapped')) {
         issueCodes.add('store_classifier_missing');
       }
@@ -2646,7 +2652,9 @@ export default function MarketplaceIntakeManager() {
                           <div style={{ fontSize: 12, color: 'var(--dim)' }}>{order.finalStoreResolution}</div>
                         </div>
                         <div style={{ color: 'var(--dim)', fontSize: 12 }}>
-                          {(order.issueCodes || []).length ? order.issueCodes.join(', ') : 'Tidak ada'}
+                          {order.issueCodes?.includes(LAZADA_REVIEW)
+                            ? 'Pesanan Lazada berisi beberapa item. Periksa identitas pesanan sebelum melanjutkan.'
+                            : (order.issueCodes || []).length ? order.issueCodes.join(', ') : 'Tidak ada'}
                         </div>
                         <div><StatusPill status={order.orderStatus} /></div>
                         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>

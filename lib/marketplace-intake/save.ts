@@ -1,3 +1,4 @@
+import { assertLazadaSingleItem, lazadaSingleId } from '../marketplace-lazada-identity';
 import { resolveMarketplaceIntakeFeeFinancials } from '../marketplace-intake-fee';
 import { resolveMarketplaceIntakeSourceConfig } from '../marketplace-intake-source-store-scopes';
 import type { MarketplaceIntakePlatform } from '../marketplace-intake-sources';
@@ -74,6 +75,21 @@ export async function saveMarketplaceIntakePreview(input: {
   }
   if (Number(preview.source.businessId || 0) !== business.id) {
     throw new Error('Business preview berubah. Refresh preview lalu coba simpan lagi.');
+  }
+
+  // Re-check the raw order at confirmation, including previews from older tabs.
+  if (sourceConfig.platform === 'lazada') {
+    const seen = new Set<string>();
+    for (const order of preview.orders) {
+      const row = order.lines[0]?.rawRow;
+      const number = cleanText(row?.orderNumber);
+      assertLazadaSingleItem(number || order.externalOrderId, order.lines, order.rawMeta?.orderItemIds);
+      if (!number || seen.has(number) || order.externalOrderId !== lazadaSingleId(row) ||
+          (order.rawMeta?.marketplaceOrderNumber && order.rawMeta.marketplaceOrderNumber !== number)) {
+        throw new Error('Identitas pesanan Lazada tidak cocok. Periksa item dan buat ulang pratinjau.');
+      }
+      seen.add(number);
+    }
   }
 
   const bundleCatalog = await loadBundleCatalog(input.workspaceId, business.id);
@@ -180,6 +196,10 @@ export async function saveMarketplaceIntakePreview(input: {
         rawRow: line.rawRow,
       })),
       rawMeta: {
+        ...(sourceConfig.platform === 'lazada' ? {
+          marketplaceOrderNumber: cleanText(order.lines[0].rawRow.orderNumber),
+          orderItemIds: [cleanText(order.lines[0].rawRow.orderItemId) || cleanText(order.lines[0].rawRow.lazadaId)].filter(Boolean),
+        } : {}),
         marketplaceStatus: String(order.rawMeta?.marketplaceStatus || ''),
         cancellationStatus: String(order.rawMeta?.cancellationStatus || ''),
         shipByDeadlineAt: String(order.rawMeta?.shipByDeadlineAt || ''),
