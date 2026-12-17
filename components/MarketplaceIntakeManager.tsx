@@ -116,7 +116,9 @@ function FeedbackNotice({ message, compact = false }) {
       color: 'var(--tone-green)',
       border: 'rgba(34,197,94,0.24)',
     }
-    : message.type === 'error'
+    : message.type === 'warning'
+      ? { bg: 'rgba(245,158,11,0.12)', color: 'var(--text-primary)', border: 'rgba(245,158,11,0.45)' }
+      : message.type === 'error'
       ? {
         bg: 'rgba(239,68,68,0.12)',
         color: 'var(--tone-red)',
@@ -315,6 +317,9 @@ export default function MarketplaceIntakeManager() {
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState('');
   const [workspace, setWorkspace] = useState(null);
+  const workspaceRequest = useRef(0);
+  const currentSource = useRef('all');
+  const workspaceBusy = Boolean(workspaceActionLoading || scalevSendingBatchKey || scalevReconcilingBatchKey || appPromotingBatchKey || confirming);
   const workspaceSourceOptions = useMemo(() => [
     { sourceKey: 'all', sourceLabel: 'Semua Marketplace', businessCode: 'ALL' },
     ...marketplaceSources,
@@ -466,6 +471,7 @@ export default function MarketplaceIntakeManager() {
 
   useEffect(() => {
     loadWorkspace(getCurrentDateValue());
+    return () => { workspaceRequest.current += 1; };
   }, [sourceKey]);
 
   useEffect(() => {
@@ -903,6 +909,9 @@ export default function MarketplaceIntakeManager() {
   }
 
   async function loadWorkspace(date) {
+    if (currentSource.current !== sourceKey) return;
+    const request = ++workspaceRequest.current;
+    setWorkspace(null);
     const shipmentDate = String(date || getCurrentDateValue());
     setWorkspaceLoading(true);
     setWorkspaceError('');
@@ -916,13 +925,16 @@ export default function MarketplaceIntakeManager() {
         throw new Error(data.error || 'Gagal membaca workspace warehouse.');
       }
 
+      if (request !== workspaceRequest.current) return;
+      if (data.shipmentDate && data.shipmentDate !== shipmentDate) throw new Error('Tanggal workspace berubah. Muat ulang data.');
       setWorkspace(data);
     } catch (err) {
+      if (request !== workspaceRequest.current) return;
       console.error(err);
       setWorkspace(null);
       setWorkspaceError(err?.message || 'Gagal membaca workspace warehouse.');
     } finally {
-      setWorkspaceLoading(false);
+      if (request === workspaceRequest.current) setWorkspaceLoading(false);
     }
   }
 
@@ -1482,7 +1494,9 @@ export default function MarketplaceIntakeManager() {
     }
   }
 
-  async function handlePushBatchToScalev(batchId, shipmentDate = workspaceDate) {
+  async function handlePushBatchToScalev(batchId, orderIds) {
+    if (!orderIds.length || workspaceLoading || workspaceBusy || currentSource.current !== sourceKey) return;
+    const shipmentDate = workspaceDate;
     const batchKey = String(batchId || '');
     if (!batchKey) return;
     const targetShipmentDate = cleanText(shipmentDate) || workspaceDate || getCurrentDateValue();
@@ -1497,6 +1511,8 @@ export default function MarketplaceIntakeManager() {
         body: JSON.stringify({
           batchId,
           shipmentDate: targetShipmentDate,
+          sourceKey,
+          orderIds,
           statuses: ['scheduled'],
           createType: 'regular',
         }),
@@ -1509,18 +1525,19 @@ export default function MarketplaceIntakeManager() {
       setWorkspaceDate(targetShipmentDate);
       await loadWorkspace(targetShipmentDate);
       setMessage({
-        type: 'success',
+        type: data.recordingWarning || data.reconcileError ? 'warning' : 'success',
         scope: 'batch',
         batchId,
-        text: data.reconcile
+        text: data.recordingWarning || (data.reconcile
           ? `Batch #${batchId} berhasil dikirim ke Scalev (${fmtNumber(data.rowCount || 0)} row, shipment ${fmtDateLabel(targetShipmentDate)}). Tarik ID: ${formatReconcileSuccessText(data.reconcile)}.`
           : data.reconcileError
             ? `Batch #${batchId} berhasil dikirim ke Scalev (${fmtNumber(data.rowCount || 0)} row, shipment ${fmtDateLabel(targetShipmentDate)}). Tarik ID belum beres: ${data.reconcileError}`
-            : `Batch #${batchId} berhasil dikirim ke Scalev (${fmtNumber(data.rowCount || 0)} row, shipment ${fmtDateLabel(targetShipmentDate)}).`,
+            : `Batch #${batchId} berhasil dikirim ke Scalev (${fmtNumber(data.rowCount || 0)} row, shipment ${fmtDateLabel(targetShipmentDate)}).`),
       });
     } catch (err) {
       console.error(err);
-      setWorkspaceError(err?.message || 'Gagal mengirim batch ke Scalev.');
+      await loadWorkspace(workspaceDate);
+      setWorkspaceError(err?.message || 'Hasil belum pasti. Periksa ScaleV sebelum mengirim ulang.');
     } finally {
       setScalevSendingBatchKey('');
     }
@@ -1574,6 +1591,8 @@ export default function MarketplaceIntakeManager() {
         body: JSON.stringify({
           batchId,
           shipmentDate: targetShipmentDate,
+          sourceKey,
+          orderIds,
           statuses: ['scheduled'],
         }),
       });
@@ -2497,7 +2516,14 @@ export default function MarketplaceIntakeManager() {
               </div>
               <select
                 value={sourceKey}
-                onChange={(event) => setSourceKey(event.target.value)}
+                disabled={workspaceBusy}
+                onChange={(event) => {
+                  if (sourceKey === event.target.value) return;
+                  workspaceRequest.current += 1;
+                  currentSource.current = event.target.value;
+                  setWorkspace(null);
+                  setSourceKey(event.target.value);
+                }}
                 style={{
                   minWidth: 200,
                   padding: '9px 12px',
@@ -2522,6 +2548,7 @@ export default function MarketplaceIntakeManager() {
             <input
               type="date"
               value={workspaceDate}
+              disabled={workspaceBusy}
               onChange={async (event) => {
                 const nextDate = event.target.value || getCurrentDateValue();
                 setWorkspaceDate(nextDate);
@@ -2538,6 +2565,7 @@ export default function MarketplaceIntakeManager() {
               }}
             />
             <ActionButton
+              disabled={workspaceBusy}
               onClick={async () => {
                 const today = getCurrentDateValue();
                 setWorkspaceDate(today);
@@ -2687,7 +2715,8 @@ export default function MarketplaceIntakeManager() {
                               </div>
                               <div style={{ display: 'grid', gap: 4 }}>
                                 <SyncStatusPill
-                                  status={batch.scalevLastSendStatus}
+                                  status={batch.scalevLastSendStatus || (batch.scalevLastSendError ? 'partial' : null)}
+                                  partialLabel="Perlu verifikasi"
                                   successLabel="Sudah Pernah Push"
                                   failedLabel="Push Scalev Gagal"
                                   idleLabel="Belum Pernah Push"
@@ -2697,7 +2726,7 @@ export default function MarketplaceIntakeManager() {
                                     ? `${fmtShortDateTime(batch.scalevLastSendAt)}`
                                     : batch.scalevLastSendStatus === 'failed'
                                       ? (batch.scalevLastSendError || 'Push ke Scalev gagal.')
-                                      : 'Belum ada percobaan push ke Scalev.'}
+                                      : (batch.scalevLastSendError || 'Belum ada percobaan push ke Scalev.')}
                                 </div>
                               </div>
                               <div style={{ display: 'grid', gap: 4 }}>
@@ -2886,6 +2915,10 @@ export default function MarketplaceIntakeManager() {
                 <tbody>
                   {shipmentBatches.map((batch) => {
                     const batchKey = `shipment-batch:${batch.batchId}`;
+                    const sendableIds = batch.orders.filter(order =>
+                      order.warehouseStatus === 'scheduled' && order.dispatchState === 'available'
+                    ).map(order => order.id);
+                    const heldCount = batch.statusCounts.scheduled - sendableIds.length;
                     const isBatchOpen = Boolean(expandedWorkspaceBatches[batchKey]);
                     const appButtonMeta = getAppButtonMeta(batch.appLastPromoteStatus);
                     const scalevButtonMeta = getScalevButtonMeta(batch.scalevLastSendStatus);
@@ -2922,8 +2955,12 @@ export default function MarketplaceIntakeManager() {
                                 </div>
                               </div>
                               <div style={{ display: 'grid', gap: 4 }}>
+                                {heldCount > 0 && <div style={{ color: 'var(--tone-amber)', fontSize: 12 }}>
+                                  {heldCount} pesanan sudah atau mungkin terkirim. Periksa rincian sebelum melanjutkan.
+                                </div>}
                                 <SyncStatusPill
-                                  status={batch.scalevLastSendStatus}
+                                  status={batch.scalevLastSendStatus || (batch.scalevLastSendError ? 'partial' : null)}
+                                  partialLabel="Perlu verifikasi"
                                   successLabel="Sudah Pernah Push"
                                   failedLabel="Push Scalev Gagal"
                                   idleLabel="Belum Pernah Push"
@@ -2933,7 +2970,7 @@ export default function MarketplaceIntakeManager() {
                                     ? `${fmtShortDateTime(batch.scalevLastSendAt)} • ${fmtNumber(batch.scalevLastSendRowCount || 0)} row`
                                     : batch.scalevLastSendStatus === 'failed'
                                       ? (batch.scalevLastSendError || 'Push ke Scalev gagal.')
-                                      : 'Belum ada percobaan push ke Scalev.'}
+                                      : (batch.scalevLastSendError || 'Belum ada percobaan push ke Scalev.')}
                                 </div>
                               </div>
                               <div style={{ display: 'grid', gap: 4 }}>
@@ -2963,11 +3000,13 @@ export default function MarketplaceIntakeManager() {
                                 {appPromotingBatchKey === String(batch.batchId) ? 'Memasukkan…' : appButtonMeta.label}
                               </ActionButton>
                               <ActionButton
-                                onClick={() => handlePushBatchToScalev(batch.batchId)}
+                                onClick={() => handlePushBatchToScalev(batch.batchId, sendableIds)}
                                 tone={scalevButtonMeta.tone}
-                                disabled={Boolean(scalevSendingBatchKey) || Boolean(appPromotingBatchKey) || Boolean(scalevReconcilingBatchKey) || Number(batch.statusCounts.scheduled || 0) === 0}
+                                disabled={workspaceBusy || workspaceLoading || !sendableIds.length}
                               >
-                                {scalevSendingBatchKey === String(batch.batchId) ? 'Mengirim…' : scalevButtonMeta.label}
+                                {scalevSendingBatchKey === String(batch.batchId) ? 'Mengirim…'
+                                  : heldCount > 0 && !sendableIds.length ? 'Periksa ScaleV'
+                                  : heldCount > 0 ? `Kirim ${sendableIds.length} pesanan baru` : 'Push ke Scalev'}
                               </ActionButton>
                               <ActionButton
                                 onClick={() => handleReconcileBatchScalev(batch.batchId)}
@@ -3012,7 +3051,11 @@ export default function MarketplaceIntakeManager() {
                                         return (
                                           <Fragment key={orderKey}>
                                             <tr>
-                                              <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12, fontWeight: 700 }}>{order.externalOrderId}</td>
+                                              <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12, fontWeight: 700 }}>{order.externalOrderId}
+                                                {order.dispatchState && order.dispatchState !== 'available' && (
+                                                  <div>{order.dispatchState === 'accepted' ? 'Unggahan diterima ScaleV' : 'Periksa di ScaleV'}</div>
+                                                )}
+                                              </td>
                                               <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>{order.customerLabel || order.recipientName || '-'}</td>
                                               <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', fontSize: 12 }}>{order.finalStoreName || '-'}</td>
                                               <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', textAlign: 'right', fontSize: 12 }}>{fmtNumber(order.lineCount)}</td>

@@ -68,6 +68,7 @@ jobs:
           node --import tsx --test
           tests/marketplace-workbook.test.ts
           tests/marketplace-intake-manager.test.tsx
+          tests/marketplace-scalev-send.test.ts
           tests/marketplace-intake-app-promote.test.ts
           tests/marketplace-intake-fee.test.ts
           tests/marketplace-intake-shipping.test.ts
@@ -97,6 +98,9 @@ jobs:
 
       - name: Check dashboard workspace, session, and active brands
         run: node --import tsx --test tests/dashboard-bootstrap.test.tsx tests/dashboard-active-brands.test.tsx
+
+      - name: Check concurrent Marketplace dispatches in disposable PostgreSQL
+        run: node tests/marketplace-scalev-dispatch-database.mjs
 
       - name: Check user access request boundaries
         run: npm run test:access-requests

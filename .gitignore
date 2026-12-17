@@ -58,6 +58,7 @@ docs/*
 !docs/runbooks/
 docs/runbooks/*
 !docs/runbooks/marketplace-tracking-backfill.md
+!docs/runbooks/marketplace-scalev-dispatch.md
 !docs/runbooks/workspace-rollout.md
 !docs/runbooks/meta-ad-funnels.md
 !docs/runbooks/mcp-dimension-scopes.md

@@ -172,7 +172,7 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 | 6 | Dirilis [#136](https://github.com/tenthdragon/roove-bi/pull/136) | Resolusi katalog dan mapping ScaleV | Prioritas identifier, bundle, pemilik produk dan workspace |
 | 7 | Dirilis [#137](https://github.com/tenthdragon/roove-bi/pull/137) | Rekonsiliasi, reversal dan backfill | FIFO, webhook berulang, pembatalan, retur dan saldo tanpa mutasi ganda |
 | 8 | Dirilis [#139](https://github.com/tenthdragon/roove-bi/pull/139) | Pemeriksaan tipe Warehouse dan kompatibilitas API lama | 55 ekspor aksi, izin, halaman, rute perbaikan dan pemisahan worker pada hasil build |
-| 9 | #141–144 dirilis · UI dalam peninjauan | Marketplace Intake dan Upload | Server dipisah. Lima tes UI membandingkan versi sebelum dan sesudah. Tindak lanjuti pengiriman berulang. |
+| 9 | #141–144 dirilis · #145 masuk main | Marketplace Intake dan Upload | Server dipisah. Lima tes UI membandingkan versi sebelum dan sesudah. Tinjau [pencegahan pengiriman berulang](docs/runbooks/marketplace-scalev-dispatch.md) dan pemisahan editor SKU secara terpisah. |
 | 10 | Belum mulai | Webhook ScaleV | Pisahkan penanganan per kejadian. Pastikan autentikasi, isolasi bisnis dan pemrosesan ulang tetap benar |
 
 ### Batas tahap pertama
@@ -252,6 +252,7 @@ Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singka
 | 17 Des 2026 | B · Identitas Lazada | [#144](https://github.com/tenthdragon/roove-bi/pull/144) · Tahan pesanan multi-item untuk ditinjau sesuai keputusan pengguna. Tampilkan nomor pesanan saat ditinjau. | Rilis [db5b373](https://github.com/tenthdragon/roove-bi/commit/db5b37367627052a99cb8e0e899c7fdea279fdc1) pukul 21.34 WIB tanpa migrasi. 189 tes lokal, lint dan build lulus. | Pertahankan ID satu item per jalur dan perbedaan unitPrice dengan paidPrice. Jangan mengubah transaksi lama. |
 | 17 Des 2026 | D · 9 · Antarmuka | [Lima tes](tests/marketplace-intake-manager.test.tsx) lulus sebelum dan sesudah pemisahan [enam modul](components/marketplace-intake). Komponen utama turun dari 3.652 menjadi 3.121 baris. | Draf. 194 tes, pemeriksaan tipe, lint, build dan manifes aksi lulus lokal. | Verifikasi akun owner menggunakan data sintetis. Sesi produksi yang tersedia dialihkan ke dashboard. |
 | 17 Des 2026 | B · Simulasi ScaleV | Dengan API dan database tiruan, dua permintaan serentak menghasilkan dua unggahan. Respons hilang lalu dicoba lagi juga menghasilkan dua unggahan. Kegagalan log lokal sesudah respons berhasil mengubah catatan menjadi gagal. | Temuan pada pengirim yang sudah ada. Tidak ada panggilan ScaleV nyata. | Uji ulang sebelum memperbaiki. Tidak ada bukti dari simulasi bahwa transaksi produksi ganda. |
+| 17 Des 2026 | C · 9 · UI | [#145](https://github.com/tenthdragon/roove-bi/pull/145) masuk main `d7a108e4dfa9d4205a608c46bb187a25381c98a0`. Manager 3.652 → 3.121 baris. | Review independen, CI dan integritas lulus. Tanpa migrasi. | Peralihan sumber saat respons masih berjalan dan risiko unggah ulang ditangani di draf terpisah. |
 
 Migrasi `20261215020809_warehouse_rts_queue_page.sql` tercatat sebagai `20261215023641`. Tiga halaman menampilkan 25, 25 dan 3 retur unik. ID dan urutan cocok dengan database. Pencarian retur lama berhasil. Bila sinkronisasi mengubah urutan, pilih ulang Pending.
 

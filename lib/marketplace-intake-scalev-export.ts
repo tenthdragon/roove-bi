@@ -291,6 +291,7 @@ export async function buildScalevOpsProjectionForBatch(input: {
   batchId: number;
   includeWarehouseStatuses?: string[];
   shipmentDate?: string | null;
+  selectedOrderIds?: number[];
 }): Promise<ScalevOpsProjectionResult> {
   const svc = createServiceSupabase();
 
@@ -344,8 +345,15 @@ export async function buildScalevOpsProjectionForBatch(input: {
     ordersQuery = ordersQuery.eq('shipment_date', cleanText(input.shipmentDate));
   }
 
-  const { data: orders, error: ordersError } = await ordersQuery;
+  const { data: allOrders, error: ordersError } = await ordersQuery;
   if (ordersError) throw ordersError;
+  const selection = input.selectedOrderIds && new Set(input.selectedOrderIds);
+  const orders = selection
+    ? (allOrders || []).filter((order: any) => selection.has(Number(order.id)))
+    : allOrders;
+  if (selection && selection.size !== orders?.length) {
+    throw new Error('Daftar pesanan berubah. Muat ulang workspace sebelum mengirim.');
+  }
 
   const orderIds = (orders || []).map((row: any) => Number(row.id)).filter((id) => Number.isFinite(id));
   let linesRes = orderIds.length === 0

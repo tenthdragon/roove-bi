@@ -31,6 +31,8 @@ export type MarketplaceIntakeScalevSendInput = {
   workspaceId: string;
   batchId: number;
   shipmentDate?: string | null;
+  sourceKey: string;
+  selectedOrderIds: number[];
   includeWarehouseStatuses?: string[];
   createType?: 'regular' | 'archive';
   sentByEmail?: string | null;
@@ -51,6 +53,7 @@ export type MarketplaceIntakeScalevSendResult = {
   sentAt: string;
   reconcile: MarketplaceIntakeScalevReconcileResult | null;
   reconcileError: string | null;
+  recordingWarning: string | null;
 };
 
 function cleanText(value: unknown): string {
@@ -125,35 +128,34 @@ async function loadSenderBusiness(workspaceId: string, businessId: number): Prom
   return data;
 }
 
-async function persistScalevProjectionSnapshot(
-  workspaceId: string,
-  batchId: number,
-  snapshot: Record<string, unknown>,
-  csv: string,
-) {
-  const svc = createServiceSupabase();
-  const { error } = await svc
-    .from('marketplace_intake_batches')
-    .update({
-      scalev_projection_snapshot: snapshot,
-      scalev_projection_csv: csv,
-      scalev_projection_generated_at: new Date().toISOString(),
-    })
-    .eq('workspace_id', workspaceId)
-    .eq('id', batchId);
+export class MarketplaceDispatchConflict extends Error {}
+export class MarketplaceDispatchUncertain extends Error {}
 
-  if (error) throw error;
+async function reserveOrders(
+  input: MarketplaceIntakeScalevSendInput, batch: SenderBatchRow, snapshot: Record<string, unknown>, csv: string,
+): Promise<string> {
+  const { data, error } = await createServiceSupabase().rpc('claim_marketplace_scalev_dispatch', {
+    p_workspace: input.workspaceId, p_batch: batch.id, p_business: batch.business_id,
+    p_source: batch.source_key, p_snapshot: snapshot, p_csv: csv,
+  });
+  if (error?.code === '23505' || error?.message === 'stale_marketplace_selection') {
+    throw new MarketplaceDispatchConflict('Daftar berubah atau pesanan sudah diproses. Muat ulang workspace dan periksa ScaleV.');
+  }
+  if (error || !data || typeof data !== 'string') {
+    throw new Error('Tidak dapat memastikan reservasi pesanan. Unggahan tidak dijalankan. Muat ulang workspace.');
+  }
+  return data;
 }
 
-async function persistScalevSendResult(workspaceId: string, batchId: number, payload: Record<string, unknown>) {
-  const svc = createServiceSupabase();
-  const { error } = await svc
-    .from('marketplace_intake_batches')
-    .update(payload)
-    .eq('workspace_id', workspaceId)
-    .eq('id', batchId);
-
-  if (error) throw error;
+async function recordReceipt(
+  input: MarketplaceIntakeScalevSendInput, attempt: string, accepted: boolean, response: unknown,
+) {
+  const { data, error } = await createServiceSupabase().rpc('finish_marketplace_scalev_dispatch', {
+    p_workspace: input.workspaceId, p_batch: input.batchId, p_attempt: attempt,
+    p_accepted: accepted, p_response: response,
+  });
+  if (error || typeof data !== 'boolean') throw new Error('Status lokal pengiriman belum terkonfirmasi.');
+  return data;
 }
 
 async function logScalevSendSync(input: {
@@ -202,6 +204,8 @@ async function uploadScalevOrdersCsv(input: {
 
   const response = await fetch(`${SCALEV_API_BASE_URL}/order/upload`, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(90_000),
     headers: {
       Authorization: `Bearer ${input.apiKey}`,
     },
@@ -241,12 +245,20 @@ export async function sendMarketplaceIntakeBatchToScalev(
   ));
 
   const batch = await loadSenderBatch(input.workspaceId, batchId);
+  if (!input.sourceKey || (input.sourceKey !== 'all' && input.sourceKey !== batch.source_key)) {
+    throw new MarketplaceDispatchConflict('Sumber batch berbeda. Muat ulang workspace sebelum mengirim.');
+  }
+  if (!input.selectedOrderIds?.length || !input.selectedOrderIds.every(id => Number.isSafeInteger(id) && id > 0)
+      || new Set(input.selectedOrderIds).size !== input.selectedOrderIds.length) {
+    throw new MarketplaceDispatchConflict('Pilihan pesanan tidak valid. Muat ulang workspace sebelum mengirim.');
+  }
   const business = await loadSenderBusiness(input.workspaceId, batch.business_id);
   const projection = await buildScalevOpsProjectionForBatch({
     workspaceId: input.workspaceId,
     batchId,
     shipmentDate,
     includeWarehouseStatuses,
+    selectedOrderIds: input.selectedOrderIds,
   });
 
   if (projection.rows.length === 0) {
@@ -268,87 +280,51 @@ export async function sendMarketplaceIntakeBatchToScalev(
     tz,
   }, csvFilename);
 
-  await persistScalevProjectionSnapshot(input.workspaceId, batchId, projectionSnapshot, projection.csv);
-
+  const attempt = await reserveOrders(input, batch, projectionSnapshot, projection.csv);
   const sentAt = new Date().toISOString();
-
+  const log = { workspaceId: input.workspaceId, batch, sentByEmail: input.sentByEmail || null,
+    rowCount: projection.rows.length };
+  let uploadResult: Awaited<ReturnType<typeof uploadScalevOrdersCsv>>;
   try {
-    const uploadResult = await uploadScalevOrdersCsv({
-      apiKey: String(business.api_key),
-      csv: projection.csv,
-      csvFilename,
-      createType,
-      tz,
+    uploadResult = await uploadScalevOrdersCsv({
+      apiKey: String(business.api_key), csv: projection.csv, csvFilename, createType, tz,
     });
+  } catch {
+    // No reliable negative acknowledgement. Even a timeout may follow acceptance.
+    const message = 'Hasil unggahan belum pasti. Pesanan ditahan. Periksa ScaleV sebelum mengirim ulang.';
+    await Promise.allSettled([
+      recordReceipt(input, attempt, false, { error: message }),
+      logScalevSendSync({ ...log, status: 'failed', errorMessage: message }),
+    ]);
+    throw new MarketplaceDispatchUncertain(message);
+  }
 
-    await persistScalevSendResult(input.workspaceId, batchId, {
-      scalev_last_send_status: 'success',
-      scalev_last_send_mode: createType,
-      scalev_last_send_shipment_date: shipmentDate,
-      scalev_last_send_row_count: projection.rows.length,
-      scalev_last_send_at: sentAt,
-      scalev_last_send_error: null,
-      scalev_last_response: uploadResult.body,
-    });
-
-    await logScalevSendSync({
-      workspaceId: input.workspaceId,
-      batch,
-      status: 'success',
-      sentByEmail: input.sentByEmail || null,
-      rowCount: projection.rows.length,
-      errorMessage: null,
-    });
-
-    let reconcile: MarketplaceIntakeScalevReconcileResult | null = null;
-    let reconcileError: string | null = null;
+  // A local write failure cannot undo an accepted upload or permit a retry.
+  const [receipt, audit] = await Promise.allSettled([
+    recordReceipt(input, attempt, true, uploadResult.body),
+    logScalevSendSync({ ...log, status: 'success', errorMessage: null }),
+  ]);
+  const recordingWarning = receipt.status === 'rejected' || audit.status === 'rejected'
+    ? 'ScaleV menerima unggahan, tetapi pencatatan lokal belum lengkap. Jangan kirim ulang.'
+    : null;
+  let reconcile: MarketplaceIntakeScalevReconcileResult | null = null;
+  let reconcileError: string | null = null;
+  if (receipt.status === 'fulfilled' && receipt.value) {
     try {
       reconcile = await reconcileMarketplaceIntakeBatchScalevIdentity({
-        workspaceId: input.workspaceId,
-        batchId,
-        reconciledByEmail: input.sentByEmail || null,
+        workspaceId: input.workspaceId, batchId, reconciledByEmail: input.sentByEmail || null,
       });
-    } catch (error: any) {
-      reconcileError = error?.message || 'Reconcile Scalev ID gagal.';
+    } catch (error) {
+      reconcileError = error instanceof Error ? error.message : 'Reconcile Scalev ID gagal.';
     }
-
-    return {
-      batchId,
-      businessCode: business.business_code,
-      shipmentDate,
-      createType,
-      tz,
-      rowCount: projection.rows.length,
-      warningCount: projection.warnings.length,
-      responseStatus: uploadResult.status,
-      responseBody: uploadResult.body,
-      csvFilename,
-      sentAt,
-      reconcile,
-      reconcileError,
-    };
-  } catch (error: any) {
-    await persistScalevSendResult(input.workspaceId, batchId, {
-      scalev_last_send_status: 'failed',
-      scalev_last_send_mode: createType,
-      scalev_last_send_shipment_date: shipmentDate,
-      scalev_last_send_row_count: projection.rows.length,
-      scalev_last_send_at: sentAt,
-      scalev_last_send_error: error?.message || 'Unknown error',
-      scalev_last_response: {
-        error: error?.message || 'Unknown error',
-      },
-    });
-
-    await logScalevSendSync({
-      workspaceId: input.workspaceId,
-      batch,
-      status: 'failed',
-      sentByEmail: input.sentByEmail || null,
-      rowCount: projection.rows.length,
-      errorMessage: error?.message || 'Unknown error',
-    });
-
-    throw error;
+  } else {
+    reconcileError = 'Periksa status batch sebelum menarik ID ScaleV.';
   }
+
+  return {
+    batchId, businessCode: business.business_code, shipmentDate, createType, tz,
+    rowCount: projection.rows.length, warningCount: projection.warnings.length,
+    responseStatus: uploadResult.status, responseBody: uploadResult.body,
+    csvFilename, sentAt, reconcile, reconcileError, recordingWarning,
+  };
 }
