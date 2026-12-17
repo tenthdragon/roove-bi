@@ -329,8 +329,8 @@ function pickBestCourier(
 }
 
 export function resolveOrderShippingCost(order: CanonicalOrder, courierCost: number | null) {
-  const explicit = order.platform === 'shopee' && hasShopeeBuyerCharge(order.lines[0]?.rawRow);
-  return Math.round(order.shippingCost > 0 || explicit ? order.shippingCost : courierCost || 0);
+  const explicitZero = order.shippingCost === 0 && order.platform === 'shopee' && hasShopeeBuyerCharge(order.lines[0]?.rawRow);
+  return Math.round(order.shippingCost > 0 || explicitZero ? order.shippingCost : courierCost || 0);
 }
 
 export async function buildScalevPayload(

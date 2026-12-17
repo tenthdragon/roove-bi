@@ -410,3 +410,15 @@ test('Shopee ScaleV payload honors free shipping and falls back to a quote for m
     assert.equal(resolveOrderShippingCost(order, 17000), expected);
   }
 });
+
+test('Shopee refuses negative shipping and never submits a negative legacy charge', async () => {
+  const { resolveOrderShippingCost } = require('../lib/marketplace-upload/scalev') as typeof import('../lib/marketplace-upload/scalev');
+  for (const field of ['Ongkos Kirim Dibayar oleh Pembeli', 'Perkiraan Ongkos Kirim']) {
+    const file = workbook([{ ...rows.shopee[0], [field]: -500 }]);
+    await assert.rejects(previewMarketplaceIntake({ workspaceId, file }), /tidak boleh negatif/);
+    await assert.rejects(parseMarketplaceWorkbook(file), /tidak boleh negatif/);
+  }
+  const file = workbook([{ ...rows.shopee[0], 'Ongkos Kirim Dibayar oleh Pembeli': 0 }]);
+  const [order] = (await parseMarketplaceWorkbook(file)).orders;
+  assert.equal(resolveOrderShippingCost({ ...order, shippingCost: -500 }, 17000), 17000);
+});

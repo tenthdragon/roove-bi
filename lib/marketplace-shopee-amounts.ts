@@ -52,6 +52,9 @@ export function shopeeAmounts(row: Record<string, string>, quantity: number) {
   const totalPayment = cents(row, 'Total Pembayaran');
   const estimatedShipping = cents(row, 'Perkiraan Ongkos Kirim');
   const shipping = cents(row, 'Ongkos Kirim Dibayar oleh Pembeli');
+  if ((shipping ?? 0) < 0 || (estimatedShipping ?? 0) < 0) {
+    throw new Error('Ongkos kirim Shopee tidak boleh negatif.');
+  }
   return {
     initialUnitPrice: initial / 100,
     unitPrice: unit / 100,
