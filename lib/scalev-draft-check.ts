@@ -9,6 +9,7 @@ type DraftRow = {
   business_code: string | null;
   status: string;
   scalev_id?: string | null;
+  raw_data?: { business?: { unique_id?: string }; business_name?: string } | null;
   created_at: string;
   synced_at: string;
   draft_time?: string | null;
@@ -19,12 +20,12 @@ type DraftRow = {
   completed_time?: string | null;
   canceled_time?: string | null;
 };
-type Business = { business_code: string; api_key: string; scalev_business_uid: string | null };
-type Outcome = 'confirmed_draft' | 'not_found' | 'ambiguous' | 'changed_status' | 'business_mismatch' | 'lookup_failed';
+type Business = { business_code: string; business_name?: string; api_key: string; scalev_business_uid: string | null };
+type DraftOutcome = 'confirmed_draft' | 'not_found' | 'ambiguous' | 'changed_status' | 'business_mismatch' | 'lookup_failed';
 type Check = {
   order_id: string;
   business_code: string;
-  draft_resolution: Outcome;
+  draft_resolution: DraftOutcome;
   snapshot: string;
   checked_at: string;
   reused: boolean;
@@ -38,8 +39,8 @@ const historyWindow = 2 * day;
 const reuseWindow = day;
 const missing = 'Order not found in Scalev (404)';
 
-function oldDraft(row: DraftRow, now: number) {
-  return row.status === 'draft' && !!row.business_code && !!row.order_id
+export function isInactiveDraft(row: DraftRow, now: number) {
+  return row.status === 'draft' && !!row.order_id
     && ![row.pending_time,row.paid_time,row.confirmed_time,row.shipped_time,row.completed_time,row.canceled_time].some(Boolean)
     && [row.created_at,row.synced_at,row.draft_time ?? row.created_at]
       .every(time => Date.parse(time) <= now - inactiveAge);
@@ -50,7 +51,7 @@ function oldDraft(row: DraftRow, now: number) {
 export async function recentDraftHistory(
   svc: Service, workspaceId: string, cursor: number | null, orders: DraftRow[], now: number,
 ): Promise<Prior[][]> {
-  if (!orders.some(order => oldDraft(order, now))) return [];
+  if (!orders.some(order => isInactiveDraft(order, now))) return [];
   let query = svc.from('sync_jobs').select('result_summary')
     .eq('workspace_id', workspaceId).eq('job_name', 'scalev_sync')
     .eq('mode', 'cron').eq('payload->>mode', 'full')
@@ -71,6 +72,14 @@ const get: Read = async (key, path) => {
   return response.json();
 };
 
+export function draftOwnerConflict(row: DraftRow, biz: Business, detail?: DraftRow['raw_data']) {
+  return [row.raw_data, detail].some(data => {
+    const uid = data?.business?.unique_id;
+    const name = data?.business_name;
+    return (uid && biz.scalev_business_uid && uid !== biz.scalev_business_uid) || (name && name !== biz.business_name);
+  });
+}
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
@@ -83,7 +92,7 @@ async function verifyBusiness(biz: Business, read: Read) {
   return isObject(value.business) && value.business.unique_id === biz.scalev_business_uid;
 }
 
-async function lookup(biz: Business, orderId: string, read: Read): Promise<Outcome> {
+async function lookup(biz: Business, orderId: string, read: Read): Promise<DraftOutcome> {
   const params = new URLSearchParams({ order_id: orderId, columns: 'order_id,status,draft_time', page_size: '2' });
   const page = await read(biz.api_key, 'orders?' + params);
   if (!isObject(page) || !Array.isArray(page.data) || typeof page.has_next !== 'boolean') return 'lookup_failed';
@@ -98,33 +107,39 @@ async function lookup(biz: Business, orderId: string, read: Read): Promise<Outco
 // Create one checker per workspace and job. Do not probe another business,
 // rewrite a numeric ID with a UUID, or pass a v3 listing to processOrder.
 export function createDraftChecker(
-  workspaceId: string, history: Prior[][] | null, businesses: Business[], now: number, read: Read = get,
+  workspaceId: string, history: Prior[][], businesses: Business[], now: number, read: Read = get,
 ) {
   const identities = new Map<string, Promise<boolean>>();
   return async (row: DraftRow): Promise<Check | null> => {
-    const code = row.business_code;
-    if (!code || !oldDraft(row, now)) return null;
-    // Never let one unreadable history page block newer orders or cursor advancement.
-    if (history === null) return {
-      order_id: row.order_id, business_code: code, draft_resolution: 'lookup_failed',
+    if (!isInactiveDraft(row, now)) return null;
+    // Check ownership before using history. A shifted cursor or a disabled
+    // account must not let a stale draft reach the multi-key discovery path.
+    const code = row.business_code ?? '';
+    const owners = businesses.filter(b => b.business_code === code);
+    const biz = owners.length === 1 ? owners[0] : null;
+    if (!code.trim() || !biz?.api_key) return {
+      order_id: row.order_id, business_code: code, draft_resolution: 'business_mismatch',
       checked_at: new Date(now).toISOString(), snapshot: '', reused: false,
     };
+    // A unique v2-only account keeps using its own key even after repeated
+    // misses. A missing UID never authorizes a v3 or multi-key lookup.
+    if (!biz.scalev_business_uid) return null;
     const [last, previous] = history.map(details => details.find(d =>
       d?.order_id === row.order_id && d.business_code === code));
     if (!last) return null;
-    const owners = businesses.filter(b => b.business_code === code);
-    const biz = owners.length === 1 ? owners[0] : null;
     const snapshot = createHash('sha256').update(JSON.stringify([
-      workspaceId, row.id, row.order_id, code, biz?.scalev_business_uid, row.scalev_id,
-      row.created_at, row.synced_at, row.draft_time,
+      workspaceId, row.id, row.order_id, code, biz.scalev_business_uid, row.scalev_id,
+      row.created_at, row.synced_at, row.draft_time, draftOwnerConflict(row, biz),
     ])).digest('hex');
-    const continuing = last.snapshot === snapshot && !!last.draft_resolution;
+    // A transport or permissions failure is not evidence that v2 still
+    // returns 404. Retry the configured account's ordinary lookup next run.
+    const continuing = last.snapshot === snapshot && !!last.draft_resolution
+      && last.draft_resolution !== 'lookup_failed';
     if (!continuing && !(last.error === missing && previous?.error === missing)) return null;
-    const result = (draft_resolution: Outcome): Check => ({
+    const result = (draft_resolution: DraftOutcome): Check => ({
       order_id: row.order_id, business_code: code, snapshot, draft_resolution,
       checked_at: new Date(now).toISOString(), reused: false,
     });
-    if (!biz?.scalev_business_uid || !biz.api_key) return result('business_mismatch');
     const age = now - Date.parse(last.checked_at ?? '');
     if (continuing && last.checked_at && age >= 0 && age < reuseWindow &&
         (last.draft_resolution === 'confirmed_draft' || last.draft_resolution === 'not_found')) {
@@ -137,9 +152,25 @@ export function createDraftChecker(
         identities.set(code, sameBusiness);
       }
       if (!await sameBusiness) return result('business_mismatch');
-      return result(await lookup(biz, row.order_id, read));
+      const outcome = await lookup(biz, row.order_id, read);
+      return result(outcome === 'confirmed_draft' && draftOwnerConflict(row, biz)
+        ? 'business_mismatch' : outcome);
     } catch {
       return result('lookup_failed');
     }
   };
+}
+
+const reviewLabels = {
+  changed_status: 'status berubah',
+  business_mismatch: 'bisnis tidak cocok',
+  ambiguous: 'hasil ambigu',
+  not_found: 'tidak ditemukan',
+} as const;
+
+export function draftReviewSummary(details: { draft_resolution?: DraftOutcome }[]) {
+  return Object.entries(reviewLabels).flatMap(([reason, label]) => {
+    const count = details.filter(item => item.draft_resolution === reason).length;
+    return count ? [label + ' ' + count] : [];
+  }).join(', ');
 }

@@ -104,6 +104,7 @@ test('Cron page continues past 404s and holds anomalies without calling order wr
     scalev_webhook_businesses:businesses,tax_rates:[],scalev_store_channels:[],
     scalev_orders:orders,sync_jobs:[1,2].map(()=>({result_summary:{ details:entries }})),
   };
+  let historyUnavailable = false;
   service = {from(table:string) {
     const builder = {
       select(){return builder;},
@@ -114,7 +115,7 @@ test('Cron page continues past 404s and holds anomalies without calling order wr
       insert(){events.push('insert:'+table);return builder;},
       update(v:Record<string,unknown>){events.push('update:'+table);updates.push(v);return builder;},
       single(){return {data:{id:7}};},
-      then(resolve:(r:object)=>void){resolve({data:rows[table]||[],error:null});},
+      then(resolve:(r:object)=>void){resolve({data:rows[table]||[],error:table==='sync_jobs' && historyUnavailable ? {message:'timeout'} : null});},
     };
     return builder;
   }};
@@ -143,6 +144,77 @@ test('Cron page continues past 404s and holds anomalies without calling order wr
   assert.equal(scalevSyncStatus(0,1,0),'failed');
   assert.equal(scalevSyncStatus(1,0,0),'success');
 
+  assert.match(String(updates[0].error_message), /tidak ditemukan 1/);
+  const cron = () => runScalevSync({workspaceId,syncMode:'full',maxPendingOrders:2,checkHistoricalDrafts:true});
+  const setHistory = (details: unknown[]) => { rows.sync_jobs = [{result_summary:{details}}]; };
+  setHistory(result.details);
+  events.length = 0;
+  rows.scalev_webhook_businesses = [businesses[1]];
+  const disabled = await cron();
+  assert.equal(disabled.drafts_for_review,2);
+  assert.match(String(updates.at(-1)?.error_message), /bisnis tidak cocok 2/);
+  assert.ok(!events.some(e => e.includes('/v') || e==='update:scalev_orders'));
+
+  rows.scalev_webhook_businesses = businesses;
+  rows.sync_jobs = [1,2].map(()=>({result_summary:{ details:entries }}));
+  remote = async (key,url) => {
+    assert.equal(key, 'test');
+    events.push(new URL(url).pathname);
+    return new Response('denied',{status:403});
+  };
+  const failed = await cron();
+  assert.equal(failed.orders_errored,2);
+  assert.ok(failed.details.every(d=>d.draft_resolution==='lookup_failed'));
+  setHistory(failed.details);
+  const failedPage = rows.sync_jobs;
+  for (const [reason, previous] of [
+    ['v3 failure', failedPage], ['history outage', failedPage], ['empty history', []],
+    ['one miss', [{result_summary:{details:entries}}]],
+    ['shifted page', [{result_summary:{details:[miss('OTHER')]}}]],
+  ] as const) {
+    rows.sync_jobs = [...previous];
+    historyUnavailable = reason === 'history outage';
+    events.length=0;
+    remote = async (key,url) => {
+      assert.equal(key,'test');
+      const path = new URL(url).pathname;
+      events.push(path);
+      const changed = path.endsWith('/199');
+      return Response.json({code:200,data:{order_id:changed?'TEST002':'TEST001',status:changed?'shipped':'draft'}});
+    };
+    const recovered = await cron();
+    assert.equal(recovered.orders_errored,0);
+    assert.equal(recovered.orders_still_pending,1);
+    assert.equal(recovered.drafts_for_review,1);
+    assert.match(String(updates.at(-1)?.error_message), /status berubah 1/);
+    assert.ok(events.includes('/v2/order/TEST001') && events.includes('/v2/order/199'));
+    assert.ok(!events.some(e=>e.includes('/v3/')||e==='update:scalev_orders'));
+  }
+  historyUnavailable=false;
+  events.length=0;
+  remote=async (_key,url)=> Response.json({code:200,data:new URL(url).pathname.endsWith('/199')
+    ? {...found,order_id:'TEST002',business:{unique_id:'two'}} : {...found,order_id:'wrong'}});
+  const unsafe = await cron();
+  assert.equal(unsafe.drafts_for_review,2);
+  assert.deepEqual(unsafe.details.map(d=>d.draft_resolution).sort(),['ambiguous','business_mismatch']);
+  assert.ok(!events.includes('update:scalev_orders'));
+
+  rows.scalev_webhook_businesses = [{...business,scalev_business_uid:null},businesses[1]];
+  rows.sync_jobs = [1,2].map(()=>({result_summary:{details:entries}}));
+  events.length = 0;
+  remote = async (key,url) => {
+    assert.equal(key, 'test');
+    const path = new URL(url).pathname;
+    events.push(path);
+    return Response.json({code:200,data:{...found,order_id:path.endsWith('/199')?'TEST002':'TEST001'}});
+  };
+  const legacy = await cron();
+  assert.equal(legacy.orders_still_pending,2);
+  assert.equal(legacy.orders_errored,0);
+  assert.ok(events.includes('/v2/order/TEST001') && events.includes('/v2/order/199'));
+  assert.ok(!events.some(e=>e.includes('/v3/')||e==='update:scalev_orders'));
+  rows.scalev_webhook_businesses = businesses;
+
   // A manual run must use the existing v2 path. V3-only metadata and lookup
   // policy must not cause any change to manual sync or its error counters.
   events.length=0;
@@ -158,11 +230,32 @@ test('Cron page continues past 404s and holds anomalies without calling order wr
 });
 
 
-test('History outage defers stale candidates only and never scans credentials', async () => {
-  const check = createDraftChecker(workspaceId, null, businesses, now, async () => assert.fail('no calls'));
-  assert.equal((await check(order))?.draft_resolution, 'lookup_failed');
-  assert.equal(await check({...order, status: 'paid'}), null);
-  assert.equal(await check({...order, created_at: new Date(now).toISOString()}), null);
+test('Missing or ambiguous owners stay held even after history expires or a cursor shifts', async () => {
+  const fail = async () => assert.fail('no calls');
+  for (const list of [[], [business,business]]) {
+    const check = createDraftChecker(workspaceId, [], list, now, fail);
+    assert.equal((await check(order))?.draft_resolution, 'business_mismatch');
+    assert.equal(await check({...order, status: 'paid'}), null);
+    assert.equal(await check({...order, created_at: new Date(now).toISOString()}), null);
+  }
+  const check = createDraftChecker(workspaceId, [], businesses, now, fail);
+  assert.equal((await check({...order,business_code:null}))?.draft_resolution,'business_mismatch');
+  assert.equal(await check(order),null);
+});
+
+test('An active v2-only account can still check its own drafts but never sends v3 requests', async () => {
+  const list = [{...business,scalev_business_uid:null}];
+  const fail = async () => assert.fail('no v3 calls');
+  assert.equal(await createDraftChecker(workspaceId, [], list, now, fail)(order), null);
+  assert.equal(await createDraftChecker(workspaceId, history, list, now, fail)(order), null);
+});
+
+test('A conflicting source business cannot become a confirmed draft', async () => {
+  const check = createDraftChecker(workspaceId,history,businesses,now,async (_,path) =>
+    path === 'business-users/me' ? identity : page([found]));
+  for (const raw_data of [{business_name:'Other'}, {business:{unique_id:'two'}}]) {
+    assert.equal((await check({...order,raw_data}))?.draft_resolution,'business_mismatch');
+  }
 });
 
 test('A changed remote status stays under review and is not cached', async () => {

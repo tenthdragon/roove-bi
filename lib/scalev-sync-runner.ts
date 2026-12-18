@@ -19,7 +19,7 @@ import {
   extractScalevLineItemOwnerRaw,
   resolveWarehouseBusinessCode,
 } from './warehouse-domain-helpers';
-import { createDraftChecker, recentDraftHistory } from './scalev-draft-check';
+import { createDraftChecker, draftOwnerConflict, draftReviewSummary, isInactiveDraft, recentDraftHistory } from './scalev-draft-check';
 import { extractScalevNumericId, normalizeScalevNumericId } from './scalev-id';
 
 export type ScalevSyncMode = 'full' | 'date' | 'order_id' | 'repair';
@@ -195,7 +195,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
   try {
     const [bizRes, taxRes, storeRes] = await Promise.all([
       svc.from('scalev_webhook_businesses')
-        .select('id, business_code, api_key, tax_rate_name, scalev_business_uid')
+        .select('id, business_code, business_name, api_key, tax_rate_name, scalev_business_uid')
         .eq('workspace_id', workspaceId)
         .eq('is_active', true)
         .not('api_key', 'is', null),
@@ -303,10 +303,12 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
       nextAfterId = fullSyncBatch.nextAfterId;
     }
     pendingOrdersCount = pendingOrders.length;
-    const checkDraft = checkDrafts ? createDraftChecker(
-      workspaceId, await recentDraftHistory(svc, workspaceId, startAfterId, pendingOrders, startTime).catch(() => null),
-      businesses, startTime,
-    ) : null;
+    const history = checkDrafts
+      ? await recentDraftHistory(svc, workspaceId, startAfterId, pendingOrders, startTime).catch(() => null)
+      : [];
+    const checkDraft = checkDrafts
+      ? createDraftChecker(workspaceId, history ?? [], businesses, startTime)
+      : null;
 
     const { data: logEntry } = await svc
       .from('scalev_sync_log')
@@ -352,6 +354,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
     let reusedChecks = 0;
     const details: Array<Record<string, any>> = [];
     const errors: string[] = [];
+    if (!history) errors.push('Riwayat draf tidak tersedia. Pemeriksaan menggunakan API v2 bisnis asal.');
 
     async function syncOneOrder(dbOrder: any) {
       try {
@@ -377,7 +380,8 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
           || extractScalevNumericId(dbOrder.raw_data)
           || null;
 
-        if (scalevId && !dbOrder.scalev_id) {
+        const scopedDraft = checkDrafts && isInactiveDraft(dbOrder, startTime);
+        if (scalevId && !dbOrder.scalev_id && !scopedDraft) {
           const { error: scalevIdError } = await svc
             .from('scalev_orders')
             .update({ scalev_id: String(scalevId) })
@@ -515,6 +519,21 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
           }
         }
 
+        if (scopedDraft) {
+          const owner = businesses.find(b => b.business_code === bizCode);
+          const mismatch = !owner || draftOwnerConflict(dbOrder, owner, apiOrder);
+          const ambiguous = apiOrder?.order_id !== dbOrder.order_id || !apiOrder?.status;
+          // A page shift can erase evidence of earlier holds. A stale draft
+          // must never post to Warehouse on the basis of a status change.
+          if (mismatch || ambiguous || apiOrder.status !== 'draft') {
+            draftsForReview++;
+            details.push({ order_id: dbOrder.order_id, business_code: bizCode,
+              draft_resolution: mismatch ? 'business_mismatch' : ambiguous ? 'ambiguous' : 'changed_status' });
+            return;
+          }
+          stillPendingCount++;
+          return;
+        }
         const forceUpdate = syncMode === 'order_id' || syncMode === 'repair';
         const lightweight = syncMode === 'full' || syncMode === 'date';
         const result = await processOrder(
@@ -556,7 +575,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
 
     if (logId) {
       const succeededCount = updatedCount + stillPendingCount;
-      if (draftsForReview) errors.unshift(draftsForReview + ' draf lama perlu ditinjau. Lihat rincian tugas sinkronisasi.');
+      if (draftsForReview) errors.unshift(draftsForReview + ' draf perlu ditinjau (' + draftReviewSummary(details) + ').');
       await svc.from('scalev_sync_log').update({
         status: scalevSyncStatus(succeededCount, erroredCount, draftsForReview),
         orders_updated: updatedCount,
