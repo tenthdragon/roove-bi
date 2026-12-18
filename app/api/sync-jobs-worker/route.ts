@@ -1,15 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { buildNextScalevSyncJobPayload } from '@/lib/scalev-sync-job-payload';
 import { executeSyncJob } from '@/lib/sync-job-runners';
 import { limitByIp, rejectMissingDashboardSession, rejectUntrustedOrigin } from '@/lib/request-hardening';
 import {
   claimNextSyncJob,
-  createSyncJobDedupeKey,
-  enqueueSyncJob,
+  finishClaimedJob,
   failSyncJob,
-  finalizeSyncJob,
   requeueStaleSyncJobs,
-  type SyncJobTerminalStatus,
 } from '@/lib/sync-jobs';
 import { requireDashboardPermissionAccess } from '@/lib/dashboard-access';
 import { getRequestId, logRouteEvent } from '@/lib/structured-logger';
@@ -42,36 +38,11 @@ async function runOneJob(requestId: string) {
     },
   });
 
+  let finishingPage = false;
   try {
     const result = await executeSyncJob(job);
-    const nextScalevPayload = buildNextScalevSyncJobPayload(job, result.resultSummary);
-
-    if (nextScalevPayload) {
-      await enqueueSyncJob({
-        workspaceId: job.workspace_id,
-        jobName: 'scalev_sync',
-        route: job.route,
-        mode: job.mode,
-        payload: nextScalevPayload as Record<string, any>,
-        dedupeKey: createSyncJobDedupeKey('scalev_sync', job.mode, nextScalevPayload as Record<string, any>),
-        requestedBy: job.requested_by,
-        requestedByName: job.requested_by_name,
-        requestId: job.request_id ?? job.id,
-        maxAttempts: job.max_attempts,
-        priority: job.priority,
-      });
-    }
-
-    await finalizeSyncJob({
-      jobId: job.id,
-      status: result.status as SyncJobTerminalStatus,
-      resultSummary: {
-        ...(result.resultSummary || {}),
-        ...(nextScalevPayload ? { follow_up_job_enqueued: true } : {}),
-      } as any,
-      rowsProcessed: result.rowsProcessed,
-      durationMs: Date.now() - startedAt,
-    });
+    finishingPage = job.job_name === 'scalev_sync';
+    await finishClaimedJob(job, result, Date.now() - startedAt);
 
     logRouteEvent({
       route: '/api/sync-jobs-worker',
@@ -96,7 +67,10 @@ async function runOneJob(requestId: string) {
   } catch (err: any) {
     const message = err instanceof Error ? err.message : String(err);
 
-    await failSyncJob(job.id, message, Date.now() - startedAt);
+    // If the RPC response was lost the transaction may already have committed.
+    // An uncommitted page stays available for the existing stale-job retry.
+    if (finishingPage) throw err;
+    await failSyncJob(job, message, Date.now() - startedAt);
 
     logRouteEvent({
       route: '/api/sync-jobs-worker',

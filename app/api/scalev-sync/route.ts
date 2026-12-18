@@ -1,55 +1,13 @@
+import { parseScalevRequest } from '@/lib/scalev-sync-selection';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireDashboardPermissionAccess } from '@/lib/dashboard-access';
 import { limitByIp, rejectMissingDashboardSession, rejectUntrustedOrigin } from '@/lib/request-hardening';
-import { runScalevSync, type ScalevSyncMode } from '@/lib/scalev-sync-runner';
+import { runScalevSync } from '@/lib/scalev-sync-runner';
 import { createSyncJobDedupeKey, enqueueSyncJob } from '@/lib/sync-jobs';
 import { getRequestId, logRouteEvent } from '@/lib/structured-logger';
 import { resolveScheduledWorkspaceIds } from '@/lib/workspace-scheduler';
 
 export const maxDuration = 120;
-
-type ScalevRequestPayload = {
-  mode?: ScalevSyncMode;
-  date?: string;
-  order_ids?: string[];
-};
-
-async function parseBody(req: NextRequest): Promise<ScalevRequestPayload> {
-  try {
-    const ct = req.headers.get('content-type');
-    if (ct?.includes('application/json')) {
-      return await req.json();
-    }
-  } catch {}
-
-  return {};
-}
-
-function normalizeScalevPayload(body: ScalevRequestPayload) {
-  if (body.mode === 'date' && body.date) {
-    return { syncMode: 'date' as const, targetDate: body.date, targetOrderIds: null };
-  }
-
-  if (body.mode === 'repair' && (body.date || (Array.isArray(body.order_ids) && body.order_ids.length > 0))) {
-    return {
-      syncMode: 'repair' as const,
-      targetDate: body.date || null,
-      targetOrderIds: Array.isArray(body.order_ids)
-        ? body.order_ids.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-        : null,
-    };
-  }
-
-  if (body.mode === 'order_id' && Array.isArray(body.order_ids) && body.order_ids.length > 0) {
-    return {
-      syncMode: 'order_id' as const,
-      targetDate: null,
-      targetOrderIds: body.order_ids.filter((value): value is string => typeof value === 'string' && value.trim().length > 0),
-    };
-  }
-
-  return { syncMode: 'full' as const, targetDate: null, targetOrderIds: null };
-}
 
 export async function GET(req: NextRequest) {
   const proxyReq = new NextRequest(new URL(req.url), {
@@ -106,8 +64,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const body = await parseBody(req);
-    const { syncMode, targetDate, targetOrderIds } = normalizeScalevPayload(body);
+    const target = await req.text().then(parseScalevRequest).catch(() => null);
+    if (!target) return NextResponse.json({ error: 'Target sinkronisasi ScaleV tidak valid.' }, { status: 400 });
+    const { syncMode, targetDate, targetOrderIds } = target;
     const workspaceIds = isCron
       ? await resolveScheduledWorkspaceIds(
           new URL(req.url).searchParams.get('workspace_id'),

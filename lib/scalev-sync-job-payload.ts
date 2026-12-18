@@ -1,8 +1,9 @@
 import type { SyncJobRecord } from './sync-jobs';
 
 function parseOptionalPositiveInt(value: unknown): number | null {
-  const parsed = Math.floor(Number(value));
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return null;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
   return parsed;
 }
 
@@ -13,12 +14,11 @@ export function buildNextScalevSyncJobPayload(
   if (job.job_name !== 'scalev_sync') return null;
 
   const currentPayload = job.payload || {};
-  const syncMode = typeof currentPayload.mode === 'string' ? currentPayload.mode : 'full';
-  if (syncMode !== 'full') return null;
+  if (currentPayload.mode !== undefined && currentPayload.mode !== '' && currentPayload.mode !== 'full') return null;
   if (resultSummary?.has_more !== true) return null;
 
   const nextAfterId = parseOptionalPositiveInt(resultSummary?.next_after_id);
-  if (!nextAfterId) return null;
+  if (!nextAfterId || nextAfterId <= (parseOptionalPositiveInt(currentPayload.after_id) ?? 0)) return null;
 
   return {
     ...currentPayload,

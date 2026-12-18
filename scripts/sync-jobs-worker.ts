@@ -1,16 +1,12 @@
-import { buildNextScalevSyncJobPayload } from '../lib/scalev-sync-job-payload';
 import { parseSyncWorkerArgs, drainSyncQueue } from '../lib/sync-worker-loop';
 import { hostname } from 'os';
 import { loadEnvConfig } from '@next/env';
 import { executeSyncJob } from '../lib/sync-job-runners';
 import {
   claimNextSyncJob,
-  createSyncJobDedupeKey,
-  enqueueSyncJob,
+  finishClaimedJob,
   failSyncJob,
-  finalizeSyncJob,
   requeueStaleSyncJobs,
-  type SyncJobTerminalStatus,
 } from '../lib/sync-jobs';
 import { logRouteEvent } from '../lib/structured-logger';
 
@@ -35,30 +31,11 @@ async function processNextJob(workerId: string) {
     },
   });
 
+  let finishingPage = false;
   try {
     const result = await executeSyncJob(job);
-    const nextPayload = buildNextScalevSyncJobPayload(job, result.resultSummary);
-    if (nextPayload) {
-      await enqueueSyncJob({
-        workspaceId: job.workspace_id,
-        jobName: 'scalev_sync',
-        route: job.route,
-        mode: job.mode,
-        payload: nextPayload as Record<string, any>,
-        dedupeKey: createSyncJobDedupeKey('scalev_sync', job.mode, nextPayload as Record<string, any>),
-        requestedBy: job.requested_by,
-        requestId: job.request_id || job.id,
-        maxAttempts: job.max_attempts,
-        priority: job.priority,
-      });
-    }
-    await finalizeSyncJob({
-      jobId: job.id,
-      status: result.status as SyncJobTerminalStatus,
-      resultSummary: result.resultSummary as any,
-      rowsProcessed: result.rowsProcessed,
-      durationMs: Date.now() - startedAt,
-    });
+    finishingPage = job.job_name === 'scalev_sync';
+    await finishClaimedJob(job, result, Date.now() - startedAt);
 
     logRouteEvent({
       route: job.route,
@@ -74,7 +51,10 @@ async function processNextJob(workerId: string) {
     });
   } catch (err: any) {
     const message = err instanceof Error ? err.message : String(err);
-    await failSyncJob(job.id, message, Date.now() - startedAt);
+    // If the RPC response was lost the transaction may already have committed.
+    // An uncommitted page stays available for the existing stale-job retry.
+    if (finishingPage) throw err;
+    await failSyncJob(job, message, Date.now() - startedAt);
 
     logRouteEvent({
       route: job.route,

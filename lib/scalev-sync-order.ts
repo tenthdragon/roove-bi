@@ -11,6 +11,8 @@ import { extractMarketplaceTrackingFromWebhookData } from './marketplace-trackin
 type StoredOrder = {
   id: number;
   order_id: string;
+  synced_at?: string | null;
+  scalev_id?: string | null;
   status: string;
   business_code: string | null;
   store_name: string | null;
@@ -22,6 +24,7 @@ type StoredOrder = {
 };
 
 type ProcessingContext = ScalevLineContext & {
+  checkLease?: () => Promise<void>;
   bizCodeToId: ReadonlyMap<string | null, number>;
   bizCodeToTaxRateName: ReadonlyMap<string | null, string>;
   details: Array<Record<string, unknown>>;
@@ -57,6 +60,23 @@ function buildSyncSourceClassFields(args: {
     storeName: storeName || null,
     storeType,
   });
+}
+
+async function updateSyncHeader(
+  { svc, workspaceId, checkLease }: ProcessingContext,
+  order: StoredOrder,
+  values: Record<string, unknown>,
+) {
+  if (!order.business_code) throw new Error('Missing ScaleV business');
+  await checkLease?.();
+  let query = svc.from('scalev_orders').update(values)
+    .eq('workspace_id', workspaceId).eq('id', order.id).eq('order_id', order.order_id)
+    .eq('business_code', order.business_code).eq('status', order.status);
+  query = order.scalev_id == null ? query.is('scalev_id', null) : query.eq('scalev_id', order.scalev_id);
+  query = order.synced_at == null ? query.is('synced_at', null) : query.eq('synced_at', order.synced_at);
+  const { data, error } = await query.select('id').maybeSingle();
+  if (error) throw error;
+  if (data?.id !== order.id) throw new Error('ScaleV order changed before header update');
 }
 
 export async function processScalevSyncOrder(
@@ -103,7 +123,7 @@ export async function processScalevSyncOrder(
   if (['pending', 'draft', 'ready', 'confirmed', 'paid', 'in_process'].includes(newStatus)) {
     if (!forceUpdate) return 'still_pending';
 
-    const { error: pendingUpdateError } = await svc.from('scalev_orders').update({
+    await updateSyncHeader(context, dbOrder, {
       status: newStatus,
       ...buildScalevIdUpdate(apiOrder),
       business_name_raw: warehouseOrderContext.businessNameRaw,
@@ -118,9 +138,7 @@ export async function processScalevSyncOrder(
       ...(parsedHeaderFinancials.discountCodeDiscountPresent ? { discount_code_discount: parsedHeaderFinancials.discountCodeDiscount } : {}),
       raw_data: apiOrder,
       synced_at: new Date().toISOString(),
-    }).eq('id', dbOrder.id)
-      .eq('workspace_id', workspaceId);
-    if (pendingUpdateError) throw pendingUpdateError;
+    });
 
     if (!lightweight) {
       await enrichLines();
@@ -177,12 +195,7 @@ export async function processScalevSyncOrder(
   if (parsedHeaderFinancials.shippingDiscountPresent) updateData.shipping_discount = parsedHeaderFinancials.shippingDiscount;
   if (parsedHeaderFinancials.discountCodeDiscountPresent) updateData.discount_code_discount = parsedHeaderFinancials.discountCodeDiscount;
 
-  const { error: orderUpdateError } = await svc
-    .from('scalev_orders')
-    .update(updateData)
-    .eq('id', dbOrder.id)
-    .eq('workspace_id', workspaceId);
-  if (orderUpdateError) throw orderUpdateError;
+  await updateSyncHeader(context, dbOrder, updateData);
 
   if (!lightweight && (newStatus === 'shipped' || newStatus === 'completed')) {
     await enrichLines();

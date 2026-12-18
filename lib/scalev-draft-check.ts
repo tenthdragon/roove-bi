@@ -1,3 +1,4 @@
+import type { ScalevSyncAccount as Business } from './scalev-sync-account';
 import { createHash } from 'node:crypto';
 import type { createServiceSupabase } from './service-supabase';
 import { scalevFetch } from './scalev-request-budget';
@@ -19,14 +20,6 @@ type DraftRow = {
   shipped_time?: string | null;
   completed_time?: string | null;
   canceled_time?: string | null;
-};
-type Business = {
-  id: number;
-  updated_at: string | null;
-  business_code: string;
-  business_name?: string;
-  api_key: string;
-  scalev_business_uid: string | null;
 };
 type DraftOutcome = 'confirmed_draft' | 'not_found' | 'ambiguous' | 'changed_status' | 'business_mismatch' | 'lookup_failed';
 type Check = {

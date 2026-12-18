@@ -1,3 +1,5 @@
+import { buildNextScalevSyncJobPayload } from './scalev-sync-job-payload';
+import type { SyncJobExecutionResult } from './sync-job-runners';
 import { createServiceSupabase } from './service-supabase';
 
 export const SYNC_JOB_NAMES = [
@@ -64,7 +66,7 @@ type EnqueueSyncJobInput = {
 };
 
 type FinalizeSyncJobInput = {
-  jobId: string;
+  job: SyncJobRecord;
   status: SyncJobTerminalStatus;
   resultSummary?: Record<string, JsonValue>;
   errorMessage?: string | null;
@@ -133,6 +135,20 @@ export function createSyncJobDedupeKey(
 
 export async function enqueueSyncJob(input: EnqueueSyncJobInput) {
   const svc = createServiceSupabase();
+  const mode = input.payload?.mode;
+  if (input.jobName === 'scalev_sync' && input.mode === 'cron' &&
+      (mode === 'full' || mode === '' || mode === undefined)) {
+    if (input.payload?.after_id != null) throw new Error('Use atomic ScaleV page handoff');
+    const payload = { ...input.payload, mode: 'full' };
+    const { data, error } = await svc.rpc('start_scalev_sync_cycle', {
+      p_workspace: input.workspaceId, p_request: input.requestId ?? null, p_payload: payload,
+      p_key: createSyncJobDedupeKey(input.jobName, input.mode, payload),
+      p_priority: input.priority ?? 20, p_attempts: input.maxAttempts ?? 3,
+    });
+    if (error) throw error;
+    if (!data?.job?.id || data.job.workspace_id !== input.workspaceId) throw new Error('Invalid ScaleV cycle');
+    return { job: normalizeJob(data.job), isDuplicate: data.duplicate === true };
+  }
   const insertPayload = {
     workspace_id: input.workspaceId,
     job_name: input.jobName,
@@ -201,7 +217,39 @@ export async function requeueStaleSyncJobs(staleAfterMinutes = 30) {
   return Number(data || 0);
 }
 
-export async function finalizeSyncJob(input: FinalizeSyncJobInput) {
+export async function finishClaimedJob(job: SyncJobRecord, result: SyncJobExecutionResult, durationMs: number) {
+  if (job.job_name !== 'scalev_sync') {
+    await finalizeSyncJob({ job, ...result, durationMs });
+    return;
+  }
+  const next = buildNextScalevSyncJobPayload(job, result.resultSummary);
+  if (result.resultSummary.has_more === true && !next) throw new Error('Invalid ScaleV continuation');
+  const { data, error } = await createServiceSupabase().rpc('finish_scalev_sync_page', {
+    p_workspace: job.workspace_id, p_job: job.id, p_worker: job.locked_by, p_attempt: job.attempt_count,
+    p_status: result.status, p_rows: result.rowsProcessed, p_duration: durationMs,
+    p_result: next ? { ...result.resultSummary, follow_up_job_enqueued: true } : result.resultSummary,
+    p_next_key: next && createSyncJobDedupeKey(job.job_name, job.mode, next as Record<string, JsonValue>),
+  });
+  if (error) throw error;
+  if (data !== true) throw new Error('ScaleV claim lost');
+}
+
+export function createScalevLeaseCheck(job: SyncJobRecord) {
+  let renewed = 0;
+  return async () => {
+    if (Date.now() - renewed < 20_000) return;
+    const started = Date.now();
+    const { data, error } = await createServiceSupabase().from('sync_jobs')
+      .update({ locked_at: new Date(started).toISOString() })
+      .eq('workspace_id', job.workspace_id).eq('id', job.id).eq('status', 'running')
+      .eq('locked_by', job.locked_by).eq('attempt_count', job.attempt_count).select('id').maybeSingle();
+    if (error) throw error;
+    if (data?.id !== job.id) throw new Error('ScaleV claim lost');
+    renewed = started;
+  };
+}
+
+async function finalizeSyncJob(input: FinalizeSyncJobInput) {
   const svc = createServiceSupabase();
   const { data, error } = await svc
     .from('sync_jobs')
@@ -215,7 +263,9 @@ export async function finalizeSyncJob(input: FinalizeSyncJobInput) {
       locked_at: null,
       locked_by: null,
     })
-    .eq('id', input.jobId)
+    .eq('id', input.job.id).eq('workspace_id', input.job.workspace_id)
+    .eq('status', 'running').eq('attempt_count', input.job.attempt_count)
+    .eq('locked_by', input.job.locked_by)
     .select('*')
     .single();
 
@@ -223,9 +273,9 @@ export async function finalizeSyncJob(input: FinalizeSyncJobInput) {
   return normalizeJob(data);
 }
 
-export async function failSyncJob(jobId: string, errorMessage: string, durationMs?: number | null) {
+export async function failSyncJob(job: SyncJobRecord, errorMessage: string, durationMs?: number | null) {
   return finalizeSyncJob({
-    jobId,
+    job,
     status: 'failed',
     errorMessage,
     durationMs,

@@ -1,3 +1,5 @@
+import { normalizeFullSyncBatchLimit, parseScalevCursor, parseScalevTarget, selectScalevSyncPage, type ScalevSyncMode } from './scalev-sync-selection';
+import { createSyncAccountResolver, verifySyncIdentity, writeSyncIdentity } from './scalev-sync-account';
 import { fetchOrderDetail, clearProductMappingCache, type StoreType } from './scalev-api';
 import { createServiceSupabase } from './service-supabase';
 import { requireExplicitWorkspaceId } from './workspace-scope';
@@ -7,9 +9,11 @@ import { extractScalevNumericId, normalizeScalevNumericId } from './scalev-id';
 
 export { buildScalevIdUpdate } from './scalev-sync-order';
 
-export type ScalevSyncMode = 'full' | 'date' | 'order_id' | 'repair';
+export { DEFAULT_FULL_SYNC_BATCH_LIMIT, normalizeFullSyncBatchLimit, trimFullSyncBatch } from './scalev-sync-selection';
+export type { ScalevSyncMode } from './scalev-sync-selection';
 
 export type ScalevSyncOptions = {
+  checkLease?: () => Promise<void>;
   workspaceId: string;
   syncMode?: ScalevSyncMode;
   targetDate?: string | null;
@@ -37,35 +41,9 @@ export type ScalevSyncResult = {
   details: Array<Record<string, any>>;
 };
 
-export const DEFAULT_FULL_SYNC_BATCH_LIMIT = 100;
-const MAX_FULL_SYNC_BATCH_LIMIT = 250;
-
 export function scalevSyncStatus(succeeded: number, errors: number, reviews: number) {
   if (errors > 0 && succeeded === 0 && reviews === 0) return 'failed';
   return errors > 0 || reviews > 0 ? 'partial' : 'success';
-}
-
-export function normalizeFullSyncBatchLimit(value: number | null | undefined): number {
-  const parsed = Math.floor(Number(value));
-  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_FULL_SYNC_BATCH_LIMIT;
-  return Math.min(parsed, MAX_FULL_SYNC_BATCH_LIMIT);
-}
-
-export function trimFullSyncBatch<T extends { id?: number | null }>(
-  rows: T[],
-  batchLimit: number,
-): { rows: T[]; hasMore: boolean; nextAfterId: number | null } {
-  const normalizedLimit = normalizeFullSyncBatchLimit(batchLimit);
-  const hasMore = rows.length > normalizedLimit;
-  const batchRows = hasMore ? rows.slice(0, normalizedLimit) : rows.slice();
-  const lastRow = batchRows[batchRows.length - 1];
-  const nextAfterId = Number(lastRow?.id || 0);
-
-  return {
-    rows: batchRows,
-    hasMore,
-    nextAfterId: Number.isFinite(nextAfterId) && nextAfterId > 0 ? nextAfterId : null,
-  };
 }
 
 export function getScalevSyncConcurrency(syncMode: ScalevSyncMode): number {
@@ -98,30 +76,6 @@ export function buildScalevRepairPayload(dbOrder: any): any | null {
   };
 }
 
-async function filterOrdersMissingLines(
-  svc: any,
-  workspaceId: string,
-  orders: any[],
-): Promise<any[]> {
-  if (orders.length === 0) return [];
-
-  const idsWithLines = new Set<number>();
-  const chunkSize = 200;
-  for (let i = 0; i < orders.length; i += chunkSize) {
-    const chunk = orders.slice(i, i + chunkSize).map((order) => order.id);
-    const { data, error } = await svc
-      .from('scalev_order_lines')
-      .select('scalev_order_id')
-      .eq('workspace_id', workspaceId)
-      .in('scalev_order_id', chunk)
-      .limit(10000);
-    if (error) throw error;
-    (data || []).forEach((row: { scalev_order_id: number }) => idsWithLines.add(row.scalev_order_id));
-  }
-
-  return orders.filter((order) => !idsWithLines.has(order.id));
-}
-
 function getSyncLogType(syncMode: ScalevSyncMode) {
   return syncMode === 'full'
     ? 'pending_reconcile'
@@ -133,10 +87,9 @@ function getSyncLogType(syncMode: ScalevSyncMode) {
 export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevSyncResult> {
   const startTime = Date.now();
   const startedAt = new Date().toISOString();
-  const syncMode: ScalevSyncMode = options.syncMode || 'full';
-  const targetDate = options.targetDate || null;
-  const targetOrderIds = options.targetOrderIds || null;
-  const startAfterId = Math.floor(Number(options.startAfterId || 0)) || null;
+  const target = parseScalevTarget(options.syncMode, options.targetDate, options.targetOrderIds);
+  const { syncMode } = target;
+  const startAfterId = parseScalevCursor(options.startAfterId);
   const maxPendingOrders = normalizeFullSyncBatchLimit(options.maxPendingOrders);
   const skipWarehouseReconcile = options.skipWarehouseReconcile === true;
   const checkDrafts = syncMode === 'full' && options.checkHistoricalDrafts === true;
@@ -145,8 +98,6 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
 
   let pendingOrdersCount = 0;
   let logId: number | null = null;
-  let hasMore = false;
-  let nextAfterId: number | null = null;
 
   try {
     const [bizRes, taxRes, storeRes] = await Promise.all([
@@ -192,75 +143,13 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
       }
     }
 
-    let pendingOrders: any[] = [];
-    const lightCols = 'id, order_id, scalev_id, status, store_name, business_code, source, platform, external_id, financial_entity, shipped_time, completed_time, pending_time, is_purchase_fb, is_purchase_tiktok, is_purchase_kwai, raw_data';
-
-    if (syncMode === 'order_id' && targetOrderIds && targetOrderIds.length > 0) {
-      const { data, error } = await svc
-        .from('scalev_orders')
-        .select(lightCols)
-        .eq('workspace_id', workspaceId)
-        .in('order_id', targetOrderIds);
-      if (error) throw error;
-      pendingOrders = data || [];
-    } else if (syncMode === 'date' && targetDate) {
-      const dayStart = `${targetDate}T00:00:00+07:00`;
-      const dayEnd = `${targetDate}T23:59:59+07:00`;
-      const { data, error } = await svc
-        .from('scalev_orders')
-        .select(lightCols)
-        .eq('workspace_id', workspaceId)
-        .gte('pending_time', dayStart)
-        .lte('pending_time', dayEnd)
-        .in('status', ['pending', 'ready', 'draft', 'confirmed', 'paid', 'processing', 'in_process']);
-      if (error) throw error;
-      pendingOrders = data || [];
-    } else if (syncMode === 'repair' && targetOrderIds && targetOrderIds.length > 0) {
-      const { data, error } = await svc
-        .from('scalev_orders')
-        .select(lightCols)
-        .eq('workspace_id', workspaceId)
-        .in('order_id', targetOrderIds)
-        .in('status', ['shipped', 'completed']);
-      if (error) throw error;
-      pendingOrders = await filterOrdersMissingLines(svc, workspaceId, data || []);
-    } else if (syncMode === 'repair' && targetDate) {
-      const dayStart = `${targetDate}T00:00:00+07:00`;
-      const dayEnd = `${targetDate}T23:59:59+07:00`;
-      const { data: shippedForDate, error } = await svc
-        .from('scalev_orders')
-        .select(lightCols)
-        .eq('workspace_id', workspaceId)
-        .gte('shipped_time', dayStart)
-        .lte('shipped_time', dayEnd)
-        .in('status', ['shipped', 'completed']);
-      if (error) throw error;
-      pendingOrders = await filterOrdersMissingLines(svc, workspaceId, shippedForDate || []);
-    } else {
-      const columns = `${lightCols},created_at,synced_at,draft_time,paid_time,confirmed_time,canceled_time` as const;
-      let query = svc
-        .from('scalev_orders')
-        .select(columns)
-        .eq('workspace_id', workspaceId)
-        .in('status', ['pending', 'ready', 'draft', 'confirmed', 'paid', 'processing', 'in_process']);
-
-      if (startAfterId) {
-        query = query.gt('id', startAfterId);
-      }
-
-      const { data, error } = await query
-        .order('id', { ascending: true })
-        .limit(maxPendingOrders + 1);
-      if (error) throw error;
-
-      const fullSyncBatch = trimFullSyncBatch(data || [], maxPendingOrders);
-      pendingOrders = fullSyncBatch.rows;
-      hasMore = fullSyncBatch.hasMore;
-      nextAfterId = fullSyncBatch.nextAfterId;
-    }
+    const page = await selectScalevSyncPage(
+      svc, workspaceId, target, startAfterId, maxPendingOrders,
+    );
+    const { rows: pendingOrders, hasMore, nextAfterId } = page;
     pendingOrdersCount = pendingOrders.length;
-    const history = checkDrafts
-      ? await recentDraftHistory(svc, workspaceId, startAfterId, pendingOrders, startTime).catch(() => null)
+    const history = checkDrafts && page.full
+      ? await recentDraftHistory(svc, workspaceId, startAfterId, page.rows, startTime).catch(() => null)
       : [];
     const checkDraft = checkDrafts
       ? createDraftChecker(workspaceId, history ?? [], businesses, startTime)
@@ -283,21 +172,10 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
 
     clearProductMappingCache(workspaceId);
 
-    const bizApiKeys = new Map<string, { api_key: string; base_url: string }>();
-    for (const business of businesses) {
-      bizApiKeys.set(business.business_code, { api_key: business.api_key, base_url: 'https://api.scalev.id/v2' });
-    }
-
-    const storeToBizId = new Map<string, number>();
-    for (const row of storeRes.data || []) {
-      storeToBizId.set(String(row.store_name || '').toLowerCase(), row.business_id);
-    }
-
-    const bizIdToCode = new Map<number, string>();
+    const resolveAccount = createSyncAccountResolver(businesses, storeRes.data || []);
     const bizCodeToId = new Map<string, number>();
     const bizCodeToTaxRateName = new Map<string, string>();
     for (const business of businesses) {
-      bizIdToCode.set(business.id, business.business_code);
       bizCodeToId.set(business.business_code, business.id);
       bizCodeToTaxRateName.set(business.business_code, business.tax_rate_name || 'PPN');
     }
@@ -313,7 +191,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
     if (!history) errors.push('Riwayat draf tidak tersedia. Pemeriksaan menggunakan API v2 bisnis asal.');
 
     const processing = {
-      svc, workspaceId, storeTypeMap, channelOverrideMap, bizCodeToId, bizCodeToTaxRateName,
+      checkLease: options.checkLease, svc, workspaceId, storeTypeMap, channelOverrideMap, bizCodeToId, bizCodeToTaxRateName,
       taxRatesMap, details, skipWarehouseReconcile,
       forceUpdate: syncMode === 'order_id' || syncMode === 'repair',
       lightweight: syncMode === 'full' || syncMode === 'date',
@@ -344,16 +222,6 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
           || null;
 
         const scopedDraft = checkDrafts && isInactiveDraft(dbOrder, startTime);
-        if (scalevId && !dbOrder.scalev_id && !scopedDraft) {
-          const { error: scalevIdError } = await svc
-            .from('scalev_orders')
-            .update({ scalev_id: String(scalevId) })
-            .eq('id', dbOrder.id)
-            .eq('workspace_id', workspaceId);
-          if (scalevIdError) throw scalevIdError;
-          dbOrder.scalev_id = String(scalevId);
-        }
-
         if (!scalevId && dbOrder.order_id && dbOrder.order_id.length < 20 && /[A-Z]/.test(dbOrder.order_id)) {
           scalevId = dbOrder.order_id;
         }
@@ -369,66 +237,12 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
           return;
         }
 
-        let bizCode = dbOrder.business_code;
-        if (!bizCode && dbOrder.store_name) {
-          const bizId = storeToBizId.get(String(dbOrder.store_name).toLowerCase());
-          if (bizId) {
-            bizCode = bizIdToCode.get(bizId) || null;
-          }
-        }
-
-        if (!bizCode || !bizApiKeys.has(bizCode)) {
-          if (repairPayload) {
-            details.push({
-              order_id: dbOrder.order_id,
-              store_name: dbOrder.store_name,
-              business_code: dbOrder.business_code,
-              error: 'No configured business available for raw-data repair',
-            });
-            erroredCount++;
-            return;
-          }
-
-          let found = false;
-          for (const [code, config] of bizApiKeys) {
-            try {
-              const apiOrder = await fetchOrderDetail(config.api_key, config.base_url, String(scalevId));
-              if (apiOrder) {
-                await svc
-                  .from('scalev_orders')
-                  .update({ business_code: code })
-                  .eq('id', dbOrder.id)
-                  .eq('workspace_id', workspaceId);
-                dbOrder.business_code = code;
-                await processScalevSyncOrder(processing, dbOrder, apiOrder);
-                found = true;
-                updatedCount++;
-                break;
-              }
-            } catch {}
-          }
-
-          if (!found) {
-            details.push({
-              order_id: dbOrder.order_id,
-              store_name: dbOrder.store_name,
-              business_code: dbOrder.business_code,
-              error: 'No matching business API key found',
-            });
-            erroredCount++;
-          }
-          return;
-        }
-
-        const config = bizApiKeys.get(bizCode);
-        if (!config) {
-          throw new Error(`Missing Scalev config for business ${bizCode}`);
-        }
-
+        const owner = resolveAccount(dbOrder, syncMode === 'repair');
+        const bizCode = owner.business_code;
         let apiOrder: any = repairPayload;
         try {
           if (!apiOrder) {
-            apiOrder = await fetchOrderDetail(config.api_key, config.base_url, String(scalevId));
+            apiOrder = await fetchOrderDetail(owner.api_key, 'https://api.scalev.id/v2', String(scalevId));
           }
         } catch (apiErr: any) {
           if (/^Scalev API (?:error|returned code) 404:/.test(apiErr.message)) {
@@ -441,7 +255,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
           } else if (apiErr.message.includes('429')) {
             await new Promise((resolve) => setTimeout(resolve, 2000));
             try {
-              apiOrder = await fetchOrderDetail(config.api_key, config.base_url, String(scalevId));
+              apiOrder = await fetchOrderDetail(owner.api_key, 'https://api.scalev.id/v2', String(scalevId));
             } catch {
               details.push({
                 order_id: dbOrder.order_id,
@@ -469,8 +283,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
         }
 
         if (scopedDraft) {
-          const owner = businesses.find(b => b.business_code === bizCode);
-          const mismatch = !owner || draftOwnerConflict(dbOrder, owner, apiOrder);
+          const mismatch = draftOwnerConflict(dbOrder, owner, apiOrder);
           const ambiguous = apiOrder?.order_id !== dbOrder.order_id || !apiOrder?.status;
           // A page shift can erase evidence of earlier holds. A stale draft
           // must never post to Warehouse on the basis of a status change.
@@ -483,7 +296,10 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
           stillPendingCount++;
           return;
         }
-        const result = await processScalevSyncOrder(processing, dbOrder, apiOrder);
+        verifySyncIdentity(dbOrder, owner, apiOrder);
+        await options.checkLease?.();
+        const scopedOrder = await writeSyncIdentity(svc, workspaceId, dbOrder, owner);
+        const result = await processScalevSyncOrder(processing, scopedOrder, apiOrder);
         if (result === 'updated') updatedCount++;
         if (result === 'still_pending') stillPendingCount++;
       } catch (err: any) {
@@ -500,6 +316,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
 
     const batchSize = getScalevSyncConcurrency(syncMode);
     for (let i = 0; i < pendingOrders.length; i += batchSize) {
+      await options.checkLease?.();
       const batch = pendingOrders.slice(i, i + batchSize);
       await Promise.all(batch.map(syncOneOrder));
     }
