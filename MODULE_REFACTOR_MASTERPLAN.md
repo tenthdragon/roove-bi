@@ -1,6 +1,6 @@
 # Masterplan teknis Roove BI
 
-**Pembaruan 18 Desember 2026 WIB** · main dan aplikasi produksi [fd5e587](https://github.com/tenthdragon/roove-bi/commit/fd5e587cbb297177abb447af80a3d61774186ce5) · [CI](https://github.com/tenthdragon/roove-bi/actions/runs/50303654296) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/50303654397). Migrasi fungsi antrean `20261218130902_scalev_sync_cycle.sql` tercatat di produksi sebagai `20261218132351`.
+**Pembaruan 18 Desember 2026 WIB** · main dan aplikasi produksi [69bac7b](https://github.com/tenthdragon/roove-bi/commit/69bac7b045d8d68e9fa41ad8d975abb2a8352683) · [CI](https://github.com/tenthdragon/roove-bi/actions/runs/50338319041) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/50338319072). Rilis #153 tanpa migrasi. Migrasi fungsi antrean #152 `20261218130902_scalev_sync_cycle.sql` tercatat di produksi sebagai `20261218132351`.
 
 **Arsip 17 Desember 2026 WIB** · main dan produksi [db5b373](https://github.com/tenthdragon/roove-bi/commit/db5b37367627052a99cb8e0e899c7fdea279fdc1) · fungsi database [e99205b](https://github.com/tenthdragon/roove-bi/commit/e99205b443ebc2aba51ace2800a14f9806514b22) · [CI](https://github.com/tenthdragon/roove-bi/actions/runs/50075590061) · [Integritas](https://github.com/tenthdragon/roove-bi/actions/runs/50075590031)
 
@@ -12,9 +12,9 @@
 
 ## Mulai di sini
 
-**Status** — Fase D, tahap 10C, [draf #153](https://github.com/tenthdragon/roove-bi/pull/153). [#152](https://github.com/tenthdragon/roove-bi/pull/152) aktif sejak 20.27 WIB. [#145](https://github.com/tenthdragon/roove-bi/pull/145), [#150](https://github.com/tenthdragon/roove-bi/pull/150) dan [#151](https://github.com/tenthdragon/roove-bi/pull/151) sudah dirilis. [#146](https://github.com/tenthdragon/roove-bi/pull/146) dan [#147](https://github.com/tenthdragon/roove-bi/pull/147) masih terbuka.
+**Status** — Fase D, tahap 10C, [#153](https://github.com/tenthdragon/roove-bi/pull/153) aktif sejak 23.36.01 WIB. [#152](https://github.com/tenthdragon/roove-bi/pull/152) aktif sejak 20.27 WIB. [#145](https://github.com/tenthdragon/roove-bi/pull/145), [#150](https://github.com/tenthdragon/roove-bi/pull/150) dan [#151](https://github.com/tenthdragon/roove-bi/pull/151) sudah dirilis. [#146](https://github.com/tenthdragon/roove-bi/pull/146) dan [#147](https://github.com/tenthdragon/roove-bi/pull/147) masih terbuka.
 
-**Berikutnya** — Tinjau pemisahan webhook di #153, terutama identitas asal dan tujuan transfer serta pengiriman bersamaan. Verifikasi jumlah draf terkonfirmasi, perlu ditinjau, gagal teknis dan 404 pada siklus penuh pertama setelah rilis #150. Catat durasi per workspace. Jangan memicu ulang sinkronisasi, mengoreksi stok atau mengalihkan atribusi historis.
+**Berikutnya** — Periksa hasil siklus ScaleV 19 Desember 2026 pukul 02.00 WIB. Pemeriksaan baca saja dijadwalkan satu kali pukul 04.30 WIB. Verifikasi jumlah draf terkonfirmasi, perlu ditinjau, gagal teknis dan 404 pada siklus penuh pertama setelah rilis #150. Catat durasi per workspace. Jangan memicu ulang sinkronisasi, mengoreksi stok atau mengalihkan atribusi historis.
 
 **Pemeriksaan 18 Desember** — Di workspace utama siklus 17.00 berakhir 19.01 WIB. Siklus 18.00 berjalan bersamaan hingga 19.01 dan selesai 19.55 WIB dengan 24.153 pemeriksaan, 7.371 respons 404 dan nol pesanan diperbarui. Workspace kedua selesai 18.09 dengan 802 pemeriksaan tanpa kesalahan. Kedua workspace mencapai `has_more=false`. Hanya 10 respons 404 berasal dari halaman yang dibuat setelah rilis #150, semuanya sudah muncul sebelumnya. Draf lama belum teruji pada siklus produksi lengkap.
 
@@ -81,6 +81,10 @@ Pada 18 Desember, ikuti `sync_jobs` per workspace dan mode penuh dari permintaan
 - **Workspace utama** — Empat percobaan pada 17–18 Desember sebelumnya berhenti di 57871. Pada 17.28, halaman ini memerlukan 16,35 detik dan berisi 100 respons 404. Status halaman gagal tetapi kursor berlanjut ke 165363. Tidak ditemukan timeout database pada rantai ini.
 - **Batas pemeriksaan 18.00** — 158 halaman tuntas, 15.800 pemeriksaan, 7.361 respons 404 dan kursor 398450 masih berjalan. Workspace kedua selesai terpisah pukul 17.11 dengan 801 pemeriksaan tanpa kesalahan.
 - **Verifikasi akhir** — Siklus pertama selesai pukul 19.01.17 WIB di 478675 dengan `has_more=false`. Dari 242 halaman, 139 sukses, 38 parsial dan 65 gagal. Sebanyak 24.151 pemeriksaan menghasilkan 16.779 masih tertunda, 7.371 respons 404 unik dan satu timeout API. Tidak ada pembaruan atau perbaikan pesanan yang dilaporkan. Selidiki timeout API pada halaman 412252 dan tumpang tindih jadwal. Belum ada bukti bahwa seluruh pesanan berhasil dicocokkan.
+
+### Temuan review 10C · Transfer antar-workspace
+
+Simulasi pada #152 dan #153 memberi hasil yang sama. Untuk pesanan transfer, kode bisnis dan workspace mengikuti tujuan, tetapi ID bisnis dan nama tarif pajak berasal dari pengirim. Pada 40 rute aktif, 14 pesanan memiliki konfigurasi pajak berbeda. Ke-22 barisnya memakai tarif yang cocok dengan akun asal dan tidak tercatat diperbarui setelah transfer. Tidak ditemukan karantina dengan gabungan identitas ini pada 40 rute tersebut. Belum terbukti ada salah hitung. Tentukan aturan yang berlaku untuk kejadian baru sebelum mengubah kode. Jangan mengubah riwayat atau stok.
 
 ### Pemulihan data historis
 
@@ -213,7 +217,7 @@ Status implementasi tercatat di tabel berikut. Satu tahap bisa mencakup beberapa
 | 9 | #141–145 dirilis, #146–147 terbuka | Marketplace Intake dan Upload | Lindungi pengiriman bersamaan dan hasil unggahan yang belum pasti. Tinjau pemetaan SKU terpisah. |
 | 10A | Dirilis #151 | [Sinkronisasi ScaleV](lib/scalev-sync-runner.ts), [status](lib/scalev-sync-order.ts) dan [rincian](lib/scalev-sync-lines.ts) | [Tes perilaku](tests/scalev-sync-behavior.test.ts) untuk empat mode, kursor, kegagalan API, pajak, kanal, urutan tulis dan isolasi workspace. |
 | 10B | Dirilis #152 | [Pemilihan pesanan](lib/scalev-sync-selection.ts), [identitas bisnis](lib/scalev-sync-account.ts) dan [kontrol siklus](lib/sync-jobs.ts) | Uji nama toko ambigu, draf lama, respons 404, timeout, pergantian halaman, batas hari dan siklus tumpang tindih. |
-| 10C | Draf #153 | [Webhook ScaleV](lib/scalev-webhook) | Pisahkan penanganan per kejadian. Pastikan autentikasi, isolasi bisnis dan pemrosesan ulang tetap benar. |
+| 10C | Dirilis #153 | [Webhook ScaleV](lib/scalev-webhook) | Pisahkan penanganan per kejadian. Pastikan autentikasi, isolasi bisnis dan pemrosesan ulang tetap benar. |
 
 ### Batas tahap pertama
 
@@ -238,7 +242,7 @@ Bukti di atas berasal dari skema uji sintetis. Selisih stok produksi perlu diper
 |---|---:|---|
 | [Marketplace Intake Manager](components/MarketplaceIntakeManager.tsx) | 3.644 | Editor, draf, pratinjau dan tindakan batch |
 | [Marketplace Intake](lib/marketplace-intake.ts) | 3.438 | Parser per kanal, klasifikasi dan penyimpanan |
-| [ScaleV Webhook](app/api/scalev-webhook/route.ts) | 2.788 → 142 (draf #153) | Perubahan pesanan, pembayaran dan sinkronisasi stok |
+| [ScaleV Webhook](app/api/scalev-webhook/route.ts) | 2.788 → 142 (#153) | Perubahan pesanan, pembayaran dan sinkronisasi stok |
 | [Marketplace Upload](lib/marketplace-upload.ts) | 2.201 | Impor, pencocokan dan pengiriman ke ScaleV |
 | [ScaleV Catalog Actions](lib/scalev-catalog-actions.ts) | 2.038 | Sinkronisasi dan perpindahan katalog. Evaluasi saat tahap 6 |
 | [Admin](app/dashboard/admin/page.tsx), [Marketing](app/dashboard/marketing/page.tsx), [PPIC](app/dashboard/ppic/page.tsx) | 1.697 / 1.680 / 1.615 | Tinjau ulang setelah prioritas Warehouse |
@@ -258,7 +262,7 @@ Saat membuka atau menutup PR, perbarui status tahap dan tambahkan catatan singka
 
 | Tanggal WIB | Tahap | Bukti dan hasil | Status rilis | Lanjut |
 |---|---|---|---|---|
-| 18 Des 2026 | D · 10C · Webhook | [#153](https://github.com/tenthdragon/roove-bi/pull/153) · `654a4ba` dan `783c8cb` dari `fd5e587`. Route 2.788 → 142 baris. Enam kejadian dipisahkan menurut alur. Pembuatan dan pembaruan saling memanggil sehingga memakai modul yang sama. Isi 70 deklarasi diperiksa terhadap main. | Draf, belum dirilis. [15 tes baru](tests/scalev-webhook-events.test.ts) lulus sebelum dan sesudah. Total 285 tes terkait, 324 tes Warehouse, tipe, lint (163 peringatan), build dan manifes lulus. Tanpa migrasi. | Tinjau isolasi transfer, pemrosesan bersamaan dan pemulihan bila proses berhenti setelah status tersimpan. |
+| 18 Des 2026 | D · 10C · Webhook | [#153](https://github.com/tenthdragon/roove-bi/pull/153) · `654a4ba` dan `783c8cb` dari `fd5e587`. Route 2.788 → 142 baris. Enam kejadian dipisahkan menurut alur. Pembuatan dan pembaruan saling memanggil sehingga memakai modul yang sama. Isi 70 deklarasi diperiksa terhadap main. | Review independen dan kedua pemeriksaan CI lulus. Aktif pukul 23.36.01 WIB di `69bac7b045d8d68e9fa41ad8d975abb2a8352683`, build `aojAoxlljI4AuuQXHnnxx`. Versi pemulihan #152. [15 tes baru](tests/scalev-webhook-events.test.ts) lulus sebelum dan sesudah. Total 285 tes terkait, 324 tes Warehouse, tipe, lint (163 peringatan), build dan manifes lulus. Tanpa migrasi. | Verifikasi siklus 02.00 WIB, lalu tinjau identitas bisnis dan aturan pajak untuk transfer. Uji terpisah pengiriman bersamaan dan pemulihan setelah status tersimpan. |
 | 18 Des 2026 | D · 10B · Sinkronisasi | [#152](https://github.com/tenthdragon/roove-bi/pull/152) · runner 566 → 383 baris. Dua agen meninjau kembali `7e6a5a4` setelah penguncian per workspace, pergantian halaman dalam satu transaksi, validasi pemilik tugas, versi webhook dan identitas. 270 tes terkait, 324 tes Warehouse, PostgreSQL dua koneksi, tipe, lint, build, manifes dan CI lulus. | Aktif 20.27.25 WIB, `fd5e587cbb297177abb447af80a3d61774186ce5`, build `6Pp1INJou3f61GUuVYOYc`. [Dua fungsi baru](supabase/migrations/20261218130902_scalev_sync_cycle.sql) terverifikasi, akses service_role. Antrean kosong saat aktivasi. Versi pemulihan #151. | Pantau siklus 19 Desember 02.00 WIB per workspace. Penulisan status dan rekonsiliasi Warehouse masih terpisah. Enam draf lama berkode RLT memiliki UID RTI dan satu draf tanpa kode. Jangan alihkan otomatis. |
 | 18 Des 2026 | D · 10A · Sinkronisasi | [#151](https://github.com/tenthdragon/roove-bi/pull/151) · Runner 931 → 566 baris. Pemrosesan pesanan 211 baris dan rincian 157 baris. Dua konflik diselesaikan dengan pemeriksaan draf sebelum pemrosesan. Review independen setelah integrasi, 251 tes, tipe, lint, build, manifes dan CI lulus. | Dirilis 19.49.10 WIB di `502cb59aa8983e056a9b14006f0f41a2d8383911`, build `fQb1QsQ1r0AMNDBjDZWuT`. Aplikasi, worker dan penjadwal aktif. | Pertahankan #150 sebagai versi pemulihan. Pantau satu siklus penuh. |
 | 18 Des 2026 | B dan D · Draf dan Marketplace | [#150](https://github.com/tenthdragon/roove-bi/pull/150) dengan #145. Review independen, perbaikan validitas cache saat konfigurasi akun berubah dan perlindungan mode penuh implisit. 237 tes termasuk uji ulang Marketplace, tipe, lint, build, manifes, [CI](https://github.com/tenthdragon/roove-bi/actions/runs/50294674523) dan [integritas](https://github.com/tenthdragon/roove-bi/actions/runs/50294674679) lulus. | Dirilis 19.36.11 WIB di `3e48a6d5fc74887284dd94f547bd7ddf2bebf28e`, build `febW7gJTNTTRz1U7qeNEa`. | Worker melanjutkan antrean yang sudah berjalan. Verifikasi draf pada siklus baru. |
