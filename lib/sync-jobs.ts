@@ -133,6 +133,23 @@ export function createSyncJobDedupeKey(
 
 export async function enqueueSyncJob(input: EnqueueSyncJobInput) {
   const svc = createServiceSupabase();
+  // Continuations have their own cursor dedupe keys. Check the entire
+  // scheduled chain before starting a new root, never before queuing a page.
+  if (input.jobName === 'scalev_sync' && input.mode === 'cron' &&
+      input.payload?.mode === 'full' && input.payload.after_id == null) {
+    const { data: active, error } = await svc.from('sync_jobs')
+      .select('*')
+      .eq('workspace_id', input.workspaceId)
+      .eq('job_name', input.jobName)
+      .eq('mode', input.mode)
+      .in('status', ['queued', 'running'])
+      .eq('payload->>mode', 'full')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw error;
+    if (active) return { job: normalizeJob(active), isDuplicate: true };
+  }
   const insertPayload = {
     workspace_id: input.workspaceId,
     job_name: input.jobName,

@@ -60,7 +60,13 @@ export function verifySyncIdentity(row: LocalOrder, owner: ScalevSyncAccount, de
       typeof detail?.status !== 'string' || !detail.status.trim()) {
     throw new Error('ScaleV order reference or status mismatch');
   }
-  const expected = normalizeScalevNumericId(row.scalev_id) || extractScalevNumericId(row.raw_data);
+  if (row.raw_data?.order_id && row.raw_data.order_id !== row.order_id) {
+    throw new Error('Stored ScaleV order reference mismatch');
+  }
+  const stored = normalizeScalevNumericId(row.scalev_id);
+  const raw = extractScalevNumericId(row.raw_data);
+  if (stored && raw && stored !== raw) throw new Error('Stored ScaleV numeric ID mismatch');
+  const expected = stored || raw;
   const received = extractScalevNumericId(detail);
   if (expected && received && expected !== received) throw new Error('ScaleV numeric ID mismatch');
   for (const data of [row.raw_data, detail]) {
@@ -94,7 +100,7 @@ export async function writeSyncIdentity(
     .eq('workspace_id', workspaceId).eq('id', row.id)
     .eq('order_id', row.order_id).eq('status', row.status);
   query = row.business_code == null ? query.is('business_code', null) : query.eq('business_code', row.business_code);
-  if (patch.scalev_id) query = row.scalev_id == null ? query.is('scalev_id', null) : query.eq('scalev_id', row.scalev_id);
+  query = row.scalev_id == null ? query.is('scalev_id', null) : query.eq('scalev_id', row.scalev_id);
   const { data, error } = await query.select('id, business_code').maybeSingle();
   if (error) throw error;
   if (data?.id !== row.id || data.business_code !== owner.business_code) {

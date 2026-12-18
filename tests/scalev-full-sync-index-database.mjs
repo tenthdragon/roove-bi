@@ -13,7 +13,7 @@ const sql = text => docker('psql', ['-X', '-Atq', '-v', 'ON_ERROR_STOP=1', '-d',
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const migration = read('supabase/migrations/20261218070000_scalev_full_sync_cursor.sql');
 const index = 'idx_scalev_orders_workspace_full_sync_id';
-const runner = read('lib/scalev-sync-runner.ts');
+const runner = read('lib/scalev-sync-selection.ts');
 const statuses = runner.match(/let query = svc\s*\.from\('scalev_orders'\)[\s\S]*?\.in\('status', \[([^\]]+)\]/)[1];
 assert.ok(migration.includes('WHERE status IN (' + statuses + ');'));
 const a = '00000000-0000-4000-8000-000000000001';

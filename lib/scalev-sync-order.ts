@@ -11,6 +11,7 @@ import { extractMarketplaceTrackingFromWebhookData } from './marketplace-trackin
 type StoredOrder = {
   id: number;
   order_id: string;
+  scalev_id?: string | null;
   status: string;
   business_code: string | null;
   store_name: string | null;
@@ -65,10 +66,11 @@ async function updateSyncHeader(
   values: Record<string, unknown>,
 ) {
   if (!order.business_code) throw new Error('Missing ScaleV business');
-  const { data, error } = await svc.from('scalev_orders').update(values)
+  let query = svc.from('scalev_orders').update(values)
     .eq('workspace_id', workspaceId).eq('id', order.id).eq('order_id', order.order_id)
-    .eq('business_code', order.business_code).eq('status', order.status)
-    .select('id').maybeSingle();
+    .eq('business_code', order.business_code).eq('status', order.status);
+  query = order.scalev_id == null ? query.is('scalev_id', null) : query.eq('scalev_id', order.scalev_id);
+  const { data, error } = await query.select('id').maybeSingle();
   if (error) throw error;
   if (data?.id !== order.id) throw new Error('ScaleV order changed before header update');
 }

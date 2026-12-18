@@ -245,6 +245,21 @@ test('no order writes for mismatched references, IDs, owners or a missing remote
   }
 });
 
+test('mismatched saved references cannot be used to assign a new owner', async () => {
+  for (const raw_data of [{ id: 91, order_id: 'OTHER' }, { id: 92 }]) {
+    db.rows.scalev_orders = [{ ...order, business_code: null, raw_data }];
+    assert.equal((await run()).orders_errored, 1);
+    assert.deepEqual([writes(), db.warehouse], [[], []]);
+  }
+});
+
+test('invalid targets and cursors fail before any query or API call', async () => {
+  await assert.rejects(run({ syncMode: 'repair' }), /ScaleV/);
+  await assert.rejects(run({ syncMode: 'order_id', targetOrderIds: [] }), /ScaleV/);
+  await assert.rejects(run({ startAfterId: -5 }), /cursor/);
+  assert.deepEqual([db.requests, db.calls, db.warehouse], [[], [], []]);
+});
+
 test('a stale header cannot cause line writes or reconciliation', async () => {
   db.noMatch = true;
   const result = await run({ syncMode: 'order_id', targetOrderIds: [order.order_id] });
