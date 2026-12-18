@@ -161,6 +161,8 @@ jobs:
         run: node tests/workspace-access-requests-database.mjs --ci
       - name: Check ScaleV order-line parent lookup and tenant isolation
         run: node tests/scalev-order-line-parent-database.mjs --ci
+      - name: Check full ScaleV sync across sparse cursor pages
+        run: node tests/scalev-full-sync-index-database.mjs --ci
       - name: Check ScaleV financial corrections survive synchronization
         run: node tests/scalev-financial-corrections-database.mjs --ci
       - name: Check shipping charge parity, workspace access and JSON fallback
