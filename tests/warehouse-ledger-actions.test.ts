@@ -517,9 +517,6 @@ for (const mode of ['strict_mapping', 'legacy_attribution']) {
 
 // Exercise the real handler and lookup chain without credentials or an HTTP listener.
 function webhookFixture(h: ReturnType<typeof warehouseHarness>) {
-  const route = readFileSync(new URL('../app/api/scalev-webhook/route.ts', import.meta.url), 'utf8');
-  const code = transpileModule(route + '\nexport { handleOrderDeleted, handlePaymentStatusChanged, handleStatusChanged };',
-    { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText;
   const modules: Record<string, unknown> = {
     'next/server': { NextResponse: { json: (body: unknown) => body } },
     '@supabase/supabase-js': { createClient: () => h.client },
@@ -530,10 +527,22 @@ function webhookFixture(h: ReturnType<typeof warehouseHarness>) {
     '@/lib/scalev-header-financials': { parseScalevHeaderFinancialFields: () => ({}) },
     '@/lib/scalev-id': { extractScalevNumericId: () => null },
   };
-  const handlers: Record<string, (event: object, business: string, id: number, workspace: string) =>
-    Promise<{ warehouse_action: string }>> = {};
-  new Function('require', 'exports', 'process', code)((name: string) => modules[name] ?? {}, handlers, { env: {} });
-  return handlers;
+  function load(name: string): unknown {
+    if (name in modules) return modules[name];
+    if (!name.startsWith('@/lib/scalev-webhook/')) return {};
+    const source = readFileSync(new URL('../' + name.slice(2) + '.ts', import.meta.url), 'utf8');
+    const code = transpileModule(source, {
+      compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
+    }).outputText;
+    const exports = {};
+    modules[name] = exports;
+    new Function('require', 'exports', 'process', code)(load, exports, { env: {} });
+    return exports;
+  }
+  type Handler = (event: object, business: string, id: number, workspace: string) =>
+    Promise<{ warehouse_action: string }>;
+  const handlers = ['deletion', 'payment', 'status'].map(name => load('@/lib/scalev-webhook/' + name));
+  return Object.assign({}, ...handlers) as Record<string, Handler>;
 }
 
 for (const [handler, status] of [
