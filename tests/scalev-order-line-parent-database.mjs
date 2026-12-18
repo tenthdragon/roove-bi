@@ -16,6 +16,7 @@ const historical = read('175_generic_workspace_provisioning.sql');
 const original = historical.slice(historical.indexOf('CREATE OR REPLACE FUNCTION public.enforce_workspace_parent_reference()'),
   historical.indexOf('CREATE OR REPLACE FUNCTION public.provision_workspace('));
 const migration = read('20261214081351_scalev_order_line_parent_lookup.sql');
+const rtsMigration = read('20261218065500_rts_order_parent_lookup.sql');
 const A = '00000000-0000-4000-8000-000000000001';
 const B = '00000000-0000-4000-8000-000000000002';
 const id = '9007199254740993';
@@ -58,6 +59,8 @@ const check = () => {
 docker('createdb', [database]);
 try {
   sql(`CREATE TABLE scalev_orders(id bigint PRIMARY KEY, workspace_id uuid);
+    CREATE TABLE warehouse_rts_verifications(
+      workspace_id uuid, scalev_order_id integer NOT NULL UNIQUE REFERENCES scalev_orders(id), status text);
     CREATE TABLE scalev_order_lines(workspace_id uuid, scalev_order_id bigint, product_name text, quantity int,
       UNIQUE(scalev_order_id, product_name));
     CREATE TABLE marketplace_intake_sources(workspace_id uuid, source_key text);
@@ -88,17 +91,56 @@ try {
   assert.equal(metadata(), before, 'function identity, owner, ACL and security must survive');
   const newMs = measure();
   check();
+  const rtsOrder = count + 2;
+  const insertRts = `INSERT INTO warehouse_rts_verifications VALUES ('${A}',${rtsOrder},'pending')
+    ON CONFLICT (scalev_order_id) DO NOTHING`;
+  const checkRts = () => {
+    sql(`TRUNCATE warehouse_rts_verifications;
+      ${insertRts};
+      ${insertRts};
+      UPDATE warehouse_rts_verifications SET workspace_id='${A}', scalev_order_id=${rtsOrder};`);
+    const mismatch = 'warehouse_rts_verifications workspace does not match its scalev_orders parent';
+    for (const [statement, message = mismatch] of [
+      [`INSERT INTO warehouse_rts_verifications VALUES ('${A}',-1,'pending')`,
+        'warehouse_rts_verifications parent -1 was not found'],
+      [`INSERT INTO warehouse_rts_verifications VALUES ('${A}',1,'pending'), ('${A}',2,'pending')`],
+      [`INSERT INTO warehouse_rts_verifications VALUES (NULL,1,'pending')`],
+      [insertRts.replace(A, B)],
+      [`UPDATE warehouse_rts_verifications SET workspace_id='${B}'`],
+      [`UPDATE warehouse_rts_verifications SET scalev_order_id=2`],
+    ]) {
+      sql(`DO $$ BEGIN
+        ${statement};
+        RAISE EXCEPTION 'unexpected success';
+      EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> '${message}' THEN RAISE; END IF;
+      END $$;`);
+    }
+    assert.equal(sql('SELECT * FROM warehouse_rts_verifications;'), `${A}|${rtsOrder}|pending`);
+    const result = JSON.parse(sql(`EXPLAIN (ANALYZE, FORMAT JSON) ${insertRts};`))[0];
+    const guard = result.Triggers.find(t => t['Trigger Name'].startsWith('enforce_tenant_parent_'));
+    assert.equal(guard.Calls, 1);
+    return guard.Time;
+  };
+  const beforeRts = checkRts();
+  sql(rtsMigration);
+  assert.equal(metadata(), before);
+  const afterRts = checkRts();
+  check();
+  console.log(`PASS RTS parent before/after with ${count} filler orders: ${beforeRts} ms / ${afterRts} ms`);
   console.log(`PASS five-line upsert, 10 parent checks with ${count} filler orders: ${oldMs} ms before, ${newMs} ms after`);
   // Plan assertions use the actual new lookup and avoid a timing threshold on shared CI hosts.
-  const lookup = migration.match(/SELECT o.workspace_id = NEW.workspace_id[\s\S]*?;/)[0]
+  const lookup = rtsMigration.match(/SELECT o.workspace_id = NEW.workspace_id[\s\S]*?;/)[0]
     .replace('INTO v_workspace_matches', '').replace('NEW.workspace_id', '$1').replace('NEW.scalev_order_id', '$2');
   for (const mode of ['force_generic_plan', 'force_custom_plan']) {
-    const plan = JSON.parse(sql(`SET plan_cache_mode=${mode};
-      PREPARE guard(uuid,bigint) AS ${lookup}
-      EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE guard('${A}',${id});`))[0].Plan;
-    assert.equal(plan['Index Name'], 'scalev_orders_pkey');
-    assert.match(plan['Index Cond'], /\bid = /);
-    assert.equal(plan['Actual Rows'], 1);
+    for (const [type, key] of [['bigint', id], ['integer', rtsOrder]]) {
+      const plan = JSON.parse(sql(`SET plan_cache_mode=${mode};
+      PREPARE guard(uuid,${type}) AS ${lookup}
+      EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE guard('${A}',${key});`))[0].Plan;
+      assert.equal(plan['Index Name'], 'scalev_orders_pkey');
+      assert.match(plan['Index Cond'], /\bid = /);
+      assert.equal(plan['Actual Rows'], 1);
+    }
   }
   console.log('PASS primary-key lookup, tenant boundaries, legacy text references and permissions');
 } finally {
