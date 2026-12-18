@@ -13,6 +13,7 @@ export { DEFAULT_FULL_SYNC_BATCH_LIMIT, normalizeFullSyncBatchLimit, trimFullSyn
 export type { ScalevSyncMode } from './scalev-sync-selection';
 
 export type ScalevSyncOptions = {
+  checkLease?: () => Promise<void>;
   workspaceId: string;
   syncMode?: ScalevSyncMode;
   targetDate?: string | null;
@@ -190,7 +191,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
     if (!history) errors.push('Riwayat draf tidak tersedia. Pemeriksaan menggunakan API v2 bisnis asal.');
 
     const processing = {
-      svc, workspaceId, storeTypeMap, channelOverrideMap, bizCodeToId, bizCodeToTaxRateName,
+      checkLease: options.checkLease, svc, workspaceId, storeTypeMap, channelOverrideMap, bizCodeToId, bizCodeToTaxRateName,
       taxRatesMap, details, skipWarehouseReconcile,
       forceUpdate: syncMode === 'order_id' || syncMode === 'repair',
       lightweight: syncMode === 'full' || syncMode === 'date',
@@ -296,6 +297,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
           return;
         }
         verifySyncIdentity(dbOrder, owner, apiOrder);
+        await options.checkLease?.();
         const scopedOrder = await writeSyncIdentity(svc, workspaceId, dbOrder, owner);
         const result = await processScalevSyncOrder(processing, scopedOrder, apiOrder);
         if (result === 'updated') updatedCount++;
@@ -314,6 +316,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
 
     const batchSize = getScalevSyncConcurrency(syncMode);
     for (let i = 0; i < pendingOrders.length; i += batchSize) {
+      await options.checkLease?.();
       const batch = pendingOrders.slice(i, i + batchSize);
       await Promise.all(batch.map(syncOneOrder));
     }

@@ -8,7 +8,7 @@ import { runMetaProductSetVerification } from './meta-product-set-sync';
 import { metaSpendRange } from './meta-incremental-sync';
 import { createServiceSupabase } from './service-supabase';
 import { runScalevSync, scalevSyncStatus } from './scalev-sync-runner';
-import { type SyncJobRecord } from './sync-jobs';
+import { createScalevLeaseCheck, type SyncJobRecord } from './sync-jobs';
 import { triggerWarehouseSync } from './warehouse-actions';
 
 export type SyncJobExecutionResult = {
@@ -109,6 +109,7 @@ export async function executeSyncJob(job: SyncJobRecord): Promise<SyncJobExecuti
       const result = await runScalevSync({
         workspaceId: job.workspace_id,
         ...target,
+        checkLease: createScalevLeaseCheck(job),
         checkHistoricalDrafts: job.mode === 'cron' && target.syncMode === 'full',
         startAfterId,
         maxPendingOrders,

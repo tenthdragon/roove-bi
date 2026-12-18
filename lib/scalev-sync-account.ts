@@ -21,6 +21,7 @@ type LocalOrder = {
   business_code: string | null;
   store_name: string | null;
   status: string;
+  synced_at?: string | null;
   scalev_id?: string | null;
   raw_data?: Identity | null;
 };
@@ -63,6 +64,15 @@ export function verifySyncIdentity(row: LocalOrder, owner: ScalevSyncAccount, de
   if (row.raw_data?.order_id && row.raw_data.order_id !== row.order_id) {
     throw new Error('Stored ScaleV order reference mismatch');
   }
+  const originalUid = row.raw_data?.business?.unique_id;
+  const remoteUid = detail.business?.unique_id;
+  if (originalUid && remoteUid && originalUid !== remoteUid) throw new Error('ScaleV business UID mismatch');
+  for (const value of [row.raw_data, detail]) {
+    const numeric = value as { id?: unknown; scalev_id?: unknown } | null;
+    const id = normalizeScalevNumericId(numeric?.id);
+    const explicit = normalizeScalevNumericId(numeric?.scalev_id);
+    if (id && explicit && id !== explicit) throw new Error('Conflicting ScaleV numeric IDs');
+  }
   const stored = normalizeScalevNumericId(row.scalev_id);
   const raw = extractScalevNumericId(row.raw_data);
   if (stored && raw && stored !== raw) throw new Error('Stored ScaleV numeric ID mismatch');
@@ -101,10 +111,11 @@ export async function writeSyncIdentity(
     .eq('order_id', row.order_id).eq('status', row.status);
   query = row.business_code == null ? query.is('business_code', null) : query.eq('business_code', row.business_code);
   query = row.scalev_id == null ? query.is('scalev_id', null) : query.eq('scalev_id', row.scalev_id);
-  const { data, error } = await query.select('id, business_code').maybeSingle();
+  query = row.synced_at == null ? query.is('synced_at', null) : query.eq('synced_at', row.synced_at);
+  const { data, error } = await query.select('id, business_code, synced_at').maybeSingle();
   if (error) throw error;
   if (data?.id !== row.id || data.business_code !== owner.business_code) {
     throw new Error('ScaleV order changed before identity update');
   }
-  return { ...row, ...patch };
+  return { ...row, ...patch, synced_at: data.synced_at };
 }

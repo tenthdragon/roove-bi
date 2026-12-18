@@ -126,6 +126,7 @@ test('Cron page continues past 404s and holds anomalies without calling order wr
       in(){return builder;}, limit(){return builder;},
       insert(){events.push('insert:'+table);return builder;},
       update(v:Record<string,unknown>){events.push('update:'+table);updates.push(v);return builder;},
+      maybeSingle(){return {data:{id:'job'}};},
       single(){return {data:{id:7}};},
       then(resolve:(r:object)=>void){resolve({data:rows[table]||[],error:table==='sync_jobs' && historyUnavailable ? {message:'timeout'} : null});},
     };
@@ -244,7 +245,7 @@ test('Cron page continues past 404s and holds anomalies without calling order wr
     events.length = 0;
     rows.sync_jobs = [];
     const payload = mode === undefined ? {} : { mode };
-    const job = { job_name: 'scalev_sync', mode: 'cron', payload, workspace_id: workspaceId };
+    const job = { id: 'job', locked_by: 'test', attempt_count: 1, job_name: 'scalev_sync', mode: 'cron', payload, workspace_id: workspaceId };
     await executeSyncJob(job as import('../lib/sync-jobs').SyncJobRecord);
     assert.ok(events.includes('sync_jobs:workspace_id=' + workspaceId));
     assert.ok(!events.includes('update:scalev_orders'));

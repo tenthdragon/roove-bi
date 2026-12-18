@@ -11,6 +11,7 @@ import { extractMarketplaceTrackingFromWebhookData } from './marketplace-trackin
 type StoredOrder = {
   id: number;
   order_id: string;
+  synced_at?: string | null;
   scalev_id?: string | null;
   status: string;
   business_code: string | null;
@@ -23,6 +24,7 @@ type StoredOrder = {
 };
 
 type ProcessingContext = ScalevLineContext & {
+  checkLease?: () => Promise<void>;
   bizCodeToId: ReadonlyMap<string | null, number>;
   bizCodeToTaxRateName: ReadonlyMap<string | null, string>;
   details: Array<Record<string, unknown>>;
@@ -61,15 +63,17 @@ function buildSyncSourceClassFields(args: {
 }
 
 async function updateSyncHeader(
-  { svc, workspaceId }: ProcessingContext,
+  { svc, workspaceId, checkLease }: ProcessingContext,
   order: StoredOrder,
   values: Record<string, unknown>,
 ) {
   if (!order.business_code) throw new Error('Missing ScaleV business');
+  await checkLease?.();
   let query = svc.from('scalev_orders').update(values)
     .eq('workspace_id', workspaceId).eq('id', order.id).eq('order_id', order.order_id)
     .eq('business_code', order.business_code).eq('status', order.status);
   query = order.scalev_id == null ? query.is('scalev_id', null) : query.eq('scalev_id', order.scalev_id);
+  query = order.synced_at == null ? query.is('synced_at', null) : query.eq('synced_at', order.synced_at);
   const { data, error } = await query.select('id').maybeSingle();
   if (error) throw error;
   if (data?.id !== order.id) throw new Error('ScaleV order changed before header update');

@@ -260,6 +260,42 @@ test('invalid targets and cursors fail before any query or API call', async () =
   assert.deepEqual([db.requests, db.calls, db.warehouse], [[], [], []]);
 });
 
+test('v2 orders with different stored and remote business UIDs or conflicting numeric IDs are held', async () => {
+  db.rows.scalev_orders = [{ ...order, raw_data: { business: { unique_id: 'one' } } }];
+  for (const change of [{ business: { unique_id: 'two' } }, { scalev_id: '91', id: 999 }]) {
+    db.response = { ...remote, ...change };
+    assert.equal((await run()).orders_errored, 1);
+    assert.deepEqual([writes(), db.warehouse], [[], []]);
+  }
+});
+
+test('a same-status webhook invalidates stale identity and header writes via synced_at', async () => {
+  for (const business_code of [null, 'A']) {
+    db = fixture();
+    const synced_at = '2026-12-18T12:00:00.123Z';
+    db.rows.scalev_orders = [{ ...order, business_code, synced_at }];
+    db.noMatch = true;
+    assert.equal((await run()).orders_errored, 1);
+    assert.equal(writes().length, 1);
+    assert.equal(writes()[0].filters['eq.synced_at'], synced_at);
+    assert.deepEqual(db.warehouse, []);
+  }
+});
+
+test('lease loss before the header blocks writes, with no lease check splitting header and Warehouse', async () => {
+  const checkLease = async () => {
+    if (writes().length) throw new Error('checkpoint after header');
+  };
+  assert.equal((await run({ checkLease })).orders_updated, 1);
+  assert.equal(db.warehouse.length, 1);
+  db = fixture();
+  let checks = 0;
+  assert.equal((await run({ checkLease: async () => {
+    if (++checks === 3) throw new Error('lease lost before header');
+  } })).orders_errored, 1);
+  assert.deepEqual([writes(), db.warehouse], [[], []]);
+});
+
 test('a stale header cannot cause line writes or reconciliation', async () => {
   db.noMatch = true;
   const result = await run({ syncMode: 'order_id', targetOrderIds: [order.order_id] });

@@ -24,7 +24,7 @@ test('targeted sync must not silently fall back to a full scan', () => {
 });
 
 test('malformed JSON and unsupported targets cannot start a full sync', () => {
-  for (const raw of ['null', '[1]', 'false', '{', '{"order_id":"TEST"}', '{"mode":"date"}']) {
+  for (const raw of ['null', '{"date":null}', '{"order_ids":null}', '[1]', 'false', '{', '{"order_id":"TEST"}', '{"mode":"date"}']) {
     assert.throws(() => parseScalevRequest(raw));
   }
   for (const raw of ['', '{}', '{"mode":"full"}']) assert.equal(parseScalevRequest(raw).syncMode, 'full');
@@ -51,27 +51,21 @@ test('implicit full jobs advance and invalid, backward or repeated cursors canno
 
 const active = { id: 'prior-page', workspace_id: workspace, job_name: 'scalev_sync', mode: 'cron',
   payload: { mode: 'full', after_id: 57871 }, status: 'running', dedupe_key: 'prior' };
-let rows: Array<typeof active> = [];
+const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
 let writes = 0;
 let unavailable = false;
+let owned = true;
 const service = {
+  rpc(name: string, args: Record<string, unknown>) {
+    calls.push({ name, args });
+    if (unavailable) return { error: new Error('read failed') };
+    if (name === 'finish_scalev_sync_page') return { data: owned };
+    return { data: { job: active, duplicate: true } };
+  },
   from(table: string) {
     assert.equal(table, 'sync_jobs');
-    let matches = rows;
     const query = {
       select() { return query; },
-      eq(field: string, value: unknown) {
-        matches = matches.filter(row => (field === 'payload->>mode'
-          ? row.payload.mode : row[field as keyof typeof row]) === value);
-        return query;
-      },
-      in(field: string, states: string[]) {
-        assert.equal(field, 'status');
-        matches = matches.filter(row => states.includes(row.status));
-        return query;
-      },
-      limit() { return query; }, order() { return query; },
-      maybeSingle() { return { data: matches[0] ?? null, error: unavailable ? new Error('read failed') : null }; },
       insert() { writes++; return query; },
       single() { return { data: { ...active, id: 'new' }, error: null }; },
     };
@@ -79,36 +73,47 @@ const service = {
   },
 };
 require.cache[require.resolve('../lib/service-supabase')] = { exports: { createServiceSupabase: () => service } } as NodeModule;
-const { enqueueSyncJob } = require('../lib/sync-jobs') as typeof import('../lib/sync-jobs');
+const { enqueueSyncJob, finishClaimedJob } = require('../lib/sync-jobs') as typeof import('../lib/sync-jobs');
 
-test('a later full cron tick joins the active chain in its workspace, even beyond the first page', async () => {
-  writes = 0;
-  for (const status of ['queued','running']) {
-    rows = [{ ...active, status }];
-    const res = await enqueueSyncJob(root);
+test('all scheduled full roots use atomic admission and cannot fall back to an unsafe insert', async () => {
+  const roots: Record<string, string>[] = [{ mode:'full' }, { mode:'' }, {}];
+  for (const payload of roots) {
+    const res = await enqueueSyncJob({ ...root, payload });
     assert.equal(res.isDuplicate, true);
     assert.equal(res.job.id, active.id);
+    assert.equal(calls.at(-1)?.name, 'start_scalev_sync_cycle');
+    assert.equal(calls.at(-1)?.args.p_workspace, workspace);
+    assert.deepEqual(calls.at(-1)?.args.p_payload, { mode: 'full' });
   }
-  assert.equal(writes, 0);
   unavailable = true;
   try {
     await assert.rejects(enqueueSyncJob(root), /read failed/);
+    await assert.rejects(enqueueSyncJob({ ...root, payload:active.payload }), /atomic/);
     assert.equal(writes, 0);
   } finally { unavailable = false; }
 });
 
-test('an active page does not block its successor, manual or date jobs, other workspaces or the next cycle', async () => {
+test('manual and date jobs remain independent', async () => {
   writes = 0;
-  rows = [active];
-  const changes: Partial<Parameters<typeof enqueueSyncJob>[0]>[] = [
-    { workspaceId: other }, { mode: 'manual' }, { payload: { mode: 'date', date: '2026-12-18' } },
-    { payload: { mode: 'full', after_id: 60000 } },
-  ];
-  for (const change of changes) assert.equal((await enqueueSyncJob({ ...root, ...change })).isDuplicate, false);
-  for (const change of [{ status: 'success' }, { mode: 'manual' }, { job_name: 'meta_sync' },
-    { payload: { mode: 'date', after_id: 57871 } }]) {
-    rows = [{ ...active, ...change }];
-    assert.equal((await enqueueSyncJob(root)).isDuplicate, false);
-  }
-  assert.equal(writes, 8);
+  await enqueueSyncJob({ ...root, workspaceId: other, mode: 'manual' });
+  await enqueueSyncJob({ ...root, payload: { mode: 'date', date: '2026-12-18' } });
+  assert.equal(writes, 2);
+});
+
+test('an all-404 page hands off with worker and attempt, stale and backward transitions fail closed', async () => {
+  const job = { ...nextJob(active.payload), ...active, job_name: 'scalev_sync', status: 'running',
+    locked_by: 'web', attempt_count: 2 } satisfies SyncJobRecord;
+  const result = { status: 'failed' as const, rowsProcessed: 100,
+    resultSummary: { has_more: true, next_after_id: 60000, orders_errored: 100 } };
+  await finishClaimedJob(job, result, 2000);
+  const last = calls.at(-1)!;
+  assert.equal(last.name, 'finish_scalev_sync_page');
+  assert.equal(last.args.p_worker, 'web');
+  assert.equal(last.args.p_attempt, 2);
+  assert.match(String(last.args.p_next_key), /60000/);
+  owned = false;
+  try { await assert.rejects(finishClaimedJob(job, result, 100), /claim lost/); }
+  finally { owned = true; }
+  result.resultSummary.next_after_id = 1;
+  await assert.rejects(finishClaimedJob(job, result, 100), /continuation/);
 });

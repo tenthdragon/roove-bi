@@ -41,6 +41,9 @@ export function parseScalevRequest(raw: string): Target {
     throw new Error('Invalid ScaleV payload');
   }
   const { mode, date, order_ids } = body as Record<string, unknown>;
+  if (('date' in body && date == null) || ('order_ids' in body && order_ids == null)) {
+    throw new Error('Invalid ScaleV target');
+  }
   return parseScalevTarget(mode, date, order_ids);
 }
 
@@ -110,7 +113,7 @@ export async function selectScalevSyncPage(
   startAfterId: number | null,
   maxPendingOrders: number,
 ) {
-  const lightCols = 'id, order_id, scalev_id, status, store_name, business_code, source, platform, external_id, financial_entity, shipped_time, completed_time, pending_time, is_purchase_fb, is_purchase_tiktok, is_purchase_kwai, raw_data';
+  const lightCols = 'id, order_id, scalev_id, status, synced_at, store_name, business_code, source, platform, external_id, financial_entity, shipped_time, completed_time, pending_time, is_purchase_fb, is_purchase_tiktok, is_purchase_kwai, raw_data';
 
   if (syncMode === 'order_id' && targetOrderIds && targetOrderIds.length > 0) {
     const { data, error } = await svc
@@ -155,7 +158,7 @@ export async function selectScalevSyncPage(
     return { full: false as const, rows: await filterOrdersMissingLines(svc, workspaceId, shippedForDate || []), hasMore: false, nextAfterId: null };
   } else {
     if (syncMode !== 'full') throw new Error('Missing ScaleV sync target');
-    const columns = `${lightCols},created_at,synced_at,draft_time,paid_time,confirmed_time,canceled_time` as const;
+    const columns = `${lightCols},created_at,draft_time,paid_time,confirmed_time,canceled_time` as const;
     let query = svc
       .from('scalev_orders')
       .select(columns)
