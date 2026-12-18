@@ -6,7 +6,7 @@ import { runMetaAdMappingSync } from './meta-ad-mapping-sync';
 import { runMetaProductSetVerification } from './meta-product-set-sync';
 import { metaSpendRange } from './meta-incremental-sync';
 import { createServiceSupabase } from './service-supabase';
-import { runScalevSync, type ScalevSyncMode } from './scalev-sync-runner';
+import { runScalevSync, scalevSyncStatus, type ScalevSyncMode } from './scalev-sync-runner';
 import { type SyncJobRecord } from './sync-jobs';
 import { triggerWarehouseSync } from './warehouse-actions';
 
@@ -112,11 +112,14 @@ export async function executeSyncJob(job: SyncJobRecord): Promise<SyncJobExecuti
         syncMode: (typeof payload.mode === 'string' ? payload.mode : 'full') as ScalevSyncMode,
         targetDate: typeof payload.date === 'string' ? payload.date : null,
         targetOrderIds: orderIds,
+        checkHistoricalDrafts: job.mode === 'cron' && payload.mode === 'full',
         startAfterId,
         maxPendingOrders,
       });
       return {
-        status: result.orders_errored > 0 ? (result.orders_updated + result.orders_still_pending > 0 ? 'partial' : 'failed') : 'success',
+        status: scalevSyncStatus(
+          result.orders_updated + result.orders_still_pending, result.orders_errored, result.drafts_for_review,
+        ),
         rowsProcessed: result.pending_checked,
         resultSummary: result,
       };
