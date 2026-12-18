@@ -25,11 +25,13 @@ function fixture() {
   };
   const state = {
     rows, calls, events, requests, warehouse, fail: '', response: remote as Row | Error,
+    noMatch: false,
     from(table: string) {
       const call: Call = { table, op: 'select', filters: {} };
       const query = {
         select() { return query; },
         single() { return query; },
+        maybeSingle() { return query; },
         insert(values: Row) { Object.assign(call, { op: 'insert', values }); return query; },
         update(values: Row) { Object.assign(call, { op: 'update', values }); return query; },
         upsert(values: Row[]) { Object.assign(call, { op: 'upsert', values: values[0] }); return query; },
@@ -37,11 +39,13 @@ function fixture() {
           calls.push(call);
           const key = table + '.' + call.op;
           events.push(key);
-          resolve({ data: table === 'scalev_sync_log' ? { id: 9 } : rows[table],
+          const changed = table === 'scalev_orders' && call.op === 'update';
+          resolve({ data: changed ? (state.noMatch ? null : { id: call.filters['eq.id'], ...call.values })
+            : table === 'scalev_sync_log' ? { id: 9 } : rows[table],
             error: state.fail === key ? new Error('simulated failure') : null });
         },
       };
-      for (const op of ['eq', 'in', 'not', 'order', 'limit', 'gte', 'lte', 'gt']) {
+      for (const op of ['eq', 'is', 'in', 'not', 'order', 'limit', 'gte', 'lte', 'gt']) {
         Object.assign(query, { [op]: (field: string, value: unknown) => {
           call.filters[op === 'limit' ? op : op + '.' + field] = op === 'limit' ? field : value;
           return query;
@@ -175,9 +179,89 @@ test('fallback business lookup keeps the scoped business update ahead of process
   assert.equal(result.orders_updated, 1);
   assert.deepEqual(business.values, { business_code: 'A' });
   assert.equal(business.filters['eq.id'], order.id);
+  assert.equal(business.filters['is.business_code'], null);
+  assert.equal(business.filters['eq.order_id'], order.order_id);
+  assert.equal(business.filters['eq.status'], order.status);
   assert.equal(header.values?.status, 'completed');
   assert.ok(db.events.includes('context.A.' + workspaceId));
   assert.deepEqual(db.warehouse, []);
+});
+
+const other = { id: 8, business_code: 'B', api_key: 'second', tax_rate_name: 'NONE' };
+
+test('unassigned orders with multiple accounts or conflicting store mappings stay on hold', async () => {
+  db.rows.scalev_webhook_businesses.push(other);
+  db.rows.scalev_store_channels.push({ business_id: 8, store_name: 'demo', store_type: 'scalev' });
+  for (const store_name of [null, 'Unknown', 'Demo']) {
+    db.rows.scalev_orders = [{ ...order, business_code: null, store_name }];
+    const result = await run();
+    assert.equal(result.orders_errored, 1);
+    assert.deepEqual([db.requests, writes(), db.warehouse], [[], [], []]);
+  }
+});
+
+test('a missing configured account never redirects an assigned order to another key', async () => {
+  db.rows.scalev_webhook_businesses = [other];
+  assert.equal((await run()).orders_errored, 1);
+  assert.deepEqual([db.requests, writes(), db.warehouse], [[], [], []]);
+});
+
+test('failed or stale business assignment stops before header, lines and Warehouse', async () => {
+  for (const stale of [false, true]) {
+    db = fixture();
+    db.rows.scalev_orders = [{ ...order, business_code: null, store_name: null }];
+    db.fail = stale ? '' : 'scalev_orders.update';
+    db.noMatch = stale;
+    const result = await run();
+    assert.equal(result.orders_errored, 1);
+    assert.equal(result.orders_updated, 0);
+    assert.equal(writes().length, 1);
+    assert.deepEqual(db.warehouse, []);
+  }
+});
+
+test('a unique store match is saved once and a Warehouse error cannot start a new lookup', async () => {
+  db.rows.scalev_orders = [{ ...order, business_code: null }];
+  db.rows.scalev_webhook_businesses.push(other);
+  db.fail = 'warehouse';
+  const result = await run();
+  assert.equal(result.orders_errored, 1);
+  assert.match(result.details[0].error, /warehouse failure/);
+  assert.deepEqual(db.requests, ['91']);
+  assert.deepEqual(writes().map(c => c.values?.business_code), ['A', undefined]);
+  assert.equal(db.warehouse.length, 1);
+});
+
+test('no order writes for mismatched references, IDs, owners or a missing remote status', async () => {
+  db.rows.scalev_webhook_businesses[0].scalev_business_uid = 'expected';
+  for (const code of ['A', null]) {
+    for (const change of [{ order_id: 'OTHER' }, { id: 92 }, { status: null }, { business: { unique_id: 'other' } }]) {
+      db.rows.scalev_orders = [{ ...order, business_code: code, scalev_id: null, raw_data: { id: 91 } }];
+      db.response = { ...remote, ...change };
+      const result = await run();
+      assert.equal(result.orders_errored, 1);
+      assert.deepEqual([writes(), db.warehouse], [[], []]);
+    }
+  }
+});
+
+test('a stale header cannot cause line writes or reconciliation', async () => {
+  db.noMatch = true;
+  const result = await run({ syncMode: 'order_id', targetOrderIds: [order.order_id] });
+  assert.equal(result.orders_errored, 1);
+  assert.equal(writes().length, 1);
+  assert.deepEqual(db.warehouse, []);
+});
+
+test('raw repair cannot assign a missing business or process a different order', async () => {
+  for (const business_code of [null, 'A']) {
+    db.rows.scalev_orders = [{ ...order, business_code, status: 'shipped', raw_data: {
+      ...remote, order_id: business_code ? 'OTHER' : order.order_id,
+    } }];
+    const result = await run({ syncMode: 'repair', targetOrderIds: [order.order_id] });
+    assert.equal(result.orders_errored, 1);
+    assert.deepEqual([db.requests, writes(), db.warehouse], [[], [], []]);
+  }
 });
 
 test('RTS refresh does not replace lines or retry a failed warehouse call', async () => {

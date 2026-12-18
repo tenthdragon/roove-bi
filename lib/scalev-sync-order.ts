@@ -59,6 +59,20 @@ function buildSyncSourceClassFields(args: {
   });
 }
 
+async function updateSyncHeader(
+  { svc, workspaceId }: ProcessingContext,
+  order: StoredOrder,
+  values: Record<string, unknown>,
+) {
+  if (!order.business_code) throw new Error('Missing ScaleV business');
+  const { data, error } = await svc.from('scalev_orders').update(values)
+    .eq('workspace_id', workspaceId).eq('id', order.id).eq('order_id', order.order_id)
+    .eq('business_code', order.business_code).eq('status', order.status)
+    .select('id').maybeSingle();
+  if (error) throw error;
+  if (data?.id !== order.id) throw new Error('ScaleV order changed before header update');
+}
+
 export async function processScalevSyncOrder(
   context: ProcessingContext,
   dbOrder: StoredOrder,
@@ -103,7 +117,7 @@ export async function processScalevSyncOrder(
   if (['pending', 'draft', 'ready', 'confirmed', 'paid', 'in_process'].includes(newStatus)) {
     if (!forceUpdate) return 'still_pending';
 
-    const { error: pendingUpdateError } = await svc.from('scalev_orders').update({
+    await updateSyncHeader(context, dbOrder, {
       status: newStatus,
       ...buildScalevIdUpdate(apiOrder),
       business_name_raw: warehouseOrderContext.businessNameRaw,
@@ -118,9 +132,7 @@ export async function processScalevSyncOrder(
       ...(parsedHeaderFinancials.discountCodeDiscountPresent ? { discount_code_discount: parsedHeaderFinancials.discountCodeDiscount } : {}),
       raw_data: apiOrder,
       synced_at: new Date().toISOString(),
-    }).eq('id', dbOrder.id)
-      .eq('workspace_id', workspaceId);
-    if (pendingUpdateError) throw pendingUpdateError;
+    });
 
     if (!lightweight) {
       await enrichLines();
@@ -177,12 +189,7 @@ export async function processScalevSyncOrder(
   if (parsedHeaderFinancials.shippingDiscountPresent) updateData.shipping_discount = parsedHeaderFinancials.shippingDiscount;
   if (parsedHeaderFinancials.discountCodeDiscountPresent) updateData.discount_code_discount = parsedHeaderFinancials.discountCodeDiscount;
 
-  const { error: orderUpdateError } = await svc
-    .from('scalev_orders')
-    .update(updateData)
-    .eq('id', dbOrder.id)
-    .eq('workspace_id', workspaceId);
-  if (orderUpdateError) throw orderUpdateError;
+  await updateSyncHeader(context, dbOrder, updateData);
 
   if (!lightweight && (newStatus === 'shipped' || newStatus === 'completed')) {
     await enrichLines();
