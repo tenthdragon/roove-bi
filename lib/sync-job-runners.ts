@@ -102,6 +102,7 @@ export async function executeSyncJob(job: SyncJobRecord): Promise<SyncJobExecuti
 
     case 'scalev_sync': {
       const payload = job.payload || {};
+      const syncMode = (typeof payload.mode === 'string' && payload.mode ? payload.mode : 'full') as ScalevSyncMode;
       const orderIds = Array.isArray(payload.order_ids)
         ? payload.order_ids.filter((value): value is string => typeof value === 'string')
         : null;
@@ -109,10 +110,10 @@ export async function executeSyncJob(job: SyncJobRecord): Promise<SyncJobExecuti
       const maxPendingOrders = parseOptionalPositiveInt(payload.batch_limit);
       const result = await runScalevSync({
         workspaceId: job.workspace_id,
-        syncMode: (typeof payload.mode === 'string' ? payload.mode : 'full') as ScalevSyncMode,
+        syncMode,
         targetDate: typeof payload.date === 'string' ? payload.date : null,
         targetOrderIds: orderIds,
-        checkHistoricalDrafts: job.mode === 'cron' && payload.mode === 'full',
+        checkHistoricalDrafts: job.mode === 'cron' && syncMode === 'full',
         startAfterId,
         maxPendingOrders,
       });

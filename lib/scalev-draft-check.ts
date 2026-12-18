@@ -20,7 +20,14 @@ type DraftRow = {
   completed_time?: string | null;
   canceled_time?: string | null;
 };
-type Business = { business_code: string; business_name?: string; api_key: string; scalev_business_uid: string | null };
+type Business = {
+  id: number;
+  updated_at: string | null;
+  business_code: string;
+  business_name?: string;
+  api_key: string;
+  scalev_business_uid: string | null;
+};
 type DraftOutcome = 'confirmed_draft' | 'not_found' | 'ambiguous' | 'changed_status' | 'business_mismatch' | 'lookup_failed';
 type Check = {
   order_id: string;
@@ -128,7 +135,7 @@ export function createDraftChecker(
       d?.order_id === row.order_id && d.business_code === code));
     if (!last) return null;
     const snapshot = createHash('sha256').update(JSON.stringify([
-      workspaceId, row.id, row.order_id, code, biz.scalev_business_uid, row.scalev_id,
+      workspaceId, row.id, row.order_id, code, biz.id, biz.updated_at, biz.scalev_business_uid, row.scalev_id,
       row.created_at, row.synced_at, row.draft_time, draftOwnerConflict(row, biz),
     ])).digest('hex');
     // A transport or permissions failure is not evidence that v2 still
@@ -141,7 +148,7 @@ export function createDraftChecker(
       checked_at: new Date(now).toISOString(), reused: false,
     });
     const age = now - Date.parse(last.checked_at ?? '');
-    if (continuing && last.checked_at && age >= 0 && age < reuseWindow &&
+    if (continuing && biz.updated_at && last.checked_at && age >= 0 && age < reuseWindow &&
         (last.draft_resolution === 'confirmed_draft' || last.draft_resolution === 'not_found')) {
       return { ...result(last.draft_resolution), checked_at: last.checked_at, reused: true };
     }

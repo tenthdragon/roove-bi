@@ -8,7 +8,7 @@ const old = '2026-01-01T12:00:00Z';
 const now = Date.parse('2026-12-18T02:00:00Z');
 const order = { id: 1, order_id: 'TEST001', status: 'draft', scalev_id: null,
   business_code: 'ONE', created_at: old, draft_time: old, synced_at: old };
-const business = { id: 5, business_code: 'ONE', api_key: 'test', scalev_business_uid: 'one' };
+const business = { id: 5, updated_at: old, business_code: 'ONE', api_key: 'test', scalev_business_uid: 'one' };
 const businesses = [business, { ...business, business_code: 'TWO', api_key: 'other', scalev_business_uid: 'two' }];
 const miss = (id: string) => ({ order_id: id, business_code: 'ONE', error: 'Order not found in Scalev (404)' });
 const history = [[miss(order.order_id)], [miss(order.order_id)]];
@@ -91,6 +91,18 @@ test('Cache expires from the original check and cannot be reused across changed 
     assert.equal(calls,2);
     assert.equal((await createDraftChecker(workspaceId,[[second]],businesses,now+86400000,read)(order))?.reused,false);
     assert.equal(calls,4);
+  }
+});
+
+test('replacing or editing business configuration invalidates cached draft results', async () => {
+  for (const data of [[found], []]) {
+    const first = (await createDraftChecker(workspaceId,history,businesses,now,async (_,path) =>
+      path === 'business-users/me' ? identity : page(data))(order))!;
+    for (const update of [{ id: 7 }, { updated_at: new Date(now).toISOString(), api_key: 'changed' }]) {
+      const check = createDraftChecker(workspaceId, [[first]], [{ ...business, ...update }], now + 1,
+        async () => assert.fail('fresh v2 history is required'));
+      assert.equal(await check(order), null);
+    }
   }
 });
 
@@ -227,6 +239,16 @@ test('Cron page continues past 404s and holds anomalies without calling order wr
   assert.equal(manual.drafts_for_review,0);
   assert.ok(!events.some(e=>e.startsWith('sync_jobs:')||e.includes('/v3/')));
   assert.ok(events.includes('/v2/order/TEST001') && events.includes('/v2/order/199'));
+  const { executeSyncJob } = require('../lib/sync-job-runners') as typeof import('../lib/sync-job-runners');
+  for (const mode of [undefined, '', 'full']) {
+    events.length = 0;
+    rows.sync_jobs = [];
+    const payload = mode === undefined ? {} : { mode };
+    const job = { job_name: 'scalev_sync', mode: 'cron', payload, workspace_id: workspaceId };
+    await executeSyncJob(job as import('../lib/sync-jobs').SyncJobRecord);
+    assert.ok(events.includes('sync_jobs:workspace_id=' + workspaceId));
+    assert.ok(!events.includes('update:scalev_orders'));
+  }
 });
 
 

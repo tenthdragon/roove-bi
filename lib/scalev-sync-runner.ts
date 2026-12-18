@@ -195,7 +195,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
   try {
     const [bizRes, taxRes, storeRes] = await Promise.all([
       svc.from('scalev_webhook_businesses')
-        .select('id, business_code, business_name, api_key, tax_rate_name, scalev_business_uid')
+        .select('id, updated_at, business_code, business_name, api_key, tax_rate_name, scalev_business_uid')
         .eq('workspace_id', workspaceId)
         .eq('is_active', true)
         .not('api_key', 'is', null),
