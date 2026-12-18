@@ -86,6 +86,7 @@ jobs:
           tests/scalev-header-financials.test.ts
           tests/scalev-request-timeout.test.ts
           tests/scalev-source-class.test.ts
+          tests/scalev-sync-behavior.test.ts
           tests/scalev-sync-runner.test.ts
           tests/sync-schedule.test.ts
 

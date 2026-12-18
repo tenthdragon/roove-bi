@@ -1,25 +1,10 @@
-import {
-  fetchOrderDetail,
-  deriveChannelFromStoreType,
-  guessStoreType,
-  lookupProductType,
-  clearProductMappingCache,
-  type StoreType,
-} from './scalev-api';
-import { parseScalevHeaderFinancialFields } from './scalev-header-financials';
-import { buildScalevSourceClassFields } from './scalev-source-class';
-import { reconcileScalevOrderWarehouse } from './warehouse-order-sync-internal';
-import { resolveWarehouseOrderContext } from './warehouse-order-context';
-import { extractMarketplaceTrackingFromWebhookData } from './marketplace-tracking';
+import { fetchOrderDetail, clearProductMappingCache, type StoreType } from './scalev-api';
 import { createServiceSupabase } from './service-supabase';
 import { requireExplicitWorkspaceId } from './workspace-scope';
-import { persistScalevOrderLines, withScalevLineRetry } from './scalev-line-persistence';
-import {
-  extractScalevLineItemNameRaw,
-  extractScalevLineItemOwnerRaw,
-  resolveWarehouseBusinessCode,
-} from './warehouse-domain-helpers';
+import { processScalevSyncOrder } from './scalev-sync-order';
 import { extractScalevNumericId, normalizeScalevNumericId } from './scalev-id';
+
+export { buildScalevIdUpdate } from './scalev-sync-order';
 
 export type ScalevSyncMode = 'full' | 'date' | 'order_id' | 'repair';
 
@@ -80,11 +65,6 @@ export function getScalevSyncConcurrency(syncMode: ScalevSyncMode): number {
   return syncMode === 'repair' ? 1 : 5;
 }
 
-export function buildScalevIdUpdate(apiOrder: any): { scalev_id: string } | Record<string, never> {
-  const scalevId = extractScalevNumericId(apiOrder);
-  return scalevId ? { scalev_id: scalevId } : {};
-}
-
 export function buildScalevRepairPayload(dbOrder: any): any | null {
   const rawData = dbOrder?.raw_data;
   if (!rawData || typeof rawData !== 'object') return null;
@@ -138,30 +118,6 @@ function getSyncLogType(syncMode: ScalevSyncMode) {
     : syncMode === 'repair'
       ? 'repair_missing_lines'
       : `targeted_${syncMode}`;
-}
-
-function buildSyncSourceClassFields(args: {
-  apiOrder: any;
-  dbOrder: any;
-  businessId: number;
-  storeTypeMap: Map<string, StoreType>;
-}) {
-  const storeName = String(args.apiOrder?.store?.name || args.dbOrder?.store_name || '').trim();
-  const storeType = storeName
-    ? args.storeTypeMap.get(`${args.businessId}:${storeName.toLowerCase()}`) ?? null
-    : null;
-
-  return buildScalevSourceClassFields({
-    source: args.dbOrder?.source || 'webhook',
-    platform: args.apiOrder?.platform ?? args.dbOrder?.platform ?? null,
-    externalId: args.apiOrder?.external_id ?? args.dbOrder?.external_id ?? null,
-    financialEntity: args.apiOrder?.financial_entity ?? args.dbOrder?.financial_entity ?? null,
-    rawData: args.apiOrder || args.dbOrder?.raw_data || null,
-    courierService: args.apiOrder?.courier_service ?? args.dbOrder?.raw_data?.courier_service ?? null,
-    courier: args.apiOrder?.courier ?? args.dbOrder?.raw_data?.courier ?? null,
-    storeName: storeName || null,
-    storeType,
-  });
 }
 
 export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevSyncResult> {
@@ -334,6 +290,13 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
     const details: Array<Record<string, any>> = [];
     const errors: string[] = [];
 
+    const processing = {
+      svc, workspaceId, storeTypeMap, channelOverrideMap, bizCodeToId, bizCodeToTaxRateName,
+      taxRatesMap, details, skipWarehouseReconcile,
+      forceUpdate: syncMode === 'order_id' || syncMode === 'repair',
+      lightweight: syncMode === 'full' || syncMode === 'date',
+    };
+
     async function syncOneOrder(dbOrder: any) {
       try {
         const repairPayload = syncMode === 'repair'
@@ -399,21 +362,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
                   .eq('id', dbOrder.id)
                   .eq('workspace_id', workspaceId);
                 dbOrder.business_code = code;
-                await processOrder(
-                  svc,
-                  dbOrder,
-                  apiOrder,
-                  storeTypeMap,
-                  bizCodeToId,
-                  bizCodeToTaxRateName,
-                  taxRatesMap,
-                  details,
-                  syncMode === 'order_id' || syncMode === 'repair',
-                  syncMode === 'full' || syncMode === 'date',
-                  channelOverrideMap,
-                  workspaceId,
-                  skipWarehouseReconcile,
-                );
+                await processScalevSyncOrder(processing, dbOrder, apiOrder);
                 found = true;
                 updatedCount++;
                 break;
@@ -481,23 +430,7 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
           }
         }
 
-        const forceUpdate = syncMode === 'order_id' || syncMode === 'repair';
-        const lightweight = syncMode === 'full' || syncMode === 'date';
-        const result = await processOrder(
-          svc,
-          dbOrder,
-          apiOrder,
-          storeTypeMap,
-          bizCodeToId,
-          bizCodeToTaxRateName,
-          taxRatesMap,
-          details,
-          forceUpdate,
-          lightweight,
-          channelOverrideMap,
-          workspaceId,
-          skipWarehouseReconcile,
-        );
+        const result = await processScalevSyncOrder(processing, dbOrder, apiOrder);
         if (result === 'updated') updatedCount++;
         if (result === 'still_pending') stillPendingCount++;
       } catch (err: any) {
@@ -572,303 +505,5 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
     }
 
     throw err;
-  }
-}
-
-async function processOrder(
-  svc: any,
-  dbOrder: any,
-  apiOrder: any,
-  storeTypeMap: Map<string, StoreType>,
-  bizCodeToId: Map<string, number>,
-  bizCodeToTaxRateName: Map<string, string>,
-  taxRatesMap: Map<string, { rate: number; divisor: number }>,
-  details: Array<Record<string, any>>,
-  forceUpdate = false,
-  lightweight = false,
-  channelOverrideMap: Map<string, string> = new Map(),
-  workspaceId = '',
-  skipWarehouseReconcile = false,
-): Promise<'updated' | 'still_pending'> {
-  workspaceId = requireExplicitWorkspaceId(workspaceId, 'ScaleV order processing');
-  const newStatus = apiOrder.status;
-  let warehouseResult: Awaited<ReturnType<typeof reconcileScalevOrderWarehouse>> | null = null;
-  const businessId = bizCodeToId.get(dbOrder.business_code) || 0;
-  const warehouseOrderContext = await resolveWarehouseOrderContext(
-    svc,
-    apiOrder,
-    dbOrder.business_code || '',
-    workspaceId,
-  );
-  const sourceClassFields = buildSyncSourceClassFields({
-    apiOrder,
-    dbOrder,
-    businessId,
-    storeTypeMap,
-  });
-  const parsedHeaderFinancials = parseScalevHeaderFinancialFields(apiOrder);
-  const marketplaceTrackingNumber = extractMarketplaceTrackingFromWebhookData(apiOrder);
-
-  if (newStatus === dbOrder.status && !forceUpdate) {
-    return 'still_pending';
-  }
-
-  if (['pending', 'draft', 'ready', 'confirmed', 'paid', 'in_process'].includes(newStatus)) {
-    if (!forceUpdate) return 'still_pending';
-
-    const { error: pendingUpdateError } = await svc.from('scalev_orders').update({
-      status: newStatus,
-      ...buildScalevIdUpdate(apiOrder),
-      business_name_raw: warehouseOrderContext.businessNameRaw,
-      origin_business_name_raw: warehouseOrderContext.originBusinessNameRaw,
-      origin_raw: warehouseOrderContext.originRaw,
-      seller_business_code: warehouseOrderContext.sellerBusinessCode,
-      origin_operator_business_code: warehouseOrderContext.originOperatorBusinessCode,
-      origin_registry_id: warehouseOrderContext.originRegistryId,
-      ...(marketplaceTrackingNumber ? { marketplace_tracking_number: marketplaceTrackingNumber } : {}),
-      ...sourceClassFields,
-      ...(parsedHeaderFinancials.shippingDiscountPresent ? { shipping_discount: parsedHeaderFinancials.shippingDiscount } : {}),
-      ...(parsedHeaderFinancials.discountCodeDiscountPresent ? { discount_code_discount: parsedHeaderFinancials.discountCodeDiscount } : {}),
-      raw_data: apiOrder,
-      synced_at: new Date().toISOString(),
-    }).eq('id', dbOrder.id)
-      .eq('workspace_id', workspaceId);
-    if (pendingUpdateError) throw pendingUpdateError;
-
-    if (!lightweight) {
-      const taxRateName = bizCodeToTaxRateName.get(dbOrder.business_code) || 'PPN';
-      await enrichLineItems(
-        svc,
-        dbOrder.id,
-        dbOrder.order_id,
-        apiOrder,
-        storeTypeMap,
-        businessId,
-        taxRateName,
-        taxRatesMap,
-        channelOverrideMap,
-        workspaceId,
-        warehouseOrderContext.businessDirectoryRows,
-      );
-    }
-
-    if (!skipWarehouseReconcile) {
-      warehouseResult = await reconcileScalevOrderWarehouse(
-        dbOrder.order_id,
-        dbOrder.id,
-        workspaceId,
-      );
-    }
-
-    details.push({
-      order_id: dbOrder.order_id,
-      store_name: dbOrder.store_name,
-      business_code: dbOrder.business_code,
-      old_status: dbOrder.status,
-      new_status: newStatus,
-      action: lightweight ? 'status_updated' : 'force_refreshed',
-      ...(warehouseResult ? { warehouse_action: warehouseResult.action } : {}),
-      ...(warehouseResult && warehouseResult.reversed > 0 ? { warehouse_reversed: warehouseResult.reversed } : {}),
-      ...(warehouseResult && warehouseResult.deducted > 0 ? { warehouse_deducted: warehouseResult.deducted } : {}),
-    });
-    return 'updated';
-  }
-
-  const now = new Date().toISOString();
-  const updateData: Record<string, any> = {
-    status: newStatus,
-    ...buildScalevIdUpdate(apiOrder),
-    business_name_raw: warehouseOrderContext.businessNameRaw,
-    origin_business_name_raw: warehouseOrderContext.originBusinessNameRaw,
-    origin_raw: warehouseOrderContext.originRaw,
-    seller_business_code: warehouseOrderContext.sellerBusinessCode,
-    origin_operator_business_code: warehouseOrderContext.originOperatorBusinessCode,
-    origin_registry_id: warehouseOrderContext.originRegistryId,
-    ...sourceClassFields,
-    synced_at: now,
-    raw_data: apiOrder,
-  };
-  if (marketplaceTrackingNumber) updateData.marketplace_tracking_number = marketplaceTrackingNumber;
-
-  const tsFields = ['draft_time', 'pending_time', 'confirmed_time', 'paid_time', 'shipped_time', 'completed_time', 'canceled_time'];
-  for (const field of tsFields) {
-    if (apiOrder[field]) {
-      updateData[field] = apiOrder[field];
-    }
-  }
-  if (apiOrder.gross_revenue != null) updateData.gross_revenue = apiOrder.gross_revenue;
-  if (apiOrder.net_revenue != null) updateData.net_revenue = apiOrder.net_revenue;
-  if (apiOrder.shipping_cost != null) updateData.shipping_cost = apiOrder.shipping_cost;
-  if (apiOrder.unique_code_discount != null) updateData.unique_code_discount = apiOrder.unique_code_discount;
-  if (parsedHeaderFinancials.shippingDiscountPresent) updateData.shipping_discount = parsedHeaderFinancials.shippingDiscount;
-  if (parsedHeaderFinancials.discountCodeDiscountPresent) updateData.discount_code_discount = parsedHeaderFinancials.discountCodeDiscount;
-
-  const { error: orderUpdateError } = await svc
-    .from('scalev_orders')
-    .update(updateData)
-    .eq('id', dbOrder.id)
-    .eq('workspace_id', workspaceId);
-  if (orderUpdateError) throw orderUpdateError;
-
-  if (!lightweight && (newStatus === 'shipped' || newStatus === 'completed')) {
-    const taxRateName = bizCodeToTaxRateName.get(dbOrder.business_code) || 'PPN';
-    await enrichLineItems(
-      svc,
-      dbOrder.id,
-      dbOrder.order_id,
-      apiOrder,
-      storeTypeMap,
-      businessId,
-      taxRateName,
-      taxRatesMap,
-      channelOverrideMap,
-      workspaceId,
-      warehouseOrderContext.businessDirectoryRows,
-    );
-  }
-
-  if (!skipWarehouseReconcile) {
-    warehouseResult = await reconcileScalevOrderWarehouse(
-      dbOrder.order_id,
-      dbOrder.id,
-      workspaceId,
-    );
-  }
-
-  details.push({
-    order_id: dbOrder.order_id,
-    store_name: dbOrder.store_name,
-    business_code: dbOrder.business_code,
-    old_status: dbOrder.status,
-    new_status: newStatus,
-    ...(warehouseResult ? { warehouse_action: warehouseResult.action } : {}),
-    ...(warehouseResult && warehouseResult.reversed > 0 ? { warehouse_reversed: warehouseResult.reversed } : {}),
-    ...(warehouseResult && warehouseResult.deducted > 0 ? { warehouse_deducted: warehouseResult.deducted } : {}),
-  });
-
-  return 'updated';
-}
-
-async function enrichLineItems(
-  svc: any,
-  dbOrderId: number,
-  orderId: string,
-  apiOrder: any,
-  storeTypeMap: Map<string, StoreType>,
-  businessId: number,
-  taxRateName: string,
-  taxRatesMap: Map<string, { rate: number; divisor: number }>,
-  channelOverrideMap: Map<string, string>,
-  workspaceId: string,
-  businessDirectoryRows: Awaited<ReturnType<typeof resolveWarehouseOrderContext>>['businessDirectoryRows'] = [],
-) {
-  const storeName = String(apiOrder.store?.name || '').toLowerCase();
-  const overrideKey = `${businessId}:${storeName}`;
-  const channelOverride = channelOverrideMap.get(overrideKey);
-  let newChannel: string;
-  if (channelOverride) {
-    newChannel = channelOverride;
-  } else {
-    const isPurchaseFb = apiOrder.is_purchase_fb || false;
-    const storeType = storeTypeMap.get(overrideKey) ?? guessStoreType(apiOrder.store?.name || '');
-    newChannel = deriveChannelFromStoreType(storeType, isPurchaseFb, {
-      external_id: apiOrder.external_id,
-      financial_entity: apiOrder.financial_entity,
-      raw_data: apiOrder,
-      courier_service: apiOrder.courier_service,
-      platform: apiOrder.platform,
-    });
-  }
-
-  function calcBT(price: number, tax: { rate: number; divisor: number }) {
-    return price / tax.divisor;
-  }
-
-  const tax = taxRateName === 'NONE'
-    ? { rate: 0, divisor: 1.0 }
-    : (taxRatesMap.get(taxRateName) || { rate: 11, divisor: 1.11 });
-
-  if (apiOrder.orderlines?.length > 0) {
-    const newLines: any[] = [];
-    for (const line of apiOrder.orderlines) {
-      const qty = line.quantity || 1;
-      const productPrice = Number(line.product_price) || 0;
-      const discount = Number(line.discount) || 0;
-      const cogs = Number(line.cogs || line.variant_cogs) || 0;
-      const itemNameRaw = extractScalevLineItemNameRaw(line);
-      const itemOwnerRaw = extractScalevLineItemOwnerRaw(line);
-      const productName = line.product_name || itemNameRaw || null;
-      const brand = await lookupProductType(productName || '', workspaceId);
-      const ownerResolution = resolveWarehouseBusinessCode({
-        rawValue: itemOwnerRaw,
-        fallbackBusinessCode: null,
-        directoryRows: businessDirectoryRows,
-      });
-
-      newLines.push({
-        workspace_id: workspaceId,
-        scalev_order_id: dbOrderId,
-        order_id: orderId,
-        product_name: productName,
-        product_type: brand,
-        variant_sku: line.variant_unique_id || null,
-        quantity: qty,
-        item_name_raw: itemNameRaw || productName,
-        item_owner_raw: itemOwnerRaw,
-        stock_owner_business_code: ownerResolution.business_code || null,
-        product_price_bt: calcBT(productPrice, tax),
-        discount_bt: calcBT(discount, tax),
-        cogs_bt: calcBT(cogs, tax),
-        tax_rate: tax.rate,
-        sales_channel: newChannel,
-        is_purchase_fb: apiOrder.is_purchase_fb === true || apiOrder.is_purchase_fb === 'true' || !!String(apiOrder.message_variables?.advertiser || '').trim(),
-        is_purchase_tiktok: apiOrder.is_purchase_tiktok === true || apiOrder.is_purchase_tiktok === 'true',
-        is_purchase_kwai: apiOrder.is_purchase_kwai === true || apiOrder.is_purchase_kwai === 'true',
-        synced_at: new Date().toISOString(),
-      });
-    }
-
-    if (newLines.length > 0) {
-      await persistScalevOrderLines(svc, {
-        workspaceId,
-        dbOrderId,
-        lines: newLines,
-        replaceExisting: true,
-      });
-    }
-    return;
-  }
-
-  await withScalevLineRetry(async () => {
-    const { error } = await svc
-      .from('scalev_order_lines')
-      .update({
-        sales_channel: newChannel,
-        is_purchase_fb: apiOrder.is_purchase_fb || false,
-        is_purchase_tiktok: apiOrder.is_purchase_tiktok || false,
-        is_purchase_kwai: apiOrder.is_purchase_kwai || false,
-      })
-      .eq('workspace_id', workspaceId)
-      .eq('scalev_order_id', dbOrderId);
-    if (error) throw error;
-  });
-
-  const { data: lines, error: linesError } = await svc
-    .from('scalev_order_lines')
-    .select('id, product_name')
-    .eq('workspace_id', workspaceId)
-    .eq('scalev_order_id', dbOrderId);
-  if (linesError) throw linesError;
-
-  for (const line of lines || []) {
-    const brand = await lookupProductType(line.product_name || '', workspaceId);
-    await withScalevLineRetry(async () => {
-      const { error } = await svc
-        .from('scalev_order_lines')
-        .update({ product_type: brand })
-        .eq('id', line.id)
-        .eq('workspace_id', workspaceId);
-      if (error) throw error;
-    });
   }
 }
