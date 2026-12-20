@@ -25,7 +25,7 @@ function fixture() {
   };
   const state = {
     rows, calls, events, requests, warehouse, fail: '', response: remote as Row | Error,
-    noMatch: false,
+    noMatch: false, keys: [] as string[], byReference: null as Row | Error | null,
     from(table: string) {
       const call: Call = { table, op: 'select', filters: {} };
       const query = {
@@ -82,8 +82,10 @@ replace('../lib/scalev-api', {
   lookupProductType: async (name: string, ws: string) => ws + '/' + name,
   fetchOrderDetail: async (_key: string, _url: string, id: string) => {
     db.requests.push(id);
-    if (db.response instanceof Error) throw db.response;
-    return db.response;
+    db.keys.push(_key);
+    const response = id === order.order_id && db.byReference ? db.byReference : db.response;
+    if (response instanceof Error) throw response;
+    return response;
   },
 });
 const { runScalevSync } = require('../lib/scalev-sync-runner') as typeof import('../lib/scalev-sync-runner');
@@ -188,6 +190,94 @@ test('fallback business lookup keeps the scoped business update ahead of process
 });
 
 const other = { id: 8, business_code: 'B', api_key: 'second', tax_rate_name: 'NONE' };
+
+const pendingRow = {
+  ...order, status: 'pending',
+  raw_data: { id: 91, order_id: order.order_id, business: { unique_id: 'biz-A' }, store: { id: 44 } },
+};
+const byReference = {
+  ...pendingRow.raw_data, id: '019cb40a-2650-78b5-b0f2-12baf0bd8310',
+  status: 'pending', store: { id: 44, name: 'Renamed' },
+};
+
+function missingNumeric(response: Row | Error = byReference) {
+  db = fixture();
+  db.rows.scalev_orders = [{ ...pendingRow }];
+  db.rows.scalev_webhook_businesses[0].scalev_business_uid = 'biz-A';
+  db.rows.scalev_webhook_businesses.push(other);
+  db.response = new Error('Scalev API error 404: missing');
+  db.byReference = response;
+}
+
+test('full sync verifies a numeric 404 by reference with the same key, without writing or replacing IDs', async () => {
+  for (const message of ['Scalev API error 404: missing', 'Scalev API returned code 404: missing']) {
+    missingNumeric();
+    db.response = new Error(message);
+    db.rows.scalev_orders.push({ ...order, id: 13 });
+    const result = await run({ maxPendingOrders: 1 });
+    assert.deepEqual(db.requests, ['91', 'TEST12']);
+    assert.deepEqual(db.keys, ['synthetic', 'synthetic']);
+    assert.deepEqual([result.orders_still_pending, result.orders_updated, result.orders_errored,
+      result.has_more, result.next_after_id], [1, 0, 0, true, 12]);
+    assert.deepEqual(result.details, [{ order_id: 'TEST12', business_code: 'A', action: 'reference_verified' }]);
+    assert.deepEqual([writes(), db.warehouse], [[], []]);
+  }
+});
+
+test('reference lookup holds status changes and rejects mismatched or incomplete identities', async () => {
+  for (const change of [
+    { status: 'shipped' }, { status: 'rts' }, { status: '' }, { order_id: 'OTHER' },
+    { business: { unique_id: 'biz-B' } }, { business: null }, { store: { id: 45 } }, { store: null },
+    { id: null }, { id: 99 }, { id: 'invalid' }, { is_possible_duplicate: true }, { scalev_id: 99 }, { deleted_at: '2026-01-01' }, { duplicate_of_order_id: 33 },
+  ]) {
+    missingNumeric({ ...byReference, ...change });
+    const result = await run();
+    assert.deepEqual(db.requests, ['91', 'TEST12']);
+    assert.deepEqual([result.orders_errored, result.orders_still_pending, result.details.length], [1, 0, 1]);
+    assert.match(result.details[0].error, /review/);
+    assert.deepEqual([writes(), db.warehouse], [[], []]);
+  }
+});
+
+test('only a full numeric miss for an assigned, matching non-draft can trigger a second request', async () => {
+  const cases: [Row, Partial<ScalevSyncOptions>?, string?][] = [
+    [{ status: 'draft' }], [{ order_id: '../OTHER' }], [{ business_code: null }],
+    [{ raw_data: null }], [{ raw_data: { ...pendingRow.raw_data, id: 23 } }],
+    [{ raw_data: { ...pendingRow.raw_data, business: { unique_id: 'biz-B' } } }],
+    [{}, { syncMode: 'repair', targetOrderIds: ['TEST12'] }],
+    [{}, { syncMode: 'order_id', targetOrderIds: ['TEST12'] }],
+    [{}, { syncMode: 'date', targetDate: '2026-01-31' }],
+    [{}, {}, 'Scalev API error 403: 404'], [{}, {}, 'request timed out'],
+  ];
+  for (const [change, options, message] of cases) {
+    missingNumeric();
+    Object.assign(db.rows.scalev_orders[0], change);
+    if (message) db.response = new Error(message);
+    assert.equal((await run(options)).orders_errored, 1);
+    assert.deepEqual([db.requests, writes(), db.warehouse], [['91'], [], []]);
+  }
+});
+
+test('an expired lease prevents the reference request', async () => {
+  missingNumeric();
+  let checks = 0;
+  const result = await run({ checkLease: async () => {
+    if (++checks > 1) throw new Error('lease lost');
+  } });
+  assert.equal(result.details[0].error, 'lease lost');
+  assert.deepEqual([db.requests, writes(), db.warehouse], [['91'], [], []]);
+});
+
+test('a second miss or a transport error counts once, with no third call or raw response in logs', async () => {
+  for (const error of ['Scalev API returned code 404: secret', 'Scalev API error 429: secret', 'timeout secret']) {
+    missingNumeric(new Error(error));
+    const result = await run();
+    assert.deepEqual([result.orders_errored, result.details.length, result.orders_still_pending], [1, 1, 0]);
+    assert.equal(result.details[0].error, error.includes('404') ? 'Order not found in Scalev (404)' : 'ScaleV reference lookup failed');
+    assert.doesNotMatch(JSON.stringify([result, db.calls]), /secret/);
+    assert.deepEqual([db.requests, writes(), db.warehouse], [['91', 'TEST12'], [], []]);
+  }
+});
 
 test('unassigned orders with multiple accounts or conflicting store mappings stay on hold', async () => {
   db.rows.scalev_webhook_businesses.push(other);
