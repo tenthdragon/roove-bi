@@ -27,6 +27,20 @@ const shopee = buildMarketplaceIntakeSourceConfig({ id: 1, platform: 'shopee', b
 const tiktok = buildMarketplaceIntakeSourceConfig({ id: 2, platform: 'tiktok', businessCode: 'B' });
 
 function preview(filename: string) {
+  if (filename === 'sku.xlsx' || filename === 'store.xlsx') {
+    const storeOnly = filename === 'store.xlsx';
+    const candidate = { entityKey: 'bundle:4', scalevBundleId: 4, entityLabel: 'Bundle',
+      customId: 'SKU4', storeName: 'Shop', storeCandidates: ['Shop'] };
+    const line = { lineIndex: 0, quantity: 1, lineSubtotal: 500, rawPlatformSkuId: 'P1',
+      rawSellerSku: 'S1', mpProductName: 'Coffee', mpVariation: 'Decaf', normalizedSku: 'S1',
+      lineStatus: storeOnly ? 'store_unmapped' : 'not_identified', suggestionCandidates: [candidate],
+      issueCodes: [storeOnly ? 'store_classifier_missing' : 'custom_id_not_found'] };
+    return { filename, source: shopee, platform: 'shopee', fingerprint: 'test',
+      summary: { totalOrders: 2, needsReviewOrders: 2, readyOrders: 0 },
+      orders: ['A', 'B'].map(externalOrderId => ({
+        externalOrderId, lineCount: 1, lines: [line], issueCodes: [], orderAmount: 500,
+      })) };
+  }
   const lazada = filename === 'lazada.xlsx';
   const ready = filename === 'a.xlsx' || lazada;
   const line = {
@@ -53,6 +67,10 @@ async function withManager(run: (root: ReactTestInstance, reads: string[], write
     if (path === '/api/marketplace-intake/sources') return Response.json({ sources: [shopee, tiktok] });
     if (path === '/api/marketplace-intake/preview' && init?.body instanceof FormData) {
       return Response.json(preview(String(init.body.get('filename'))));
+    }
+    if (['/api/marketplace-intake/sku-aliases', '/api/marketplace-intake/manual-rules'].includes(path) && init?.method === 'POST') {
+      writes.push({ path, ...JSON.parse(String(init.body)) });
+      return Response.json({ item: { mappedStoreName: 'Shop', targetCustomId: 'SKU4' } });
     }
     if (path === '/api/marketplace-intake/workspace/update' && init?.method === 'POST') {
       writes.push(JSON.parse(String(init.body)));
@@ -89,6 +107,35 @@ async function withManager(run: (root: ReactTestInstance, reads: string[], write
     globalThis.fetch = original;
     await act(async () => renderer?.unmount());
   }
+}
+
+for (const filename of ['sku.xlsx', 'store.xlsx']) {
+  test('One manual selection resolves both matching lines in ' + filename, async () => {
+    await withManager(async (root, _, writes) => {
+      const upload = root.findByProps({ type: 'file' });
+      await act(async () => upload.props.onChange({ target: { files: [new File(['test'], filename)] } }));
+      const button = (label: string) => root.findAllByType('button').find(b => b.children.includes(label))!;
+      assert.equal(button('Confirm & Save').props.disabled, true);
+      assert.equal(button('Simpan').props.disabled, true);
+      const select = root.findAllByType('select').find(node =>
+        node.findAllByType('option').some(option => option.children.includes('Pilih bundle/entity…')))!;
+      await act(async () => select.props.onChange({ target: { value: 'bundle:4' } }));
+      assert.equal(button('Simpan').props.disabled, false);
+      await act(async () => button('Simpan').props.onClick());
+      const rule = { path: '/api/marketplace-intake/manual-rules', sourceKey: shopee.sourceKey,
+        mpSku: 'SKU4', mpProductName: 'Coffee', mpVariation: 'Decaf', targetEntityKey: 'bundle:4',
+        targetEntityLabel: 'Bundle', targetCustomId: 'SKU4', scalevBundleId: 4, mappedStoreName: 'Shop', isActive: true };
+      if (filename === 'sku.xlsx') {
+        assert.deepEqual(writes, [{ path: '/api/marketplace-intake/sku-aliases', sourceKey: shopee.sourceKey,
+          normalizedSku: 'SKU4', reason: 'Seller SKU kosong atau tidak stabil; intake memakai platform SKU ID sebagai matcher normalisasi.',
+          isActive: true, rawPlatformSkuId: 'P1', rawSellerSku: null, rawProductName: null, rawVariation: null }, rule]);
+      } else {
+        assert.deepEqual(writes, [rule]);
+      }
+      assert.equal(button('Confirm & Save').props.disabled, false);
+      assert.equal(button('Simpan'), undefined);
+    });
+  });
 }
 
 test('Intake isolates drafts by source, restores edits, and blocks unresolved confirmation', async () => {
