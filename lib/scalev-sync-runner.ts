@@ -1,3 +1,4 @@
+import { isScalevNotFound, verifyMissingNumericOrder } from './scalev-reference-check';
 import { normalizeFullSyncBatchLimit, parseScalevCursor, parseScalevTarget, selectScalevSyncPage, type ScalevSyncMode } from './scalev-sync-selection';
 import { createSyncAccountResolver, verifySyncIdentity, writeSyncIdentity } from './scalev-sync-account';
 import { fetchOrderDetail, clearProductMappingCache, type StoreType } from './scalev-api';
@@ -245,7 +246,12 @@ export async function runScalevSync(options: ScalevSyncOptions): Promise<ScalevS
             apiOrder = await fetchOrderDetail(owner.api_key, 'https://api.scalev.id/v2', String(scalevId));
           }
         } catch (apiErr: any) {
-          if (/^Scalev API (?:error|returned code) 404:/.test(apiErr.message)) {
+          if (isScalevNotFound(apiErr)) {
+            if (syncMode === 'full' && await verifyMissingNumericOrder(dbOrder, owner, String(scalevId), options.checkLease)) {
+              details.push({ order_id: dbOrder.order_id, business_code: bizCode, action: 'reference_verified' });
+              stillPendingCount++;
+              return;
+            }
             details.push({
               order_id: dbOrder.order_id,
               store_name: dbOrder.store_name,
