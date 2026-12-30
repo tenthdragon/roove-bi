@@ -2,6 +2,11 @@
 'use client';
 
 import { LAZADA_REVIEW } from '@/lib/marketplace-lazada-identity';
+import { cleanText, getDefaultInlineFixNormalizedSku, getDefaultInlineFixReason, getInlineFixMatcherSummary } from './marketplace-intake/sku-matching';
+import { describeIssueField, formatIssueDetailValues, getIssueFieldToneColor } from './marketplace-intake/sku-fields';
+import { filterPreviewIssues, filterPreviewOrders, groupPreviewIssues } from './marketplace-intake/sku-issues';
+import { collectCandidates, getIssueCandidateOptions, getIssueSelectedCandidate } from './marketplace-intake/sku-candidates';
+import { saveSkuRule } from './marketplace-intake/sku-rules';
 import PreviewQueue from './marketplace-intake/PreviewQueue';
 import { groupOrdersByBatch } from './marketplace-intake/batches';
 import DetailLineTable from './marketplace-intake/DetailLineTable';
@@ -49,10 +54,6 @@ const WAREHOUSE_STATUS_META = {
   hold: { label: 'Hold', color: 'var(--tone-amber)', bg: 'rgba(245,158,11,0.12)' },
   canceled: { label: 'Canceled', color: 'var(--tone-red)', bg: 'rgba(239,68,68,0.12)' },
 };
-
-function cleanText(value) {
-  return String(value ?? '').trim();
-}
 
 function StatusPill({ status, warehouse = false }) {
   const metaSource = warehouse ? WAREHOUSE_STATUS_META : REVIEW_STATUS_META;
@@ -182,64 +183,6 @@ function SummaryCard({ label, value, tone = 'default', helper }) {
       ) : null}
     </div>
   );
-}
-
-function formatIssueDetailValues(values = [], fallback = '-') {
-  const cleaned = Array.from(new Set((values || []).map((value) => cleanText(value)).filter(Boolean)));
-  if (cleaned.length === 0) return fallback;
-  if (cleaned.length === 1) return cleaned[0];
-  if (cleaned.length <= 3) return cleaned.join(' • ');
-  return `${cleaned.slice(0, 3).join(' • ')} • +${fmtNumber(cleaned.length - 3)} lainnya`;
-}
-
-function describeIssueField(cluster, field) {
-  const hasSellerSku = Array.isArray(cluster.sellerSkus) && cluster.sellerSkus.length > 0;
-  const hasMpSku = Array.isArray(cluster.mpSkus) && cluster.mpSkus.length > 0;
-  const hasPlatformSkuId = Array.isArray(cluster.platformSkuIds) && cluster.platformSkuIds.length > 0;
-  const hasVariation = Array.isArray(cluster.variations) && cluster.variations.length > 0;
-  const hasEntity = Array.isArray(cluster.currentEntities) && cluster.currentEntities.length > 0;
-  const hasStore = Array.isArray(cluster.currentStores) && cluster.currentStores.length > 0;
-
-  if (field === 'sellerSku') {
-    if (hasSellerSku) return { text: formatIssueDetailValues(cluster.sellerSkus), tone: 'ok' };
-    if (hasPlatformSkuId || hasMpSku) return { text: 'Kosong, wajar karena matcher lain masih tersedia', tone: 'ok' };
-    return { text: 'Kosong, butuh matcher lain untuk dinormalisasi', tone: 'problem' };
-  }
-
-  if (field === 'mpSku') {
-    if (hasMpSku) return { text: formatIssueDetailValues(cluster.mpSkus), tone: 'ok' };
-    if (hasSellerSku || hasPlatformSkuId) return { text: 'Kosong, wajar karena matcher lain sudah tersedia', tone: 'ok' };
-    return { text: 'Kosong, butuh dibantu dari nama produk', tone: 'problem' };
-  }
-
-  if (field === 'platformSkuId') {
-    if (hasPlatformSkuId) return { text: formatIssueDetailValues(cluster.platformSkuIds), tone: 'ok' };
-    if (hasSellerSku || hasMpSku) return { text: 'Kosong, wajar karena matcher SKU lain sudah tersedia', tone: 'ok' };
-    return { text: 'Kosong, butuh matcher lain', tone: 'problem' };
-  }
-
-  if (field === 'variation') {
-    if (hasVariation) return { text: formatIssueDetailValues(cluster.variations), tone: 'ok' };
-    return { text: 'Kosong, wajar kalau produk ini memang tidak punya varian', tone: 'ok' };
-  }
-
-  if (field === 'entity') {
-    if (hasEntity) return { text: formatIssueDetailValues(cluster.currentEntities), tone: 'ok' };
-    return { text: 'Belum match, butuh dipilih', tone: 'problem' };
-  }
-
-  if (field === 'store') {
-    if (hasStore) return { text: formatIssueDetailValues(cluster.currentStores), tone: 'ok' };
-    return cluster.issueKind === 'store_attribution'
-      ? { text: 'Belum termapping, butuh dipilih', tone: 'problem' }
-      : { text: 'Belum termapping, akan mengikuti hasil bundle dan store attribusi', tone: 'problem' };
-  }
-
-  return { text: '-', tone: 'ok' };
-}
-
-function getIssueFieldToneColor(tone) {
-  return tone === 'problem' ? '#fca5a5' : '#86efac';
 }
 
 function ActionButton({ children, onClick, tone = 'default', disabled = false }) {
@@ -480,87 +423,6 @@ export default function MarketplaceIntakeManager() {
     [preview, manualSelections],
   );
 
-  function getDefaultInlineFixNormalizedSku(line, candidate) {
-    const candidateCustomId = cleanText(candidate?.customId);
-    if (candidateCustomId) return candidateCustomId;
-
-    const effectiveCustomId = cleanText(line.effectiveCustomId);
-    if (effectiveCustomId && effectiveCustomId !== cleanText(line.rawPlatformSkuId)) return effectiveCustomId;
-
-    const rawSellerSku = cleanText(line.rawSellerSku);
-    if (rawSellerSku) return rawSellerSku;
-
-    const normalizedSku = cleanText(line.normalizedSku);
-    if (normalizedSku && normalizedSku !== cleanText(line.rawPlatformSkuId)) return normalizedSku;
-
-    return '';
-  }
-
-  function getDefaultInlineFixReason(line) {
-    return cleanText(line.skuNormalizationReason)
-      || (
-        line.rawPlatformSkuId
-          ? 'Seller SKU kosong atau tidak stabil; intake memakai platform SKU ID sebagai matcher normalisasi.'
-          : line.rawSellerSku
-            ? 'SKU marketplace perlu dinormalisasi ke SKU internal sebelum klasifikasi.'
-            : 'Seller SKU dan platform SKU ID kosong; intake memakai nama produk marketplace sebagai matcher normalisasi.'
-      );
-  }
-
-  function getInlineFixMatcherSummary(line) {
-    if (cleanText(line.rawPlatformSkuId)) {
-      return `Matcher utama: Platform SKU ID ${line.rawPlatformSkuId}`;
-    }
-    if (cleanText(line.rawSellerSku)) {
-      return `Matcher utama: Seller SKU ${line.rawSellerSku}`;
-    }
-    if (cleanText(line.mpSku)) {
-      return `Matcher utama: SKU marketplace ${line.mpSku}`;
-    }
-    if (cleanText(line.mpProductName)) {
-      return cleanText(line.mpVariation)
-        ? `Matcher utama: Nama produk + variation (${line.mpProductName} • ${line.mpVariation})`
-        : `Matcher utama: Nama produk (${line.mpProductName})`;
-    }
-    return 'Matcher utama akan mengikuti field mentah yang tersedia pada line ini.';
-  }
-
-  function getInlineFixMatcherPayload(line) {
-    if (cleanText(line.rawPlatformSkuId)) {
-      return {
-        rawPlatformSkuId: line.rawPlatformSkuId,
-        rawSellerSku: null,
-        rawProductName: null,
-        rawVariation: null,
-      };
-    }
-
-    if (cleanText(line.rawSellerSku)) {
-      return {
-        rawPlatformSkuId: null,
-        rawSellerSku: line.rawSellerSku,
-        rawProductName: null,
-        rawVariation: null,
-      };
-    }
-
-    if (cleanText(line.mpSku)) {
-      return {
-        rawPlatformSkuId: null,
-        rawSellerSku: line.mpSku,
-        rawProductName: null,
-        rawVariation: null,
-      };
-    }
-
-    return {
-      rawPlatformSkuId: null,
-      rawSellerSku: null,
-      rawProductName: line.mpProductName || null,
-      rawVariation: line.mpVariation || null,
-    };
-  }
-
   function openInlineFixForLine(orderId, lineIndex, line, candidate) {
     const lineKey = getLineKey(orderId, lineIndex);
     setInlineFixOpen((current) => ({
@@ -620,214 +482,25 @@ export default function MarketplaceIntakeManager() {
     [effectivePreviewOrders],
   );
 
-  const issueClusters = useMemo(() => {
-    const clusters = new Map();
+  const issueClusters = useMemo(
+    () => groupPreviewIssues(effectivePreviewOrders),
+    [effectivePreviewOrders],
+  );
 
-    for (const order of effectivePreviewOrders) {
-      for (const line of order.lines || []) {
-        const meaningfulIssueCodes = (line.effectiveIssueCodes || []).filter((code) => isActionablePreviewIssueCode(code));
-        const needsReview = line.effectiveStatus !== 'identified' || meaningfulIssueCodes.length > 0;
-        if (!needsReview) continue;
+  const visibleIssueClusters = useMemo(
+    () => filterPreviewIssues(issueClusters, search),
+    [issueClusters, search],
+  );
 
-        const issueKind = line.effectiveStatus === 'not_identified'
-          ? 'entity_missing'
-          : 'store_attribution';
+  const visibleOrders = useMemo(
+    () => filterPreviewOrders(effectivePreviewOrders, issuesOnly, search),
+    [effectivePreviewOrders, issuesOnly, search],
+  );
 
-        const matcherKind = cleanText(line.rawPlatformSkuId)
-          ? 'platform_sku_id'
-          : cleanText(line.rawSellerSku)
-            ? 'seller_sku'
-            : cleanText(line.mpSku)
-              ? 'marketplace_sku'
-              : 'product_name';
-
-        const matcherValue = cleanText(line.rawPlatformSkuId)
-          || cleanText(line.rawSellerSku)
-          || cleanText(line.mpSku)
-          || cleanText(line.mpProductName)
-          || 'unknown';
-
-        const issueKey = issueKind === 'entity_missing'
-          ? [
-            issueKind,
-            matcherKind,
-            cleanText(matcherValue).toLowerCase(),
-            cleanText(line.mpProductName).toLowerCase(),
-            cleanText(line.mpVariation).toLowerCase(),
-          ].join('::')
-          : [
-            issueKind,
-            cleanText(line.effectiveEntityLabel || line.matchedEntityLabel || line.effectiveCustomId || line.detectedCustomId || line.mpProductName).toLowerCase(),
-            cleanText(line.mpVariation).toLowerCase(),
-          ].join('::');
-
-        const existing = clusters.get(issueKey) || {
-          key: issueKey,
-          issueKind,
-          matcherKind,
-          matcherValue,
-          issueCodes: new Set(),
-          members: [],
-          orderIds: new Set(),
-          productNames: new Set(),
-          sellerSkus: new Set(),
-          mpSkus: new Set(),
-          platformSkuIds: new Set(),
-          variations: new Set(),
-          currentEntities: new Set(),
-          currentStores: new Set(),
-          amount: 0,
-          representativeOrder: order,
-          representativeLine: line,
-        };
-
-        existing.members.push({
-          orderId: order.externalOrderId,
-          order,
-          line,
-        });
-        existing.orderIds.add(order.externalOrderId);
-        if (cleanText(line.mpProductName)) existing.productNames.add(cleanText(line.mpProductName));
-        if (cleanText(line.rawSellerSku)) existing.sellerSkus.add(cleanText(line.rawSellerSku));
-        if (cleanText(line.mpSku)) existing.mpSkus.add(cleanText(line.mpSku));
-        if (cleanText(line.rawPlatformSkuId)) existing.platformSkuIds.add(cleanText(line.rawPlatformSkuId));
-        if (cleanText(line.mpVariation)) existing.variations.add(cleanText(line.mpVariation));
-        if (cleanText(line.effectiveEntityLabel || line.matchedEntityLabel)) existing.currentEntities.add(cleanText(line.effectiveEntityLabel || line.matchedEntityLabel));
-        if (cleanText(line.effectiveStoreName || line.mappedStoreName)) existing.currentStores.add(cleanText(line.effectiveStoreName || line.mappedStoreName));
-        existing.amount += Number(line.lineSubtotal || 0);
-        meaningfulIssueCodes.forEach((code) => existing.issueCodes.add(code));
-        clusters.set(issueKey, existing);
-      }
-    }
-
-    return Array.from(clusters.values())
-      .map((cluster) => {
-        const line = cluster.representativeLine;
-        let title = '';
-        let description = '';
-
-        if (cluster.issueKind === 'entity_missing') {
-          if (!cleanText(line.rawSellerSku) && !cleanText(line.rawPlatformSkuId)) {
-            title = 'Nama produk belum punya matcher SKU yang jelas';
-            description = `Saya hanya punya nama produk "${line.mpProductName}"${cleanText(line.mpVariation) ? ` dengan variation "${line.mpVariation}"` : ''}. Mau dipasangkan ke bundle apa ini?`;
-          } else if (!cleanText(line.rawSellerSku) && cleanText(line.rawPlatformSkuId)) {
-            title = 'Seller SKU kosong, tinggal Platform SKU ID';
-            description = `Saya hanya menemukan Platform SKU ID "${line.rawPlatformSkuId}" untuk "${line.mpProductName}". Mau dinormalisasi ke SKU internal apa dan dipasangkan ke bundle apa?`;
-          } else {
-            title = 'Matcher intake belum terhubung ke bundle';
-            description = `Matcher "${cluster.matcherValue}" untuk "${line.mpProductName}" belum bisa saya sambungkan ke bundle internal. Mau dipasangkan ke bundle apa?`;
-          }
-        } else {
-          title = 'Bundle sudah ketemu, store sales belum jelas';
-          description = `Saya sudah ketemu bundle "${line.effectiveEntityLabel || line.matchedEntityLabel || line.mpProductName}", tapi sales order-nya belum tahu harus diatribusikan ke store mana. Mau masuk ke store apa?`;
-        }
-
-        return {
-          ...cluster,
-          issueCodes: Array.from(cluster.issueCodes),
-          productNames: Array.from(cluster.productNames),
-          sellerSkus: Array.from(cluster.sellerSkus),
-          mpSkus: Array.from(cluster.mpSkus),
-          platformSkuIds: Array.from(cluster.platformSkuIds),
-          variations: Array.from(cluster.variations),
-          currentEntities: Array.from(cluster.currentEntities),
-          currentStores: Array.from(cluster.currentStores),
-          lineCount: cluster.members.length,
-          orderCount: cluster.orderIds.size,
-          title,
-          description,
-        };
-      })
-      .sort((left, right) => {
-        if (right.lineCount !== left.lineCount) return right.lineCount - left.lineCount;
-        return right.amount - left.amount;
-      });
-  }, [effectivePreviewOrders]);
-
-  const visibleIssueClusters = useMemo(() => {
-    const query = cleanText(search).toLowerCase();
-    return issueClusters.filter((cluster) => {
-      if (!query) return true;
-      const haystack = [
-        cluster.matcherValue,
-        cluster.representativeLine?.mpProductName,
-        cluster.representativeLine?.mpVariation,
-        cluster.representativeLine?.effectiveEntityLabel,
-        ...(cluster.issueCodes || []),
-        ...(cluster.productNames || []),
-        ...(cluster.sellerSkus || []),
-        ...(cluster.mpSkus || []),
-        ...(cluster.platformSkuIds || []),
-        ...(cluster.currentEntities || []),
-        ...(cluster.currentStores || []),
-        ...cluster.members.map((member) => member.orderId),
-      ].join(' ').toLowerCase();
-      return haystack.includes(query);
-    });
-  }, [issueClusters, search]);
-
-  const visibleOrders = useMemo(() => {
-    if (!effectivePreviewOrders.length) return [];
-    const query = String(search || '').trim().toLowerCase();
-    return effectivePreviewOrders.filter((order) => {
-      if (issuesOnly && order.orderStatus === 'ready') return false;
-      if (!query) return true;
-      const haystack = [
-        order.externalOrderId,
-        order.customerLabel,
-        order.finalStoreName,
-        ...(order.issueCodes || []),
-        ...(order.lines || []).flatMap((line) => [
-          line.mpSku,
-          line.mpProductName,
-          line.effectiveEntityLabel,
-          line.effectiveStoreName,
-        ]),
-      ].join(' ').toLowerCase();
-      return haystack.includes(query);
-    });
-  }, [effectivePreviewOrders, issuesOnly, search]);
-
-  const sharedIssueCandidates = useMemo(() => {
-    const rememberedCandidates = Object.values(manualSelections || {}).filter(Boolean);
-    const clusterSelections = Object.values(issueSelections || {}).filter(Boolean);
-    const previewCandidates = effectivePreviewOrders.flatMap((order) => (
-      (order.lines || []).flatMap((line) => [
-        line.selectedCandidate,
-        line.selectedSuggestion,
-      ].filter(Boolean))
-    ));
-
-    return Array.from(
-      new Map(
-        [
-          ...rememberedCandidates,
-          ...clusterSelections,
-          ...previewCandidates,
-        ].map((candidate) => [candidate.entityKey, candidate]),
-      ).values(),
-    );
-  }, [effectivePreviewOrders, issueSelections, manualSelections]);
-
-  function getIssueSelectedCandidate(cluster) {
-    return issueSelections[cluster.key]
-      || cluster.representativeLine.selectedCandidate
-      || cluster.representativeLine.selectedSuggestion
-      || null;
-  }
-
-  function getIssueCandidateOptions(cluster) {
-    const issueSearchEntries = issueSearchResults[cluster.key] || [];
-    return Array.from(
-      new Map(
-        [
-          ...sharedIssueCandidates,
-          ...cluster.members.flatMap((member) => member.line.suggestionCandidates || []),
-          ...issueSearchEntries,
-        ].map((candidate) => [candidate.entityKey, candidate]),
-      ).values(),
-    );
-  }
+  const sharedIssueCandidates = useMemo(
+    () => collectCandidates(effectivePreviewOrders, issueSelections, manualSelections),
+    [effectivePreviewOrders, issueSelections, manualSelections],
+  );
 
   function setIssueSelection(clusterKey, candidate) {
     setIssueSelections((current) => ({
@@ -1132,26 +805,9 @@ export default function MarketplaceIntakeManager() {
     setMessage(null);
 
     try {
-      const res = await fetch('/api/marketplace-intake/manual-rules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sourceKey: activePreviewSourceKey,
-          mpSku: line.normalizedSku || line.mpSku || null,
-          mpProductName: line.mpProductName,
-          mpVariation: line.mpVariation || null,
-          targetEntityKey: candidate.entityKey,
-          targetEntityLabel: candidate.entityLabel,
-          targetCustomId: candidate.customId || line.effectiveCustomId || null,
-          scalevBundleId: Number(candidate.scalevBundleId || 0),
-          mappedStoreName: candidate.storeName || line.effectiveStoreName || null,
-          isActive: true,
-        }),
+      const { ruleData: data } = await saveSkuRule({
+        mode: 'rule', sourceKey: activePreviewSourceKey, line, candidate,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal menyimpan rule resolver.');
-      }
 
       setManualSelection(order.externalOrderId, line.lineIndex, {
         ...candidate,
@@ -1205,56 +861,9 @@ export default function MarketplaceIntakeManager() {
     setMessage(null);
 
     try {
-      const matcherPayload = getInlineFixMatcherPayload(line);
-      const shouldSaveAlias = Boolean(
-        matcherPayload.rawPlatformSkuId
-        || matcherPayload.rawSellerSku
-        || matcherPayload.rawProductName
-      ) && (
-        !cleanText(line.normalizedSku)
-        || cleanText(line.normalizedSku) !== normalizedSku
-        || (line.effectiveIssueCodes || []).includes('custom_id_not_found')
-        || (line.effectiveIssueCodes || []).includes('custom_id_ambiguous')
-      );
-
-      if (shouldSaveAlias) {
-        const aliasRes = await fetch('/api/marketplace-intake/sku-aliases', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sourceKey: activePreviewSourceKey,
-            normalizedSku,
-            reason,
-            isActive: true,
-            ...matcherPayload,
-          }),
-        });
-        const aliasData = await aliasRes.json();
-        if (!aliasRes.ok) {
-          throw new Error(aliasData.error || 'Gagal menyimpan SKU normalization inline.');
-        }
-      }
-
-      const ruleRes = await fetch('/api/marketplace-intake/manual-rules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sourceKey: activePreviewSourceKey,
-          mpSku: normalizedSku,
-          mpProductName: line.mpProductName,
-          mpVariation: line.mpVariation || null,
-          targetEntityKey: candidate.entityKey,
-          targetEntityLabel: candidate.entityLabel,
-          targetCustomId: candidate.customId || normalizedSku,
-          scalevBundleId: Number(candidate.scalevBundleId || 0),
-          mappedStoreName: candidate.storeName || null,
-          isActive: true,
-        }),
+      const { ruleData, shouldSaveAlias, matcherPayload } = await saveSkuRule({
+        mode: 'inline', sourceKey: activePreviewSourceKey, line, candidate, normalizedSku, reason,
       });
-      const ruleData = await ruleRes.json();
-      if (!ruleRes.ok) {
-        throw new Error(ruleData.error || 'Gagal menyimpan rule entity/store inline.');
-      }
 
       setManualSelection(order.externalOrderId, line.lineIndex, {
         ...candidate,
@@ -1300,7 +909,7 @@ export default function MarketplaceIntakeManager() {
     const clusterKey = cluster.key;
     const representativeLine = cluster.representativeLine;
     const issueFormKey = getLineKey(cluster.representativeOrder.externalOrderId, representativeLine.lineIndex);
-    const candidate = getIssueSelectedCandidate(cluster);
+    const candidate = getIssueSelectedCandidate(cluster, issueSelections);
     const form = inlineFixForms[issueFormKey] || {};
     const normalizedSku = cleanText(form.normalizedSku) || getDefaultInlineFixNormalizedSku(representativeLine, candidate);
     const reason = cleanText(form.reason) || getDefaultInlineFixReason(representativeLine);
@@ -1328,52 +937,10 @@ export default function MarketplaceIntakeManager() {
     setMessage(null);
 
     try {
-      const matcherPayload = getInlineFixMatcherPayload(representativeLine);
-      const shouldSaveAlias = cluster.issueKind === 'entity_missing'
-        && Boolean(
-          matcherPayload.rawPlatformSkuId
-          || matcherPayload.rawSellerSku
-          || matcherPayload.rawProductName,
-        );
-
-      if (shouldSaveAlias) {
-        const aliasRes = await fetch('/api/marketplace-intake/sku-aliases', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sourceKey: activePreviewSourceKey,
-            normalizedSku,
-            reason,
-            isActive: true,
-            ...matcherPayload,
-          }),
-        });
-        const aliasData = await aliasRes.json();
-        if (!aliasRes.ok) {
-          throw new Error(aliasData.error || 'Gagal menyimpan SKU normalization untuk isu ini.');
-        }
-      }
-
-      const ruleRes = await fetch('/api/marketplace-intake/manual-rules', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sourceKey: activePreviewSourceKey,
-          mpSku: normalizedSku || representativeLine.normalizedSku || representativeLine.mpSku || null,
-          mpProductName: representativeLine.mpProductName,
-          mpVariation: representativeLine.mpVariation || null,
-          targetEntityKey: candidate.entityKey,
-          targetEntityLabel: candidate.entityLabel,
-          targetCustomId: candidate.customId || normalizedSku || representativeLine.effectiveCustomId || null,
-          scalevBundleId: Number(candidate.scalevBundleId || 0),
-          mappedStoreName: candidate.storeName || null,
-          isActive: true,
-        }),
+      const { ruleData, shouldSaveAlias, matcherPayload } = await saveSkuRule({
+        mode: cluster.issueKind, sourceKey: activePreviewSourceKey, line: representativeLine,
+        candidate, normalizedSku, reason,
       });
-      const ruleData = await ruleRes.json();
-      if (!ruleRes.ok) {
-        throw new Error(ruleData.error || 'Gagal menyimpan rule entity/store untuk isu ini.');
-      }
 
       setManualSelections((current) => {
         const next = { ...current };
@@ -1823,8 +1390,8 @@ export default function MarketplaceIntakeManager() {
                 </div>
 
                 {visibleIssueClusters.map((cluster) => {
-                  const candidate = getIssueSelectedCandidate(cluster);
-                  const candidateOptions = getIssueCandidateOptions(cluster);
+                  const candidate = getIssueSelectedCandidate(cluster, issueSelections);
+                  const candidateOptions = getIssueCandidateOptions(cluster, sharedIssueCandidates, issueSearchResults);
                   const issueFormKey = getLineKey(cluster.representativeOrder.externalOrderId, cluster.representativeLine.lineIndex);
                   const issueForm = inlineFixForms[issueFormKey] || {};
                   const normalizedSku = issueForm.normalizedSku || getDefaultInlineFixNormalizedSku(cluster.representativeLine, candidate);
